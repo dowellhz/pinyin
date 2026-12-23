@@ -1,0 +1,44 @@
+#import "Panel.h"
+#import <mach/mach.h>
+#import <objc/runtime.h>
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        if (argc != 2) return 1;
+        [NSApplication sharedApplication];
+        // A synthesized getter named "layout" previously returned a struct
+        // when AppKit called -[NSView layout] with its void ABI.
+        Method layout = class_getInstanceMethod(CandidateStrip.class, @selector(layout));
+        assert(layout == class_getInstanceMethod(NSView.class, @selector(layout)));
+        CandidateStrip *strip = [[CandidateStrip alloc] initWithFrame:NSMakeRect(0,0,220,40)];
+        Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
+        Session *s = [[Session alloc] initWithEngine:engine];
+        Panel *panel = NSScreen.mainScreen ? [Panel new] : nil;
+        for (NSString *text in @[@"nihao", @"shi", @"zhongguoren", @"pinyinshurufa", @"jintiantianqihenhao"]) {
+            [s clear];
+            for (NSUInteger i = 0; i < text.length; ++i) @autoreleasepool {
+                [s key:0 characters:[text substringWithRange:NSMakeRange(i,1)] flags:0];
+                if (!s.items.count) continue;
+                NSRect rect = [strip prepare:s inFrame:NSMakeRect(0,0,840,600) near:NSMakeRect(100,200,1,20)];
+                strip.frame = rect;
+                strip.needsLayout = YES;
+                [strip layoutSubtreeIfNeeded];
+                assert(NSWidth(strip.frame) > 40);
+                if (!panel) continue;
+                [panel show:s near:NSMakeRect(100,200,1,20) onClick:nil];
+                [panel display];
+                assert(!panel.canBecomeKeyWindow);
+                assert(NSWidth(panel.frame) > 40);
+                assert(NSContainsRect(NSScreen.mainScreen.visibleFrame, panel.frame));
+            }
+        }
+        puts("NSView layout dispatch and candidate resizing OK");
+        if (!panel) { puts("SKIP visible NSPanel: no active display"); return 0; }
+        [panel orderOut:nil];
+        struct task_vm_info info;
+        mach_msg_type_number_t size = TASK_VM_INFO_COUNT;
+        if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &size) == KERN_SUCCESS)
+            printf("Panel test phys_footprint %.2f MiB, resident %.2f MiB\n",
+                   info.phys_footprint/1048576., info.resident_size/1048576.);
+    }
+}

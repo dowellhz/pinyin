@@ -1,0 +1,111 @@
+#import "Client.h"
+#import "Layout.h"
+#import <Carbon/Carbon.h>
+
+// Simulate the two IMKTextInput operations used by the real controller.
+@interface Document : NSObject
+@property(nonatomic, copy) NSString *marked;
+@property(nonatomic, copy) NSString *text;
+@end
+@implementation Document
+- (void)insertText:(NSString *)text replacementRange:(NSRange)range {
+    assert(range.location == NSNotFound && text.length > 0);
+    self.marked = @"";
+    self.text = [self.text stringByAppendingString:text];
+}
+- (void)setMarkedText:(NSString *)text selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+    assert(range.location == NSNotFound);
+    assert(selection.location == text.length && selection.length == 0);
+    self.marked = text;
+}
+@end
+
+static void type(Session *session, Document *doc, NSString *keys) {
+    for (NSUInteger i=0; i < keys.length; ++i) {
+        NSString *text = [keys substringWithRange:NSMakeRange(i,1)];
+        if ([session key:0 characters:text flags:0])
+            [session deliverTo:(id<IMKTextInput>)doc];
+        else
+            doc.text = [doc.text stringByAppendingString:text];
+    }
+}
+
+static void checkComposition(Engine *engine) {
+    Document *doc = [Document new];
+    doc.text = @"原文";
+    id<IMKTextInput> client = (id<IMKTextInput>)doc;
+    Session *s = [[Session alloc] initWithEngine:engine];
+    type(s, doc, @"nhsj");
+    assert([doc.text isEqual:@"原文"] && [doc.marked isEqual:@"nhsj"]);
+    type(s, doc, @" ");
+    assert([doc.text isEqual:@"原文你好世界"] && !doc.marked.length);
+    type(s, doc, @"ni'hao");
+    NSInteger index = 0;
+    for (Candidate *item in s.items) {
+        if ([item.text isEqual:@"你"]) break;
+        index++;
+    }
+    assert([s choose:index]);
+    [s deliverTo:client];
+    assert([doc.text isEqual:@"原文你好世界你"] && [doc.marked isEqual:@"hao"]);
+    type(s, doc, @"!");
+    assert([doc.text isEqual:@"原文你好世界你好！"] && !doc.marked.length);
+    type(s, doc, @"12.5 14:00");
+    assert([doc.text hasSuffix:@"12.5 14:00"]);
+    type(s, doc, @"a");
+    assert([s key:kVK_Delete characters:@"" flags:0]);
+    [s deliverTo:client];
+    assert(!doc.marked.length && [doc.text hasSuffix:@"14:00"]);
+    type(s, doc, @"shijie");
+    assert([s key:kVK_Escape characters:@"" flags:0]);
+    [s deliverTo:client];
+    assert(!doc.marked.length && [doc.text hasSuffix:@"14:00"]);
+    type(s, doc, @"hello");
+    [s finishIn:client];
+    [s finishIn:client];
+    assert([doc.text hasSuffix:@"14:00hello"] && !doc.marked.length);
+    type(s, doc, @"shi");
+    [s turnPage:1];
+    NSString *secondPage = s.items[PageSize].text;
+    type(s, doc, @"1");
+    assert([doc.text hasSuffix:secondPage]);
+    type(s, doc, [@"" stringByPaddingToLength:MaxInput withString:@"a" startingAtIndex:0]);
+    NSString *before = doc.text;
+    type(s, doc, @"b");
+    assert(doc.text.length > before.length && [doc.marked isEqual:@"b"]);
+}
+
+static void checkLayout(void) {
+    CGFloat widths[] = {1500, 500, 170, 17, 34};
+    NSRect screen = NSMakeRect(-1000, 20, 980, 720);
+    for (NSInteger i = 0; i < 3; ++i) {
+        CandidateLayout layout = positionCandidates(screen, NSMakeRect(-28,22,1,20), widths, i*5, 12, 80);
+        assert(NSContainsRect(screen, layout.frame));
+        assert(NSMinY(layout.frame) > 42);
+        assert(layout.count == (i == 2 ? 2 : 5));
+        assert(layout.canGoBack == (i > 0) && layout.canGoForward == (i < 2));
+        for (NSInteger j = 0; j < layout.count; ++j) {
+            NSRect box = layout.choices[j];
+            assert(NSWidth(box) >= 45 && NSMaxX(box) <= NSWidth(layout.frame));
+            assert(choiceAtPoint(layout, NSMakePoint(NSMidX(box),20)) == j);
+        }
+        assert(choiceAtPoint(layout, NSMakePoint(NSMidX(layout.previous),20)) ==
+               (layout.canGoBack ? PreviousPage : NSNotFound));
+        assert(choiceAtPoint(layout, NSMakePoint(NSMidX(layout.next),20)) ==
+               (layout.canGoForward ? NextPage : NSNotFound));
+    }
+    CandidateLayout page = positionCandidates(screen,NSMakeRect(-600,700,1,20), widths, 0, 2, 0);
+    assert(NSMaxY(page.frame) < 700 && NSContainsRect(screen, page.frame));
+    assert(!page.canGoBack && !page.canGoForward);
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        assert(argc == 2);
+        Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
+        assert(engine);
+        checkComposition(engine);
+        checkLayout();
+        puts("Client composition, paging and screen geometry OK");
+    }
+}

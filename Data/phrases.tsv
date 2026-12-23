@@ -1,0 +1,54 @@
+# 词语  分音节拼音  权重
+拼音输入法	pin yin shu ru fa	250000
+中文输入法	zhong wen shu ru fa	250000
+搜狗	sou gou	250000
+苹果	ping guo	700000
+内存	nei cun	350000
+轻拼	qing pin	450000
+微信输入法	wei xin shu ru fa	80000
+搜狗输入法	sou gou shu ru fa	80000
+小程序	xiao cheng xu	250000
+开源	kai yuan	300000
+开源项目	kai yuan xiang mu	160000
+词库	ci ku	260000
+简拼	jian pin	160000
+全拼	quan pin	160000
+编程	bian cheng	300000
+程序员	cheng xu yuan	240000
+人工智能	ren gong zhi neng	250000
+大模型	da mo xing	180000
+谢谢你	xie xie ni	120000
+早上好	zao shang hao	160000
+晚上好	wan shang hao	160000
+晚安	wan an	200000
+再见	zai jian	300000
+没问题	mei wen ti	250000
+不好意思	bu hao yi si	200000
+没关系	mei guan xi	210000
+对不起	dui bu qi	210000
+一会儿	yi hui er	230000
+回家	hui jia	300000
+吃饭	chi fan	300000
+吃了吗	chi le ma	180000
+怎么样	zen me yang	420000
+你们好	ni men hao	150000
+大家好	da jia hao	240000
+好的	hao de	400000
+收到	shou dao	300000
+很高兴	hen gao xing	160000
+认识你	ren shi ni	120000
+女儿	nv er	250000
+旅行	lv xing	260000
+音乐	yin yue	400000
+快乐	kuai le	410000
+中华人民共和国	zhong hua ren min gong he guo	90000
+你好	ni hao	3000000
+你	ni	18500000
+好	hao	14000000
+我是	wo shi	2600000
+我们	wo men	1800000
+中国	zhong guo	2100000
+中国人	zhong guo ren	700000
+北京	bei jing	1300000
+世界	shi jie	950000
+输入法	shu ru fa	650000

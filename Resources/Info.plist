@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>local.inputmethod.QingPin</string>
+    <key>TISIntendedLanguage</key><string>zh-Hans</string>
+    <key>CFBundleName</key><string>轻拼</string>
+    <key>CFBundleDisplayName</key><string>轻拼</string>
+    <key>CFBundleIconFile</key><string>QingPin.icns</string>
+    <key>CFBundleExecutable</key><string>QingPin</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>6</string>
+    <key>CFBundleShortVersionString</key><string>0.5.0</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>InputMethodConnectionName</key><string>QingPin_Connection</string>
+    <key>InputMethodServerControllerClass</key><string>QingInputController</string>
+    <key>InputMethodServerDelegateClass</key><string>QingInputController</string>
+    <key>tsInputMethodCharacterRepertoireKey</key><array><string>Hans</string><string>Latn</string></array>
+    <key>tsInputMethodIconFileKey</key><string>Menu.pdf</string>
+    <key>TICapsLockLanguageSwitchCapable</key><true/>
+    <key>ComponentInputModeDict</key><dict>
+        <key>tsInputModeListKey</key><dict>
+            <key>local.inputmethod.QingPin.pinyin</key><dict>
+                <key>TISInputSourceID</key><string>local.inputmethod.QingPin.pinyin</string>
+                <key>TISIntendedLanguage</key><string>zh-Hans</string>
+                <key>tsInputModeScriptKey</key><string>smSimpChinese</string>
+                <key>tsInputModePrimaryInScriptKey</key><true/>
+                <key>tsInputModeIsVisibleKey</key><true/>
+                <key>tsInputModeDefaultStateKey</key><true/>
+                <key>tsInputModeMenuIconFileKey</key><string>Menu.pdf</string>
+                <key>tsInputModeAlternateMenuIconFileKey</key><string>Menu.pdf</string>
+                <key>tsInputModePaletteIconFileKey</key><string>Menu.pdf</string>
+            </dict>
+        </dict>
+        <key>tsVisibleInputModeOrderedArrayKey</key><array><string>local.inputmethod.QingPin.pinyin</string></array>
+    </dict>
+</dict></plist>

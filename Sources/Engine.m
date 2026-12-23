@@ -1,0 +1,352 @@
+#import "Engine.h"
+
+@implementation Candidate
+@end
+
+// See Tools/lexicon.py. Both macOS architectures are little-endian.
+// Unaligned fields are read from packed records in the mapped file.
+typedef struct __attribute__((packed)) {
+    uint8_t keySize, textSize;
+    uint16_t cost;
+    uint64_t breaks;
+    char data[];
+} Row;
+
+typedef struct {
+    uint32_t start, end;
+    uint64_t required;
+} Matches;
+
+typedef struct {
+    int costs[MaxInput+1];
+    int prev[MaxInput+1];
+    const Row *best[MaxInput+1];
+    Matches heads[MaxInput+1];
+    Matches tail;
+} Path;
+
+@implementation Engine {
+    NSData *_file;
+    const uint8_t *_bytes;
+    const uint32_t *_offsets;
+    uint32_t _count;
+}
+
+- (instancetype)initWithPath:(NSString *)path {
+    if (!(self = [super init])) return nil;
+    _file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedAlways error:nil];
+    _bytes = _file.bytes;
+    if (_file.length < 8 || memcmp(_bytes, "QPY1", 4)) return nil;
+    memcpy(&_count, _bytes + 4, 4);
+    if (!_count || _count > (_file.length-8)/4) return nil;
+    _offsets = (const uint32_t *)(_bytes + 8);
+    return self;
+}
+
+- (const Row *)row:(uint32_t)index {
+    size_t pos = _offsets[index];
+    if (pos + sizeof(Row) > _file.length) return NULL;
+    const Row *r = (const Row *)(_bytes + pos);
+    if (pos + sizeof(Row) + r->keySize + r->textSize > _file.length) return NULL;
+    return r;
+}
+
+// Narrow a sorted interval by one letter. A shorter exact match sorts
+// before its continuations. No substrings are allocated during decoding.
+- (uint32_t)lower:(uint32_t)lo end:(uint32_t)hi at:(int)depth byte:(int)ch {
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        const Row *r = [self row:mid];
+        if (!r) return hi;
+        int c = depth < r->keySize ? r->data[depth] : 0;
+        if (c < ch) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static NSString *word(const Row *row) {
+    return [[NSString alloc] initWithBytes:row->data+row->keySize
+                                  length:row->textSize encoding:NSUTF8StringEncoding];
+}
+
+static void append(NSMutableArray<Candidate *> *list, NSString *text, NSUInteger used) {
+    if (!text.length) return;
+    for (Candidate *c in list) {
+        if ([c.text isEqualToString:text]) return;
+    }
+    Candidate *c = [Candidate new];
+    c.text = text;
+    c.consumed = used;
+    [list addObject:c];
+}
+
+- (void)collect:(Matches)range used:(int)used into:(NSMutableArray *)out limit:(NSUInteger)limit {
+    for (uint32_t i = range.start; i < range.end && out.count < limit; i++) {
+        const Row *r = [self row:i];
+        if (r && (r->breaks & range.required) == range.required) append(out, word(r), used);
+    }
+}
+
+// Add all dictionary edges starting at one position. The second pass can
+// also consume abbreviations. Full spellings always get the first pass.
+- (void)extend:(Path *)path from:(int)start key:(const char *)key length:(int)n
+        breaks:(uint64_t)breaks abbreviated:(BOOL)shortKey {
+    uint32_t lo = 0, hi = _count;
+    if (shortKey) lo = [self lower:0 end:hi at:0 byte:'~'];
+    uint64_t required = 0;
+    for (int end = start+1; end <= n && lo < hi; ++end) {
+        int offset = end-start-1;
+        int depth = offset + (shortKey ? 1 : 0);
+        if (offset && (breaks & (1ULL << (end-1)))) {
+            // Short keys don't have an explicit syllable boundary mask.
+            if (shortKey) break;
+            required |= 1ULL << offset;
+        }
+        int ch = key[end-1];
+        lo = [self lower:lo end:hi at:depth byte:ch];
+        hi = [self lower:lo end:hi at:depth byte:ch+1];
+        uint32_t next = [self lower:lo end:hi at:depth+1 byte:1];
+        Matches range = {lo, next, required};
+        if (!start && !shortKey) path->heads[end] = range;
+        // Single-letter predictions are only meaningful at the end.
+        if (!shortKey || offset || end == n) {
+            for (uint32_t i = lo; i < next; ++i) {
+                const Row *r = [self row:i];
+                if (!r || (r->breaks & required) != required) continue;
+                int cost = path->costs[start] + r->cost;
+                if (shortKey) cost += offset ? 1300 : 2400;
+                if (!path->best[end] || cost < path->costs[end]) {
+                    path->best[end] = r;
+                    path->costs[end] = cost;
+                    path->prev[end] = start;
+                    if (end == n) path->tail = range;
+                }
+                break;
+            }
+        }
+        lo = next;
+    }
+}
+
+static NSString *sentence(const Path *path, int end) {
+    NSMutableString *result = [NSMutableString string];
+    for (int i = end; i; i = path->prev[i]) {
+        NSString *part = word(path->best[i]);
+        if (!part) return nil;
+        [result insertString:part atIndex:0];
+    }
+    return result;
+}
+
+- (void)decode:(Path *)path key:(const char *)key length:(int)n breaks:(uint64_t)breaks {
+    for (int start = 0; start < n; ++start) {
+        if (start && !path->best[start]) continue;
+        [self extend:path from:start key:key length:n breaks:breaks abbreviated:NO];
+    }
+}
+
+static uint64_t boundaries(const Path *path, int n) {
+    uint64_t cuts = 1ULL << n;
+    for (int end = n; end; end = path->prev[end])
+        cuts |= (path->best[end]->breaks | 1ULL) << path->prev[end];
+    return cuts;
+}
+
+static int parse(NSString *input, char *key, int *rawEnd, uint64_t *breaks) {
+    if (input.length > MaxInput) return 0;
+    int n = 0;
+    for (NSUInteger i = 0; i < input.length; ++i) {
+        unichar ch = [input characterAtIndex:i];
+        if (ch >= 'a' && ch <= 'z') key[n++] = (char)ch;
+        else if (ch == '\'' && n) *breaks |= 1ULL << n;
+        else return 0;
+        rawEnd[n] = i+1;
+    }
+    return n;
+}
+
+- (NSArray<NSString *> *)syllables:(NSString *)input {
+    char key[MaxInput+1] = {0};
+    int rawEnd[MaxInput+1] = {0};
+    uint64_t breaks = 0;
+    int n = parse(input, key, rawEnd, &breaks);
+    if (!n) return @[];
+    Path path = {0};
+    [self decode:&path key:key length:n breaks:breaks];
+    if (!path.best[n]) return @[];
+    uint64_t cuts = boundaries(&path, n);
+    NSMutableArray *parts = [NSMutableArray array];
+    for (int i = 1, start = 0; i <= n; ++i) {
+        if (!(cuts & (1ULL << i))) continue;
+        [parts addObject:[input substringWithRange:NSMakeRange(start,rawEnd[i]-start)]];
+        start = rawEnd[i];
+    }
+    return parts;
+}
+
+- (NSArray<Candidate *> *)characters:(NSString *)syllable {
+    if (!syllable.length || syllable.length > 6) return @[];
+    const char *key = syllable.UTF8String;
+    int n = (int)syllable.length;
+    Path path = {0};
+    [self extend:&path from:0 key:key length:n breaks:0 abbreviated:NO];
+    Matches range = path.heads[n];
+    NSMutableArray *out = [NSMutableArray array];
+    for (uint32_t i = range.start; i < range.end; ++i) {
+        const Row *r = [self row:i];
+        if (r && !r->breaks && r->textSize == 3) append(out, word(r), n);
+    }
+    return out;
+}
+
+// Each edit replaces a complete initial or the end of a final. Validate
+// against the decoded syllables, so a rule can't span two unrelated sounds.
+typedef struct { const char *from, *to; BOOL initial; } Rule;
+typedef struct { int at; const Rule *rule; } Edit;
+typedef struct { int score; BOOL single, wholeWord; NSString *__strong text; } Suggestion;
+
+static const Rule rules[] = {
+    {"sh","s",YES}, {"s","sh",YES}, {"zh","z",YES}, {"z","zh",YES},
+    {"ch","c",YES}, {"c","ch",YES},
+    {"eng","en",NO}, {"en","eng",NO}, {"ing","in",NO}, {"in","ing",NO},
+    {"ang","an",NO}, {"an","ang",NO},
+    {"ign","ing",NO}, {"agn","ang",NO}, {"egn","eng",NO}, {"ogn","ong",NO}
+};
+
+- (void)tryEdits:(Edit *)edits count:(int)count key:(const char *)key length:(int)n
+          breaks:(uint64_t)breaks best:(Suggestion *)best {
+    char changed[MaxInput+1] = {0};
+    uint64_t required = 0, forbidden = 0, edited = 0;
+    int end = 0;
+    for (int i = 0, e = 0; i < n;) {
+        if (end >= MaxInput) return;
+        if (breaks & (1ULL << i)) required |= 1ULL << end;
+        if (e == count || i != edits[e].at) {
+            changed[end++] = key[i++];
+            continue;
+        }
+        const Rule *r = edits[e++].rule;
+        int before = (int)strlen(r->from), after = (int)strlen(r->to);
+        if (end + after > MaxInput) return;
+        for (int j = 1; j < before; ++j)
+            if (breaks & (1ULL << (i+j))) return;
+        required |= 1ULL << (r->initial ? end : end+after);
+        for (int j = 1; j < after; ++j) forbidden |= 1ULL << (end+j);
+        edited |= 1ULL << end;
+        memcpy(changed+end,r->to,after);
+        end += after;
+        i += before;
+    }
+    Path path = {0};
+    [self decode:&path key:changed length:end breaks:required];
+    if (!path.best[end]) return;
+    uint64_t cuts = boundaries(&path,end);
+    if ((cuts & required) != required || (cuts & forbidden)) return;
+    BOOL single = path.prev[end] == 0 && !path.best[end]->breaks;
+    // In a sentence each change needs support from a dictionary phrase.
+    // This rejects arbitrary concatenations of unrelated single characters.
+    for (int i = end; !single && i; i = path.prev[i]) {
+        int start = path.prev[i];
+        if (!path.best[i]->breaks && (edited & ((1ULL << i)-(1ULL << start)))) return;
+    }
+    int score = path.costs[end] + 180*count;
+    if (score >= best->score) return;
+    best->score = score;
+    best->single = single;
+    best->wholeWord = !single && path.prev[end] == 0;
+    best->text = sentence(&path,end);
+}
+
+- (void)addCorrection:(NSMutableArray<Candidate *> *)out key:(const char *)key length:(int)n
+               breaks:(uint64_t)breaks used:(int)used exact:(const Path *)path {
+    // Bounded work even on incomplete or very long input. No expanded
+    // dictionary and no recursive correction of predicted abbreviations.
+    if (n < 2 || n > 32) return;
+    Edit options[12];
+    int count = 0;
+    for (int i = 0; i < n && count < 12; ++i) {
+        for (const Rule *r = rules; r < rules + sizeof(rules)/sizeof(*rules); ++r) {
+            if (*r->from != key[i] || strncmp(key+i,r->from,strlen(r->from))) continue;
+            if (r->initial && !key[i+strlen(r->from)]) continue;
+            options[count++] = (Edit){i,r};
+            break;
+        }
+    }
+    Suggestion best = {.score = INT_MAX};
+    for (int i = 0; i < count; ++i)
+        [self tryEdits:&options[i] count:1 key:key length:n breaks:breaks best:&best];
+    int budget = 12;
+    for (int i = 0; i < count && budget; ++i) {
+        for (int j = i+1; j < count && budget; ++j) {
+            if (options[i].at + (int)strlen(options[i].rule->from) > options[j].at) continue;
+            Edit pair[] = {options[i], options[j]};
+            [self tryEdits:pair count:2 key:key length:n breaks:breaks best:&best];
+            --budget;
+        }
+    }
+    if (!best.text.length) return;
+    if (!best.single && path->best[n] && best.score > path->costs[n]+375) return;
+    for (Candidate *item in out) if ([item.text isEqual:best.text]) return;
+    Candidate *choice = [Candidate new];
+    choice.text = best.text;
+    choice.consumed = used;
+    NSUInteger slot = 0;
+    // Promote only a complete phrase with a clear cost advantage over a weak
+    // full spelling. Keep exact common words, abbreviations and single sounds.
+    BOOL abbreviation = path->best[n] && !path->prev[n] && path->best[n]->data[0] == '~';
+    BOOL promote = !abbreviation && best.wholeWord && best.score < 1000 &&
+                   path->costs[n] >= 950 && best.score+275 <= path->costs[n];
+    if (path->best[n] && !promote) {
+        slot = !best.single && best.score <= path->costs[n]+100 ? 1 : PageSize-1;
+        while (slot > 1 && (slot > out.count || out[slot-1].consumed != (NSUInteger)used)) --slot;
+    }
+    [out insertObject:choice atIndex:MIN(slot,out.count)];
+}
+
+- (NSArray<Candidate *> *)lookup:(NSString *)input {
+    char key[MaxInput+1] = {0};
+    int rawEnd[MaxInput+1] = {0};
+    uint64_t breaks = 0;
+    int n = parse(input, key, rawEnd, &breaks);
+    if (!n) return @[];
+    Path path = {0};
+    [self decode:&path key:key length:n breaks:breaks];
+    if (!path.best[n]) {
+        // Existing exact paths remain valid. If an abbreviation reaches a new
+        // position, ordinary words can continue from that position as well.
+        for (int start = 0; start < n; ++start) {
+            if (start && !path.best[start]) continue;
+            if (start) [self extend:&path from:start key:key length:n breaks:breaks abbreviated:NO];
+            [self extend:&path from:start key:key length:n breaks:breaks abbreviated:YES];
+        }
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    if (path.best[n]) append(out, sentence(&path, n), rawEnd[n]);
+    [self collect:path.heads[n] used:rawEnd[n] into:out limit:256];
+    if (path.best[n] && out.count < PageSize) {
+        NSString *prefix = sentence(&path, path.prev[n]);
+        Matches tail = path.tail;
+        // Offer alternatives for the final word without retyping the prefix.
+        for (uint32_t i = tail.start; i < tail.end && out.count < PageSize; ++i) {
+            const Row *r = [self row:i];
+            if (!r || (r->breaks & tail.required) != tail.required) continue;
+            NSString *part = word(r);
+            if (part) append(out, [prefix stringByAppendingString:part], rawEnd[n]);
+        }
+    }
+    // The best word already knows its syllable boundaries. Put cuts there
+    // before ambiguous shorter prefixes (ni + hao before niha + o).
+    uint64_t cuts = path.best[n] ? boundaries(&path, n) : 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = n-1; i && out.count < 80; --i) {
+            BOOL preferred = (cuts & (1ULL << i)) != 0;
+            if (preferred != (pass == 0)) continue;
+            [self collect:path.heads[i] used:rawEnd[i] into:out limit:MIN(out.count+10, 80)];
+        }
+    }
+    if (!_disableCorrections)
+        [self addCorrection:out key:key length:n breaks:breaks used:rawEnd[n] exact:&path];
+    return out;
+}
+@end

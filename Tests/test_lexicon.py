@@ -1,0 +1,56 @@
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+from Tools.lexicon import apple_words, read_scel, read_tsv
+
+
+def field(data):
+    return struct.pack('<H', len(data)) + data
+
+
+def tiny_scel():
+    header = bytearray(0x1544)
+    struct.pack_into('<I', header, 0, 0x1540)
+    struct.pack_into('<II', header, 0x120, 1, 2)
+    struct.pack_into('<I', header, 0x1540, 2)
+    for i, syllable in enumerate(['ni', 'hao']):
+        header += struct.pack('<H', i) + field(syllable.encode('utf-16le'))
+    header += struct.pack('<H', 2) + field(struct.pack('<HH', 0, 1))
+    for word in ['你好', '你号']:
+        header += field(word.encode('utf-16le')) + field(bytes(10))
+    return header
+
+
+class LexiconTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'sample'
+
+    def test_read_groups_and_ignore_trailer(self):
+        self.path.write_bytes(tiny_scel() + b'trailer')
+        self.assertEqual(list(read_scel(self.path)),
+                         [('你好', ('ni', 'hao'), 1500), ('你号', ('ni', 'hao'), 1500)])
+
+    def test_bad_scel(self):
+        for data in [b'bad', tiny_scel()[:-1]]:
+            self.path.write_bytes(data)
+            with self.assertRaises(ValueError):
+                list(read_scel(self.path))
+
+    def test_apple_words(self):
+        self.path.write_bytes(b'i\0\0\0' + ('11,首词\0后词\0'*12).encode('utf-16le'))
+        self.assertEqual(list(apple_words(self.path)), ['首词', '后词'] * 12)
+
+    def test_custom(self):
+        self.path.write_text('女儿\tnü er\t250\n', encoding='utf8')
+        self.assertEqual(list(read_tsv(self.path)), [('女儿', ('nv', 'er'), 250)])
+        self.path.write_text('你好\tni\n', encoding='utf8')
+        with self.assertRaises(ValueError):
+            list(read_tsv(self.path))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,140 @@
+#import "Session.h"
+#import <Carbon/Carbon.h>
+
+static void type(Session *s, NSString *text) {
+    for (NSUInteger i = 0; i < text.length; ++i) {
+        BOOL handled = [s key:0 characters:[text substringWithRange:NSMakeRange(i,1)] flags:0];
+        assert(handled);
+    }
+}
+
+static void checkCorrections(Engine *engine) {
+    NSDictionary *pairs = @{
+        @"si":@"是", @"sijie":@"世界", @"si'jie":@"世界", @"zongguo":@"中国",
+        @"chengsi":@"城市", @"shengme":@"什么", @"shenhuo":@"生活",
+        @"zengme":@"怎么", @"xuesen":@"学生", @"zhognguo":@"中国",
+        @"pingyin":@"拼音", @"sengme":@"什么"
+    };
+    for (NSString *key in pairs) {
+        NSArray<Candidate *> *items = [engine lookup:key];
+        NSUInteger i = [[items valueForKey:@"text"] indexOfObject:pairs[key]];
+        if (i >= PageSize) NSLog(@"Missing %@ for %@ in %@", pairs[key], key, [items valueForKey:@"text"]);
+        assert(i < PageSize && items[i].consumed == key.length);
+        engine.disableCorrections = YES;
+        NSArray<Candidate *> *literal = [engine lookup:key];
+        if (literal.firstObject.consumed == key.length)
+            assert([[items valueForKey:@"text"] containsObject:literal.firstObject.text]);
+        engine.disableCorrections = NO;
+    }
+    assert([[engine lookup:@"sijie"].firstObject.text isEqual:@"世界"]);
+    assert([[engine lookup:@"chensi"].firstObject.text isEqual:@"沉思"]);
+    assert([[engine lookup:@"si"].firstObject.text isEqual:@"死"]);
+    assert(![[[engine lookup:@"s'ijie"] valueForKey:@"text"] containsObject:@"世界"]);
+    assert(![[[engine lookup:@"shenme"] valueForKey:@"text"] containsObject:@"生么"]);
+    engine.disableCorrections = YES;
+    assert(![[[engine lookup:@"sijie"] valueForKey:@"text"] containsObject:@"世界"]);
+    engine.disableCorrections = NO;
+}
+
+static void checkCharacters(Session *s) {
+    assert(![s key:kVK_Tab characters:@"\t" flags:0]);
+    type(s, @"wangxiaoming");
+    assert([s key:kVK_Tab characters:@"\t" flags:0]);
+    assert([s.syllableLabel isEqual:@"wang  1/3"]);
+    type(s, @" ");
+    assert([s.preedit isEqual:@"王xiaoming"] && !s.commit);
+    assert([s.syllableLabel isEqual:@"xiao  2/3"]);
+    type(s, @"1");
+    assert([s.preedit isEqual:@"王小ming"] && !s.commit);
+    assert([s key:kVK_Delete characters:@"" flags:0]);
+    assert([s.preedit isEqual:@"王xiaoming"]);
+    type(s, @"51");
+    assert([s.commit isEqual:@"王晓明"] && !s.raw.length && !s.syllableLabel);
+    type(s, @"xi'an");
+    assert([s key:kVK_Tab characters:@"\t" flags:0]);
+    assert([s.syllableLabel isEqual:@"xi  1/2"]);
+    type(s, @"1");
+    assert([s.preedit hasSuffix:@"an"] && s.preedit.length == 3);
+    assert([s key:kVK_Tab characters:@"\t" flags:0]);
+    assert([s.preedit isEqual:@"xi'an"] && !s.syllableLabel && !s.commit);
+    [s clear];
+    type(s, @"sijie");
+    assert([s key:kVK_Tab characters:@"\t" flags:0]);
+    assert(![[s.items valueForKey:@"text"] containsObject:@"是"]);
+    for (Candidate *c in s.items) assert(c.text.length == 1);
+    type(s, @"1");
+    assert([s key:kVK_Escape characters:@"" flags:0]);
+    assert(!s.raw.length && !s.preedit.length && !s.commit);
+    type(s, @"sijie ");
+    assert([s.commit isEqual:@"世界"] && !s.raw.length);
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        assert(argc == 2);
+        Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
+        assert(engine);
+        NSDictionary *samples = @{
+            @"nhsj":@"你好世界", @"nihaosj":@"你好世界", @"nihaoshij":@"你好世界",
+            @"woxiangqubj":@"我想去北京", @"ni":@"你", @"nihao":@"你好", @"nihaoshijie":@"你好世界", @"woshi":@"我是",
+            @"woshizhongguoren":@"我是中国人", @"nh":@"你好", @"nhao":@"你好", @"shuruf":@"输入法",
+            @"zg":@"中国", @"xi'an":@"西安", @"xian":@"先", @"nver":@"女儿",
+            @"chongqing":@"重庆", @"yinhang":@"银行", @"lvse":@"绿色", @"pinyinshurufa":@"拼音输入法",
+            @"jintiantianqihenhao":@"今天天气很好", @"woxiangqubeijing":@"我想去北京"
+        };
+        for (NSString *input in samples) {
+            Candidate *first = [engine lookup:input].firstObject;
+            if (![first.text isEqual:samples[input]] || first.consumed != input.length) {
+                NSLog(@"%@ → %@, expected %@", input, first.text, samples[input]);
+                return 1;
+            }
+        }
+        assert(![engine lookup:@""].count);
+        assert(![engine lookup:@"'"].count);
+        assert(![engine lookup:@"你"].count);
+        assert(![engine lookup:@"ni1"].count);
+        assert(![engine lookup:[@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0]].count);
+        assert([engine lookup:[@"" stringByPaddingToLength:63 withString:@"a" startingAtIndex:0]].count);
+        Session *s = [[Session alloc] initWithEngine:engine];
+        checkCorrections(engine);
+        checkCharacters(s);
+        assert(![s key:0 characters:@" " flags:0]);
+        assert(![s key:0 characters:@"1" flags:0]);
+        type(s, @"nihao");
+        assert(![s key:0 characters:@"a" flags:NSEventModifierFlagCommand]);
+        assert(![s key:0 characters:@"a" flags:NSEventModifierFlagControl]);
+        assert(![s key:0 characters:@"a" flags:NSEventModifierFlagOption]);
+        assert([s.raw isEqual:@"nihao"]);
+        type(s, @" ");
+        assert([s.commit isEqual:@"你好"] && !s.raw.length);
+        type(s, @"shi=");
+        assert(s.pageStart == PageSize);
+        type(s, @"-");
+        assert(!s.pageStart);
+        [s key:kVK_RightArrow characters:@"" flags:0];
+        NSString *expected = s.items[1].text;
+        type(s, @" ");
+        assert([s.commit isEqual:expected]);
+        type(s, @"shi2");
+        assert([s.commit isEqual:expected]);
+        type(s, @"ni'hao");
+        for (NSUInteger i = 0; i < s.items.count; ++i) {
+            if ([s.items[i].text isEqual:@"你"]) {
+                assert([s choose:i]);
+                break;
+            }
+        }
+        assert([s.commit isEqual:@"你"] && [s.raw isEqual:@"hao"]);
+        type(s, @",");
+        assert([s.commit isEqual:@"好，"] && !s.raw.length);
+        type(s, @"hello");
+        [s key:kVK_Delete characters:@"" flags:0];
+        assert([s.raw isEqual:@"hell"]);
+        [s key:kVK_Return characters:@"" flags:0];
+        assert([s.commit isEqual:@"hell"] && !s.raw.length);
+        type(s, @"ni");
+        [s key:kVK_Escape characters:@"" flags:0];
+        assert(!s.commit && !s.raw.length && !s.items.count);
+        puts("Session and engine OK");
+    }
+}

@@ -1,0 +1,240 @@
+#import <InputMethodKit/InputMethodKit.h>
+#import "Panel.h"
+#import "AssistantBar.h"
+#import <Carbon/Carbon.h>
+#import <mach/mach.h>
+
+static Engine *engine;
+static Panel *panel;
+static LearnedWords *learning;
+
+
+@interface QingInputController : IMKInputController
+@end
+
+static __weak QingInputController *owner;
+
+@implementation QingInputController {
+    Session *_session;
+    AssistantBar *_assistant;
+}
+- (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
+    if ((self = [super initWithServer:server delegate:delegate client:client]))
+        _session = [[Session alloc] initWithEngine:engine];
+    _session.learning = learning;
+    return self;
+}
+- (NSMenu *)menu {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"轻拼"];
+    NSMenuItem *corrections = [menu addItemWithTitle:@"拼音纠错" action:@selector(toggleCorrections:) keyEquivalent:@""];
+    corrections.target = self;
+    corrections.state = engine.disableCorrections ? NSControlStateValueOff : NSControlStateValueOn;
+    NSMenuItem *toggle = [menu addItemWithTitle:learning.paused ? @"恢复本机学习" : @"暂停本机学习"
+                                        action:@selector(toggleLearning:) keyEquivalent:@""];
+    toggle.target = self;
+    NSMenuItem *reset = [menu addItemWithTitle:@"清空个人词库" action:nil keyEquivalent:@""];
+    NSMenu *confirmation = [[NSMenu alloc] initWithTitle:@"清空个人词库"];
+    [confirmation addItemWithTitle:@"确认清空所有学习记录" action:@selector(resetLearning:) keyEquivalent:@""].target = self;
+    reset.submenu = confirmation;
+    return menu;
+}
+- (void)toggleCorrections:(id)sender {
+    engine.disableCorrections = !engine.disableCorrections;
+    [NSUserDefaults.standardUserDefaults setBool:engine.disableCorrections forKey:@"DisableCorrections"];
+}
+- (void)toggleLearning:(id)sender {
+    if (!learning) { NSBeep(); return; }
+    learning.paused = !learning.paused;
+    [NSUserDefaults.standardUserDefaults setBool:learning.paused forKey:@"PauseLearning"];
+    [_session breakPhrase];
+}
+- (void)resetLearning:(id)sender {
+    if (![learning erase]) NSBeep();
+    [_session breakPhrase];
+}
+- (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown; }
+- (void)hidePalettes {
+    _assistant = nil;
+    if (owner == self) {
+        [panel orderOut:nil];
+        owner = nil;
+    }
+    [super hidePalettes];
+}
+- (void)openDraft:(NSURL *)url inApp:(NSString *)identifier {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    NSURL *app = [workspace URLForApplicationWithBundleIdentifier:identifier];
+    if (!app) {
+        NSBeep();
+        return;
+    }
+    // Hand off explicitly to the matching application, never to a browser.
+    [workspace openURLs:@[url] withApplicationAtURL:app configuration:[NSWorkspaceOpenConfiguration configuration]
+      completionHandler:^(NSRunningApplication *target, NSError *error) {
+        if (error) dispatch_async(dispatch_get_main_queue(), ^{ NSBeep(); });
+    }];
+}
+
+- (void)performAction:(NSInteger)index client:(id<IMKTextInput>)client {
+    AssistantBar *bar = _assistant;
+    if (!bar || bar.closed) { [self hidePalettes]; return; }
+    if (index == PreviousPage || index == NextPage) {
+        [bar page:index == PreviousPage ? -1 : 1];
+    } else {
+        [bar activate:bar.pageStart + index client:client clipboard:^NSString *{
+            return [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        } open:^(NSString *identifier, NSURL *url) {
+            [self hidePalettes];
+            [self openDraft:url inApp:identifier];
+        }];
+    }
+    if (_assistant == bar) [self showCandidates:client];
+}
+- (void)showCandidates:(id<IMKTextInput>)client {
+    id<CandidateSource> source = _assistant ? (id<CandidateSource>)_assistant : _session;
+    if (!source.items.count || !client) {
+        [self hidePalettes];
+        return;
+    }
+    NSRect caret = NSZeroRect;
+    [client attributesForCharacterIndex:0 lineHeightRectangle:&caret];
+    if (!panel) panel = [Panel new];
+    if (owner != self) [owner hidePalettes];
+    owner = self;
+    __weak QingInputController *weakSelf = self;
+    [panel show:source near:caret onClick:^(NSInteger index) {
+        QingInputController *controller = weakSelf;
+        if (!controller || owner != controller) return;
+        if (controller->_assistant) {
+            [controller performAction:index client:controller.client];
+            return;
+        }
+        Session *s = controller->_session;
+        if (index == PreviousPage || index == NextPage) {
+            [s turnPage:index == PreviousPage ? -1 : 1];
+        } else if (![s choose:s.pageStart + index]) {
+            return;
+        } else {
+            [s deliverTo:controller.client];
+        }
+        [controller showCandidates:controller.client];
+    }];
+}
+
+- (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
+    if (event.type != NSEventTypeKeyDown || !sender) return NO;
+    NSUInteger key = event.keyCode;
+    NSEventModifierFlags flags = event.modifierFlags;
+    NSEventModifierFlags modifiers = flags & (NSEventModifierFlagCommand |
+        NSEventModifierFlagControl | NSEventModifierFlagOption);
+    if (!_session.raw.length && key == kVK_ANSI_Semicolon && modifiers == NSEventModifierFlagControl) {
+        [_session breakPhrase];
+        if (_assistant) [self hidePalettes];
+        else {
+            _assistant = [[AssistantBar alloc] initWithClipboard:(flags & NSEventModifierFlagShift) != 0];
+            [self showCandidates:sender];
+        }
+        return YES;
+    }
+    if (_assistant) {
+        if (key == kVK_Escape) { [self hidePalettes]; return YES; }
+        if (!modifiers && !_assistant.closed) {
+            if ([_assistant navigate:key characters:event.characters]) {
+                [self showCandidates:sender];
+                return YES;
+            }
+            unichar c = event.characters.length == 1 ? [event.characters characterAtIndex:0] : 0;
+            if (c >= '1' && c <= '5') {
+                [self performAction:c-'1' client:sender];
+                return YES;
+            }
+            if (key == kVK_Return || key == kVK_ANSI_KeypadEnter) {
+                [self performAction:_assistant.selection-_assistant.pageStart client:sender];
+                return YES;
+            }
+        }
+        [self hidePalettes];
+    }
+    if (![_session key:key characters:event.characters flags:flags]) return NO;
+    [_session deliverTo:sender];
+    [self showCandidates:sender];
+    return YES;
+}
+- (void)commitComposition:(id)sender {
+    [self hidePalettes];
+    [_session finishIn:sender ?: self.client];
+}
+- (void)deactivateServer:(id)sender {
+    [self commitComposition:sender];
+    [super deactivateServer:sender];
+}
+- (void)inputControllerWillClose {
+    [self hidePalettes];
+    [super inputControllerWillClose];
+}
+@end
+
+static void measure(const char *phase) {
+    struct task_vm_info info;
+    mach_msg_type_number_t size = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &size) == KERN_SUCCESS)
+        printf("%s phys_footprint %.2f MiB, resident %.2f MiB\n", phase,
+               info.phys_footprint/1048576., info.resident_size/1048576.);
+}
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        NSBundle *bundle = NSBundle.mainBundle;
+        NSString *path = [bundle pathForResource:@"words" ofType:@"bin"];
+        if (!path) return 1;
+        engine = [[Engine alloc] initWithPath:path];
+        if (!engine) return 1;
+        NSString *name = [bundle objectForInfoDictionaryKey:@"InputMethodConnectionName"];
+        BOOL check = argc == 2 && !strcmp(argv[1], "--check");
+        if (check) {
+            if (!name.length || NSClassFromString([bundle objectForInfoDictionaryKey:@"InputMethodServerControllerClass"]) != QingInputController.class) return 2;
+            Session *session = [[Session alloc] initWithEngine:engine];
+            for (NSString *key in @[@"n", @"h", @"s", @"j", @" "])
+                [session key:0 characters:key flags:0];
+            if (![session.commit isEqual:@"你好世界"] || session.raw.length) return 3;
+            puts("Bundle, controller, dictionary and composition OK");
+            measure("headless");
+            uint32_t displays = 0;
+            if (CGGetActiveDisplayList(0, NULL, &displays) != kCGErrorSuccess || !displays) {
+                puts("SKIP InputMethodKit server and panel: no active display");
+                return 0;
+            }
+            name = [name stringByAppendingString:@"_Check"];
+        }
+        if (!check) {
+            engine.disableCorrections = [NSUserDefaults.standardUserDefaults boolForKey:@"DisableCorrections"];
+            learning = [LearnedWords localStore];
+            learning.paused = [NSUserDefaults.standardUserDefaults boolForKey:@"PauseLearning"];
+        }
+        [NSApplication sharedApplication];
+        __attribute__((objc_precise_lifetime)) IMKServer *server =
+            [[IMKServer alloc] initWithName:name bundleIdentifier:bundle.bundleIdentifier];
+        if (!server) return 2;
+        if (check) {
+            measure("server");
+            if (!NSScreen.mainScreen) return 77;
+            @autoreleasepool {
+                Session *s = [[Session alloc] initWithEngine:engine];
+                for (NSString *input in @[@"nihaoshijie", @"zhongguo", @"woshizhongguoren", @"pinyinshurufa"]) {
+                    [s clear];
+                    for (NSUInteger i = 0; i < input.length; ++i)
+                        [s key:0 characters:[input substringWithRange:NSMakeRange(i,1)] flags:0];
+                }
+                if (![s.items.firstObject.text isEqual:@"拼音输入法"]) return 3;
+                panel = [Panel new];
+                [panel show:s near:NSMakeRect(100,200,1,20) onClick:nil];
+                [panel display];
+                [panel orderOut:nil];
+            }
+            measure("after panel");
+            return 0;
+        }
+        [NSApp run];
+    }
+    return 0;
+}
