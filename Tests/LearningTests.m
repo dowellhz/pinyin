@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
         assert(!doc.marked.length && doc.cursor == 0);
         type(s,doc,@"linshan");
         assert([s key:kVK_Tab characters:@"\t" flags:0]);
-        type(s,doc,@"3=2");
+        type(s,doc,@"37");
         assert([s.commit isEqual:@"琳珊"] && !doc.marked.length && doc.cursor == 2);
         assert([words(s,e,@"linshan")[1] isEqual:@"琳珊"]);
         assert(![s.learning rank:@[] input:@"shan"].count);

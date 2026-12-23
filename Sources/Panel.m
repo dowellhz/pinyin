@@ -18,15 +18,17 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
 @implementation CandidateStrip {
     // NSView owns -layout. Do not synthesize a structure-returning getter for it.
     CandidateLayout _geometry;
+    NSScrollView *_preview;
 }
 - (NSRect)prepare:(id<CandidateSource>)session inFrame:(NSRect)visible near:(NSRect)caret {
     NSInteger start = session.pageStart;
-    NSInteger count = MIN(PageSize, (NSInteger)session.items.count - start);
+    BOOL expanded = [session respondsToSelector:@selector(expanded)] && session.expanded;
+    NSInteger count = MIN(expanded ? GridSize : PageSize, (NSInteger)session.items.count - start);
     NSMutableArray *labels = [NSMutableArray array];
-    CGFloat widths[PageSize] = {0};
+    CGFloat widths[GridSize] = {0};
     NSDictionary *style = @{NSFontAttributeName:wordFont()};
     for (NSInteger i = 0; i < count; ++i) {
-        NSString *label = session.items[start+i].text;
+        NSString *label = [session.items[start+i].text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
         [labels addObject:label];
         widths[i] = [label sizeWithAttributes:style].width;
     }
@@ -36,10 +38,47 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
         NSFont *font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         leading = ceil([_syllableLabel sizeWithAttributes:@{NSFontAttributeName:font}].width)+23;
     }
-    _geometry = positionCandidates(visible, caret, widths, start, session.items.count, leading);
+    NSString *body = [session respondsToSelector:@selector(previewText)] ? session.previewText : nil;
+    CGFloat extra = body.length ? MIN(175, NSHeight(visible)/3) : 0;
+    _geometry = positionCandidates(visible, caret, widths, start, session.items.count, leading, expanded, extra);
+    if (body.length) {
+        if (!_preview) {
+            _preview = [[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,450,150)];
+            _preview.drawsBackground = NO;
+            _preview.hasVerticalScroller = YES;
+            _preview.autohidesScrollers = YES;
+            NSTextView *view = [[NSTextView alloc] initWithFrame:_preview.contentView.bounds];
+            view.editable = NO;
+            view.selectable = NO;
+            view.drawsBackground = NO;
+            view.font = [NSFont systemFontOfSize:15];
+            view.textColor = NSColor.labelColor;
+            view.autoresizingMask = NSViewWidthSizable;
+            view.textContainer.widthTracksTextView = YES;
+            view.verticallyResizable = YES;
+            _preview.documentView = view;
+            [self addSubview:_preview];
+        }
+        _preview.frame = NSMakeRect(10,44,NSWidth(_geometry.frame)-20,extra-15);
+        NSTextView *view = (NSTextView *)_preview.documentView;
+        if (![view.string isEqual:body]) {
+            view.string = body;
+            [view scrollPoint:NSZeroPoint];
+        }
+    } else if (_preview) {
+        [_preview removeFromSuperview];
+        _preview = nil;
+    }
     self.labels = labels;
     self.selected = session.selection-start;
     return _geometry.frame;
+}
+- (void)resetContents {
+    self.labels=nil;
+    self.click=nil;
+    self.syllableLabel=nil;
+    [_preview removeFromSuperview];
+    _preview=nil;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)mouseDown:(NSEvent *)event {
@@ -105,7 +144,7 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
             [shape fill];
             if (contrast) { [accent setStroke]; [shape stroke]; }
         }
-        NSString *number = [NSString stringWithFormat:@"%ld", (long)i+1];
+        NSString *number = i/PageSize == _selected/PageSize ? [NSString stringWithFormat:@"%ld", (long)i%PageSize+1] : @"";
         [number drawAtPoint:NSMakePoint(NSMinX(box)+8, NSMidY(box)-7) withAttributes:@{
             NSFontAttributeName:digitFont, NSForegroundColorAttributeName:active ? accent : secondary}];
         NSRect line = NSMakeRect(NSMinX(box)+20, NSMidY(box)-11, MAX(0,NSWidth(box)-28), 22);
@@ -133,6 +172,11 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
         self.releasedWhenClosed = NO;
     }
     return self;
+}
+- (void)orderOut:(id)sender {
+    [super orderOut:sender];
+    if ([self.contentView isKindOfClass:CandidateStrip.class])
+        [(CandidateStrip *)self.contentView resetContents];
 }
 - (BOOL)canBecomeKeyWindow { return NO; }
 - (BOOL)canBecomeMainWindow { return NO; }

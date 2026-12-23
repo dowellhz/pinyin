@@ -76,13 +76,13 @@ static void checkComposition(Engine *engine) {
 }
 
 static void checkLayout(void) {
-    CGFloat widths[] = {1500, 500, 170, 17, 34};
+    CGFloat widths[GridSize] = {1500,500,170,17,34,30,40,30};
     NSRect screen = NSMakeRect(-1000, 20, 980, 720);
     for (NSInteger i = 0; i < 3; ++i) {
-        CandidateLayout layout = positionCandidates(screen, NSMakeRect(-28,22,1,20), widths, i*5, 12, 80);
+        CandidateLayout layout = positionCandidates(screen, NSMakeRect(-28,22,1,20), widths, i*PageSize, 18, 80, NO, 0);
         assert(NSContainsRect(screen, layout.frame));
         assert(NSMinY(layout.frame) > 42);
-        assert(layout.count == (i == 2 ? 2 : 5));
+        assert(layout.count == (i == 2 ? 2 : PageSize));
         assert(layout.canGoBack == (i > 0) && layout.canGoForward == (i < 2));
         for (NSInteger j = 0; j < layout.count; ++j) {
             NSRect box = layout.choices[j];
@@ -94,7 +94,11 @@ static void checkLayout(void) {
         assert(choiceAtPoint(layout, NSMakePoint(NSMidX(layout.next),20)) ==
                (layout.canGoForward ? NextPage : NSNotFound));
     }
-    CandidateLayout page = positionCandidates(screen,NSMakeRect(-600,700,1,20), widths, 0, 2, 0);
+    CandidateLayout grid = positionCandidates(screen,NSMakeRect(-35,37,1,19),widths,0,26,80,YES,0);
+    assert(grid.count == 24 && grid.canGoForward && NSContainsRect(screen,grid.frame));
+    for (int j = 0; j < GridSize; ++j)
+        assert(choiceAtPoint(grid,NSMakePoint(NSMidX(grid.choices[j]),NSMidY(grid.choices[j]))) == j);
+    CandidateLayout page = positionCandidates(screen,NSMakeRect(-600,700,1,20), widths, 0, 2, 0, NO, 0);
     assert(NSMaxY(page.frame) < 700 && NSContainsRect(screen, page.frame));
     assert(!page.canGoBack && !page.canGoForward);
 }

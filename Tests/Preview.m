@@ -14,17 +14,17 @@ int main(int argc, char **argv) {
             [s key:0 characters:key flags:0];
         AssistantBar *bar = [[AssistantBar alloc] initWithClipboard:NO];
         NSBitmapImageRep *image = [[NSBitmapImageRep alloc]
-            initWithBitmapDataPlanes:NULL pixelsWide:1400 pixelsHigh:640 bitsPerSample:8 samplesPerPixel:4
+            initWithBitmapDataPlanes:NULL pixelsWide:1740 pixelsHigh:640 bitsPerSample:8 samplesPerPixel:4
             hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
-        image.size = NSMakeSize(700,320);
+        image.size = NSMakeSize(870,320);
         NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:image];
         [NSGraphicsContext saveGraphicsState];
         NSGraphicsContext.currentContext = context;
         [[NSColor colorWithWhite:dark ? .11 : .965 alpha:1] setFill];
-        NSRectFill(NSMakeRect(0,0,700,320));
+        NSRectFill(NSMakeRect(0,0,870,320));
         NSArray *titles = @[@"全拼   beijing", @"Control + ;     打开 AI 快捷栏", @"再按 =     常用提示词"];
         if (typing)
-            titles = @[@"linshan   按 Tab 逐字选", @"选「琳」后按 = 翻页，再按 2 选「珊」", @"sijie   按空格选「世界」"];
+            titles = @[@"linshan   按 Tab 逐字选", @"选「琳」后，按 7 选「珊」", @"sijie   按空格选「世界」"];
         for (int i = 0; i < 3; ++i) {
             if (typing && (i == 0 || i == 2)) {
                 [s clear];
@@ -35,13 +35,13 @@ int main(int argc, char **argv) {
             }
             if (typing && i == 1) {
                 [s key:0 characters:@"3" flags:0];
-                [s turnPage:1];
+
             }
             if (i == 2) [bar page:1];
             CandidateStrip *strip = [[CandidateStrip alloc] initWithFrame:NSZeroRect];
             strip.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
             id<CandidateSource> source = (i && !typing) ? (id<CandidateSource>)bar : s;
-            NSRect frame = [strip prepare:source inFrame:NSMakeRect(0,0,644,300) near:NSMakeRect(0,150,1,15)];
+            NSRect frame = [strip prepare:source inFrame:NSMakeRect(0,0,814,300) near:NSMakeRect(0,150,1,15)];
             strip.frame = NSMakeRect(0,0,NSWidth(frame),NSHeight(frame));
             [NSGraphicsContext saveGraphicsState];
             CGContextTranslateCTM(context.CGContext, 28, 226-i*98);

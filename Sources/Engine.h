@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 
-enum { MaxInput = 63, PageSize = 5 };
+enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 
 @interface Candidate : NSObject
 @property(nonatomic, copy) NSString *text;
@@ -9,6 +9,7 @@ enum { MaxInput = 63, PageSize = 5 };
 
 @interface Engine : NSObject
 @property(nonatomic) BOOL disableCorrections;
+@property(nonatomic) BOOL disableEnglish;
 - (instancetype)initWithPath:(NSString *)path;
 - (NSArray<Candidate *> *)lookup:(NSString *)input;
 - (NSArray<NSString *> *)syllables:(NSString *)input;

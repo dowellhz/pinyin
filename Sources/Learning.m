@@ -116,6 +116,21 @@ static BOOL valid(NSString *code, NSString *word) {
     return ranked ?: items;
 }
 
+- (NSArray<NSString *> *)frequentPhrases {
+    if (_paused) return @[];
+    sqlite3_stmt *query=NULL;
+    const char *sql="SELECT word FROM words WHERE length(word)>1 GROUP BY word "
+                    "HAVING SUM(uses)>1 ORDER BY SUM(uses) DESC, MAX(rowid) DESC LIMIT 24";
+    if (sqlite3_prepare_v2(_db,sql,-1,&query,NULL)!=SQLITE_OK) return @[];
+    NSMutableArray *list=[NSMutableArray array];
+    while (sqlite3_step(query)==SQLITE_ROW) {
+        const unsigned char *value=sqlite3_column_text(query,0);
+        if (value) [list addObject:[NSString stringWithUTF8String:(const char *)value]];
+    }
+    sqlite3_finalize(query);
+    return list;
+}
+
 - (BOOL)erase {
     ++_generation;
     return sqlite3_exec(_db,"DELETE FROM words",NULL,NULL,NULL) == SQLITE_OK;

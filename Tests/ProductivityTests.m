@@ -1,0 +1,158 @@
+#import "InputModes.h"
+#import "Session.h"
+#import <Carbon/Carbon.h>
+
+static void type(Session *s, NSString *keys) {
+    for (NSUInteger i=0;i<keys.length;i++) {
+        NSString *key=[keys substringWithRange:NSMakeRange(i,1)];
+        assert([s key:0 characters:key flags:0]);
+    }
+}
+static void checkModes(void) {
+    ShiftTap *shift=[ShiftTap new];
+    assert(![shift flags:NSEventModifierFlagShift key:kVK_Shift at:1]);
+    assert([shift flags:0 key:kVK_Shift at:1.18]);
+    [shift flags:NSEventModifierFlagShift key:kVK_RightShift at:2];
+    [shift cancel];
+    assert(![shift flags:0 key:kVK_RightShift at:2.1]);
+    [shift flags:NSEventModifierFlagShift key:kVK_Shift at:3];
+    assert(![shift flags:0 key:kVK_Shift at:3.9]);
+    [shift flags:NSEventModifierFlagShift key:kVK_Shift at:4];
+    [shift flags:NSEventModifierFlagShift|NSEventModifierFlagCommand key:kVK_Command at:4.1];
+    assert(![shift flags:0 key:kVK_Shift at:4.18]);
+    NSString *name=NSUUID.UUID.UUIDString;
+    NSUserDefaults *prefs=[[NSUserDefaults alloc] initWithSuiteName:name];
+    InputModes *m=[[InputModes alloc] initWithDefaults:prefs];
+    assert(!m.remember && m.tapEnabled);
+    [m enter:@"com.apple.Terminal"];
+    assert(!m.useEnglish);
+    [m enter:@"example.chat"];
+    m.remember=YES;
+    m.useEnglish=NO;
+    [m enter:@"com.apple.Terminal"];
+    assert(m.useEnglish);
+    m.useEnglish=NO;
+    [m enter:@"example.chat"];
+    assert([m shouldRestore:@"example.chat" current:@"com.apple.keylayout.ABC" secure:NO]);
+    assert(![m shouldRestore:@"example.chat" current:@"com.apple.keylayout.ABC" secure:YES]);
+    assert(![m shouldRestore:@"example.chat" current:@"other.input" secure:NO]);
+    assert(![m shouldRestore:@"other.app" current:@"com.apple.keylayout.ABC" secure:NO]);
+    m.useEnglish=YES;
+    InputModes *again=[[InputModes alloc] initWithDefaults:prefs];
+    [again enter:@"example.chat"];
+    assert(again.useEnglish);
+    [again enter:@"com.apple.Terminal"];
+    assert(!again.useEnglish);
+    [again forget];
+    assert(![again shouldRestore:@"com.apple.Terminal" current:@"com.apple.keylayout.ABC" secure:NO]);
+    [prefs removePersistentDomainForName:name];
+}
+@interface FakeBoard : NSObject
+@property(nonatomic) NSInteger changeCount;
+@property(nonatomic,copy) NSString *value;
+@property(nonatomic,copy) NSArray *types;
+@property(nonatomic) NSUInteger reads;
+@end
+@implementation FakeBoard
+- (NSString *)stringForType:(NSString *)type {
+    assert([type isEqual:NSPasteboardTypeString]);
+    ++_reads; return _value;
+}
+@end
+static void checkClipboard(QuickText *q) {
+    FakeBoard *board=[FakeBoard new];
+    board.changeCount=700;
+    board.types=@[NSPasteboardTypeString];
+    board.value=@"hello";
+    [q capture:(id)board secure:NO];
+    assert(!board.reads);
+    q.historyEnabled=YES;
+    ++board.changeCount;
+    [q capture:(id)board secure:YES];
+    assert(!board.reads);
+    board.types=@[NSPasteboardTypeString,@"org.nspasteboard.ConcealedType"];
+    ++board.changeCount;
+    [q capture:(id)board secure:NO];
+    assert(!board.reads);
+    board.types=@[NSPasteboardTypeString];
+    for (int i=0;i<20;i++) {
+        board.value=[@(i) stringValue];
+        ++board.changeCount;
+        [q capture:(id)board secure:NO];
+    }
+    ++board.changeCount;
+    [q capture:(id)board secure:NO];
+    assert(q.history.count==12 && [q.history.firstObject isEqual:@"19"] && [q.history.lastObject isEqual:@"8"]);
+    q.historyEnabled=NO;
+    assert(!q.history.count);
+}
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        assert(argc==2);
+        checkModes();
+        Engine *e=[[Engine alloc] initWithPath:@(argv[1])];
+        assert(e);
+        NSDictionary *examples=@{@"nihso":@"你好", @"nihoa":@"你好", @"nihhao":@"你好",
+           @"zhonguo":@"中国", @"zhongugo":@"中国", @"wojintianxiangqubeijing":@"我今天想去北京",
+           @"beijing":@"北京", @"shanghai":@"上海", @"claude":@"Claude",@"github":@"GitHub",@"python":@"Python",@"hello":@"hello",
+           @"wozaiyongclaude":@"我在用Claude",@"woyongcodex":@"我用Codex",
+           @"wozaibeijing":@"我在北京",@"women":@"我们",@"woaini":@"我爱你",
+           @"nihaoshijie":@"你好世界",@"wozaiyongClaude":@"我在用Claude"};
+        for (NSString *key in examples) {
+            NSArray *items=[e lookup:key];
+            if (![key isEqual:@"zhonguo"] && ![[items.firstObject text] isEqual:examples[key]]) NSLog(@"%@ => %@",key,[items valueForKey:@"text"]);
+            if ([key isEqual:@"zhonguo"]) assert([[items valueForKey:@"text"] indexOfObject:examples[key]]<PageSize);
+            else assert([[items.firstObject text] isEqual:examples[key]]);
+        }
+        assert([[[e lookup:@"gith"] valueForKey:@"text"] containsObject:@"GitHub"]);
+        assert([[[e lookup:@"women"] valueForKey:@"text"] containsObject:@"women"]);
+        e.disableEnglish=YES;
+        assert(![[[e lookup:@"github"] valueForKey:@"text"] containsObject:@"GitHub"]);
+        e.disableEnglish=NO;
+        Session *s=[[Session alloc] initWithEngine:e];
+        NSURL *file=[NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        assert([@"# comment\nhf 你好，稍后联系\nhf 收到，谢谢" writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        QuickText *q=[[QuickText alloc] initWithFile:file];
+        s.quickText=q;
+        checkClipboard(q);
+        type(s,@";hf2");
+        assert([s.commit isEqual:@"收到，谢谢"] && !s.raw.length);
+        type(s,@";dy");
+        assert([[s.items valueForKey:@"text"] containsObject:@"你好，稍后联系"]);
+        [s clear];
+        type(s,@";rq1");
+        assert(s.commit.length==10);
+        type(s,@";;");
+        assert([s.commit isEqual:@"；"]);
+        type(s,@";xmzhangxiaoming");
+        assert([s.items.firstObject.text isEqual:@"张"]);
+        type(s,@"1");
+        assert([s.preedit isEqual:@"张xiaoming"]);
+        assert([s.items.firstObject.text isEqual:@"晓"]);
+        type(s,@"11");
+        assert([s.commit isEqual:@"张晓明"] && !s.raw.length);
+        type(s,@"shi");
+        NSString *eighth=s.items[7].text;
+        type(s,@"8");
+        assert([s.commit isEqual:eighth]);
+        type(s,@"shi");
+        [s key:kVK_DownArrow characters:@"" flags:0];
+        assert(s.expanded && s.pageStart==0 && !s.selection);
+        [s key:kVK_DownArrow characters:@"" flags:0];
+        assert(s.selection==8);
+        NSString *sixteen=s.items[15].text;
+        type(s,@"8");
+        assert([s.commit isEqual:sixteen]);
+        type(s,@"shi");
+        [s key:kVK_DownArrow characters:@"" flags:0];
+        [s turnPage:1];
+        assert(s.pageStart==24);
+        [s key:kVK_Escape characters:@"" flags:0];
+        assert(!s.expanded && s.items.count);
+        [s clear];
+        type(s,@"wozaiyongClaude ");
+        assert([s.commit isEqual:@"我在用Claude"]);
+        [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+        puts("English, mixed input, typos, shortcuts, clipboard, names, eight-column navigation, Shift and app modes OK");
+    }
+}

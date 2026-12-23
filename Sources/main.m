@@ -1,5 +1,6 @@
 #import <InputMethodKit/InputMethodKit.h>
 #import "Panel.h"
+#import "InputModes.h"
 #import "Install.h"
 #import "AssistantBar.h"
 #import <Carbon/Carbon.h>
@@ -8,6 +9,52 @@
 static Engine *engine;
 static Panel *panel;
 static LearnedWords *learning;
+static InputModes *modes;
+static QuickText *shortcuts;
+
+static NSRect caretFor(id<IMKTextInput> client) {
+    NSRect caret=NSZeroRect;
+    @try { [client attributesForCharacterIndex:0 lineHeightRectangle:&caret]; }
+    @catch (NSException *exception) { caret=NSZeroRect; }
+    return caret;
+}
+
+static void modeTip(id<IMKTextInput> client) {
+    static NSPanel *tip;
+    static NSUInteger stamp;
+    NSRect caret=caretFor(client);
+    if (NSHeight(caret)<=0) caret.origin=NSEvent.mouseLocation;
+    if (!tip) {
+        tip=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,44,34)
+            styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        tip.level=CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey);
+        tip.backgroundColor=NSColor.clearColor;
+        tip.opaque=NO;
+        tip.ignoresMouseEvents=YES;
+        tip.hidesOnDeactivate=NO;
+        tip.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;
+        NSTextField *label=[NSTextField labelWithString:@""];
+        label.frame=NSMakeRect(0,6,44,23);
+        label.font=[NSFont systemFontOfSize:17 weight:NSFontWeightMedium];
+        label.alignment=NSTextAlignmentCenter;
+        label.textColor=[NSColor colorWithSRGBRed:0.12 green:0.37 blue:0.25 alpha:1];
+        tip.contentView.wantsLayer=YES;
+        tip.contentView.layer.cornerRadius=9;
+        tip.contentView.layer.backgroundColor=[NSColor colorWithSRGBRed:.90 green:.97 blue:.93 alpha:1].CGColor;
+        [tip.contentView addSubview:label];
+    }
+    [(NSTextField *)tip.contentView.subviews.firstObject setStringValue:modes.useEnglish ? @"英" : @"中"];
+    NSRect frame=NSMakeRect(NSMinX(caret),NSMinY(caret)-39,44,34);
+    for (NSScreen *screen in NSScreen.screens)
+        if (NSPointInRect(caret.origin,screen.frame)) frame=[tip constrainFrameRect:frame toScreen:screen];
+    [tip setFrame:frame display:YES];
+    [tip orderFrontRegardless];
+    NSUInteger current=++stamp;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,540*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if (current==stamp) [tip orderOut:nil];
+    });
+}
 
 
 @interface QingInputController : IMKInputController
@@ -17,16 +64,63 @@ static __weak QingInputController *owner;
 
 @implementation QingInputController {
     Session *_session;
+    ShiftTap *_shift;
     AssistantBar *_assistant;
 }
 - (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
     if ((self = [super initWithServer:server delegate:delegate client:client]))
         _session = [[Session alloc] initWithEngine:engine];
     _session.learning = learning;
+    _session.quickText = shortcuts;
+    _shift=[ShiftTap new];
     return self;
+}
+- (void)activateServer:(id)sender {
+    [super activateServer:sender];
+    [_shift cancel];
+    [modes enter:NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier];
+}
+- (void)addOption:(NSString *)title menu:(NSMenu *)menu action:(SEL)action checked:(BOOL)value {
+    NSMenuItem *item=[menu addItemWithTitle:title action:action keyEquivalent:@""];
+    item.target=self;
+    item.state=value ? NSControlStateValueOn : NSControlStateValueOff;
+}
+- (void)changeLanguage:(id)sender {
+    if (_session.raw.length) [_session finishIn:self.client];
+    [_session breakPhrase];
+    [self hidePalettes];
+    modes.useEnglish=!modes.useEnglish;
+    modeTip(self.client);
+}
+- (void)toggleShift:(id)sender { modes.tapEnabled=!modes.tapEnabled; [_shift cancel]; }
+- (void)toggleEnglish:(id)sender {
+    engine.disableEnglish=!engine.disableEnglish;
+    [NSUserDefaults.standardUserDefaults setBool:engine.disableEnglish forKey:@"DisableEnglish"];
+}
+- (void)toggleApps:(id)sender { modes.remember=!modes.remember; }
+- (void)resetApps:(id)sender { [modes forget]; }
+- (void)editPhrases:(id)sender { if (![shortcuts edit]) NSBeep(); }
+- (void)toggleHistory:(id)sender {
+    shortcuts.historyEnabled=!shortcuts.historyEnabled;
+    [NSUserDefaults.standardUserDefaults setBool:shortcuts.historyEnabled forKey:@"ClipboardHistory"];
+    if ([_session.raw isEqual:@";jt"]) { [_session clear]; [_session deliverTo:self.client]; [self hidePalettes]; }
+}
+- (void)clearHistory:(id)sender {
+    [shortcuts clearHistory];
+    if ([_session.raw isEqual:@";jt"]) { [_session clear]; [_session deliverTo:self.client]; [self hidePalettes]; }
 }
 - (NSMenu *)menu {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"轻拼"];
+    [menu addItemWithTitle:modes.useEnglish ? @"切到中文" : @"切到英文" action:@selector(changeLanguage:) keyEquivalent:@""].target=self;
+    [self addOption:@"轻点 Shift 切换中英文" menu:menu action:@selector(toggleShift:) checked:modes.tapEnabled];
+    [self addOption:@"英文补全与中英混输" menu:menu action:@selector(toggleEnglish:) checked:!engine.disableEnglish];
+    [self addOption:@"按应用记住中英文" menu:menu action:@selector(toggleApps:) checked:modes.remember];
+    if (modes.remember) [menu addItemWithTitle:@"忘记应用偏好" action:@selector(resetApps:) keyEquivalent:@""].target=self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"编辑常用短语…" action:@selector(editPhrases:) keyEquivalent:@""].target=self;
+    [self addOption:@"剪贴板历史（内存中最近 12 条）" menu:menu action:@selector(toggleHistory:) checked:shortcuts.historyEnabled];
+    if (shortcuts.historyEnabled) [menu addItemWithTitle:@"清空剪贴板历史" action:@selector(clearHistory:) keyEquivalent:@""].target=self;
+    [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *corrections = [menu addItemWithTitle:@"拼音纠错" action:@selector(toggleCorrections:) keyEquivalent:@""];
     corrections.target = self;
     corrections.state = engine.disableCorrections ? NSControlStateValueOff : NSControlStateValueOn;
@@ -53,8 +147,9 @@ static __weak QingInputController *owner;
     if (![learning erase]) NSBeep();
     [_session breakPhrase];
 }
-- (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown; }
+- (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown | NSEventMaskFlagsChanged; }
 - (void)hidePalettes {
+    [_assistant cancel];
     _assistant = nil;
     if (owner == self) {
         [panel orderOut:nil];
@@ -97,8 +192,7 @@ static __weak QingInputController *owner;
         [self hidePalettes];
         return;
     }
-    NSRect caret = NSZeroRect;
-    [client attributesForCharacterIndex:0 lineHeightRectangle:&caret];
+    NSRect caret = caretFor(client);
     if (!panel) panel = [Panel new];
     if (owner != self) [owner hidePalettes];
     owner = self;
@@ -123,7 +217,19 @@ static __weak QingInputController *owner;
 }
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
-    if (event.type != NSEventTypeKeyDown || !sender) return NO;
+    if (!sender) return NO;
+    if (IsSecureEventInputEnabled()) {
+        [_shift cancel];
+        if (_assistant || _session.raw.length) { [_session clear]; [self hidePalettes]; }
+        return NO;
+    }
+    if (event.type==NSEventTypeFlagsChanged) {
+        if (modes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
+            !_assistant && !_session.raw.length && !IsSecureEventInputEnabled()) [self changeLanguage:nil];
+        return NO;
+    }
+    [_shift cancel];
+    if (event.type != NSEventTypeKeyDown) return NO;
     NSUInteger key = event.keyCode;
     NSEventModifierFlags flags = event.modifierFlags;
     NSEventModifierFlags modifiers = flags & (NSEventModifierFlagCommand |
@@ -133,11 +239,21 @@ static __weak QingInputController *owner;
         if (_assistant) [self hidePalettes];
         else {
             _assistant = [[AssistantBar alloc] initWithClipboard:(flags & NSEventModifierFlagShift) != 0];
+            __weak QingInputController *weakSelf=self;
+            _assistant.refresh=^{
+                QingInputController *controller=weakSelf;
+                if (!controller || controller!=owner) return;
+                if (IsSecureEventInputEnabled()) [controller hidePalettes];
+                else [controller showCandidates:controller.client];
+            };
             [self showCandidates:sender];
         }
         return YES;
     }
     if (_assistant) {
+        if (_assistant.closed && (key==kVK_Return || key==kVK_ANSI_KeypadEnter)) {
+            [self hidePalettes]; return YES;
+        }
         if (key == kVK_Escape) { [self hidePalettes]; return YES; }
         if (!modifiers && !_assistant.closed) {
             if ([_assistant navigate:key characters:event.characters]) {
@@ -145,7 +261,7 @@ static __weak QingInputController *owner;
                 return YES;
             }
             unichar c = event.characters.length == 1 ? [event.characters characterAtIndex:0] : 0;
-            if (c >= '1' && c <= '5') {
+            if (c >= '1' && c <= '0'+PageSize) {
                 [self performAction:c-'1' client:sender];
                 return YES;
             }
@@ -156,6 +272,7 @@ static __weak QingInputController *owner;
         }
         [self hidePalettes];
     }
+    if (modes.useEnglish) return NO;
     if (![_session key:key characters:event.characters flags:flags]) return NO;
     [_session deliverTo:sender];
     [self showCandidates:sender];
@@ -166,6 +283,7 @@ static __weak QingInputController *owner;
     [_session finishIn:sender ?: self.client];
 }
 - (void)deactivateServer:(id)sender {
+    [_shift cancel];
     [self commitComposition:sender];
     [super deactivateServer:sender];
 }
@@ -210,6 +328,7 @@ int main(int argc, const char **argv) {
             name = [name stringByAppendingString:@"_Check"];
         }
         if (!check) {
+            engine.disableEnglish=[NSUserDefaults.standardUserDefaults boolForKey:@"DisableEnglish"];
             engine.disableCorrections = [NSUserDefaults.standardUserDefaults boolForKey:@"DisableCorrections"];
             learning = [LearnedWords localStore];
             learning.paused = [NSUserDefaults.standardUserDefaults boolForKey:@"PauseLearning"];
@@ -237,6 +356,11 @@ int main(int argc, const char **argv) {
             measure("after panel");
             return 0;
         }
+        shortcuts=[QuickText new];
+        shortcuts.historyEnabled=[NSUserDefaults.standardUserDefaults boolForKey:@"ClipboardHistory"];
+        modes=[[InputModes alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
+        [modes enter:NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier];
+        ObserveInputApps(modes);
         [NSApp run];
     }
     return 0;

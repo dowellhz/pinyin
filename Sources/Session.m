@@ -3,7 +3,7 @@
 
 @implementation Session {
     Engine *_engine;
-    BOOL _afterDigit;
+    BOOL _afterDigit, _tip;
     NSString *_chosenKey, *_chosenWord;
     NSMutableArray<NSArray<NSString *> *> *_recent;
     NSUInteger _nextLocation, _generation;
@@ -30,12 +30,15 @@
 }
 
 - (void)confirmChoice:(Candidate *)item {
-    if (!_learning || _learning.paused || item.text.length > 6) {
+    if (!_learning || _learning.paused || item.text.length > 6 ||
+        [item.text rangeOfCharacterFromSet:NSCharacterSet.lowercaseLetterCharacterSet].location!=NSNotFound ||
+        [item.text rangeOfCharacterFromSet:NSCharacterSet.uppercaseLetterCharacterSet].location!=NSNotFound) {
         [self breakPhrase];
         return;
     }
     _chosenWord = item.text;
     _chosenKey = [_raw substringToIndex:item.consumed];
+    if ([_chosenKey hasPrefix:@";xm"]) _chosenKey = [_chosenKey substringFromIndex:3];
     if ([_chosenKey hasSuffix:@"'"]) _chosenKey = [_chosenKey substringToIndex:_chosenKey.length-1];
 }
 
@@ -77,48 +80,85 @@
     [self endCharacterMode];
     [self breakPhrase];
     _afterDigit = NO;
+    _tip = NO;
     _raw = @"";
     _items = @[];
     _commit = nil;
+    _expanded = NO;
     _selection = 0;
 }
-- (NSInteger)pageStart { return _selection / PageSize * PageSize; }
+- (NSInteger)pageStart { NSInteger size = _expanded ? GridSize : PageSize; return _selection / size * size; }
 
 - (void)update:(NSString *)raw {
     [self endCharacterMode];
     _raw = raw;
+    _expanded = NO;
+    _selection = 0;
+    _tip = NO;
+    if ([raw hasPrefix:@";"]) {
+        BOOL name = [raw hasPrefix:@";xm"];
+        if (name && [self startCharacterMode]) return;
+        NSString *code=[raw substringFromIndex:1];
+        NSArray *values=name ? @[] : [_quickText valuesFor:code learning:_learning];
+        if (!values.count) {
+            _tip=YES;
+            NSString *tip=name ? @"请输入姓名全拼" : @"继续输入缩写，回车保留原文";
+            if ([code isEqual:@"jt"]) tip=_quickText.historyEnabled ? @"暂无剪贴板记录" : @"请在轻拼菜单开启剪贴板历史";
+            values=@[tip];
+        }
+        NSMutableArray *items=[NSMutableArray array];
+        for (NSString *value in values) {
+            Candidate *item=[Candidate new];
+            item.text=value;
+            item.consumed=raw.length;
+            [items addObject:item];
+        }
+        _items=items;
+        return;
+    }
     _items = [_engine lookup:raw];
     if (_learning) _items = [_learning rank:_items input:raw];
-    _selection = 0;
 }
 
 - (BOOL)startCharacterMode {
-    NSArray *parts = [_engine syllables:_raw];
-    if (parts.count < 2) return NO;
+    BOOL name=[_raw hasPrefix:@";xm"];
+    NSArray *parts = [_engine syllables:(name ? [_raw substringFromIndex:3] : _raw.lowercaseString)];
+    if (parts.count < (name ? 1u : 2u)) return NO;
     NSMutableArray *lists = [NSMutableArray array];
     for (NSString *part in parts) {
         NSString *sound = [part stringByReplacingOccurrencesOfString:@"'" withString:@""];
         NSArray *characters = [_engine characters:sound];
         if (!characters.count) return NO;
+        if (name) {
+            NSString *priority=lists.count ?
+              @"一子文明晓宇辰泽涵雨嘉欣妍梓轩浩然婷彤萱睿熙琳珊馨思雅雪菲佳伟芳娜敏静丽强磊洋杰涛华军平鹏博俊龙凯晨阳宁安瑞林鑫辉健瑶清云峰琪楠铭轩媛" :
+              @"王李张刘陈杨黄赵吴周徐孙马朱胡郭何林高罗郑梁谢宋唐许韩冯邓曹彭曾肖田董潘袁蔡蒋余于杜叶程魏苏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦傅方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严武戴莫孔向汤常温康施文牛欧阳";
+            characters=[characters sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(Candidate *a,Candidate *b) {
+                NSUInteger x=[priority rangeOfString:a.text].location, y=[priority rangeOfString:b.text].location;
+                return x<y ? NSOrderedAscending : x>y ? NSOrderedDescending : NSOrderedSame;
+            }];
+        }
         [lists addObject:characters];
     }
     _parts = parts;
     _lists = lists;
     _picks = [NSMutableArray array];
     _items = _lists[0];
+    _expanded = NO;
     _selection = 0;
     return YES;
 }
 
 - (NSString *)syllableLabel {
-    if (!_parts) return nil;
+    if (!_parts) return [_raw hasPrefix:@";"] ? @"快捷" : nil;
     NSString *sound = [_parts[_picks.count] stringByReplacingOccurrencesOfString:@"'" withString:@""];
-    return [NSString stringWithFormat:@"%@  %lu/%lu", sound,
+    return [NSString stringWithFormat:@"%@%@  %lu/%lu", [_raw hasPrefix:@";xm"] ? @"姓名 " : @"", sound,
             (unsigned long)_picks.count+1, (unsigned long)_parts.count];
 }
 
 - (Candidate *)pickedPrefix {
     Candidate *prefix = [Candidate new];
+    if ([_raw hasPrefix:@";xm"]) prefix.consumed=3;
     NSMutableString *text = [NSMutableString string];
     for (NSUInteger i = 0; i < _picks.count; ++i) {
         [text appendString:_lists[i][_picks[i].unsignedIntegerValue].text];
@@ -129,7 +169,7 @@
 }
 
 - (NSString *)preedit {
-    if (!_picks.count) return _raw;
+    if (!_picks.count) return [_raw hasPrefix:@";xm"] && _raw.length>3 ? [_raw substringFromIndex:3] : _raw;
     Candidate *prefix = self.pickedPrefix;
     return [prefix.text stringByAppendingString:[_raw substringFromIndex:prefix.consumed]];
 }
@@ -138,10 +178,22 @@
     _commit = nil;
     if (index < 0 || index >= (NSInteger)_items.count) return NO;
     Candidate *item = _items[index];
+    if (!_parts && [_raw hasPrefix:@";"]) {
+        if (_tip) return YES;
+        if ([_raw isEqual:@";"] && index>0) {
+            [self update:@[@";",@";xm",@";dy",@";jt",@";rq",@";sj"][index]];
+            return YES;
+        }
+        [self breakPhrase];
+        _commit=item.text;
+        [self update:@""];
+        return YES;
+    }
     if (_parts) {
         [_picks addObject:@(index)];
         if (_picks.count < _parts.count) {
             _items = _lists[_picks.count];
+            _expanded = NO;
             _selection = 0;
             return YES;
         }
@@ -155,7 +207,8 @@
 
 - (BOOL)turnPage:(NSInteger)direction {
     _commit = nil;
-    NSInteger next = self.pageStart + (direction > 0 ? PageSize : -PageSize);
+    NSInteger size = _expanded ? GridSize : PageSize;
+    NSInteger next = self.pageStart + (direction > 0 ? size : -size);
     if (next >= 0 && next < (NSInteger)_items.count) _selection = next;
     return YES;
 }
@@ -175,7 +228,13 @@
         }
         if (numeric && (c == '.' || c == ':')) return NO;
     }
-    if ((c >= 'a' && c <= 'z') || (c == '\'' && _raw.length)) {
+    if (c == ';' && !_raw.length && _quickText) {
+        [self breakPhrase];
+        [self update:@";"];
+        return YES;
+    }
+    if (c == ';' && [_raw isEqual:@";"]) return [self choose:0];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z' && _raw.length && !_engine.disableEnglish && ![_raw hasPrefix:@";"]) || (c == '\'' && _raw.length)) {
         if (_picks.count) {
             // Continue typing after an explicit prefix without losing it.
             Candidate *prefix = self.pickedPrefix;
@@ -186,7 +245,7 @@
         if (_raw.length == MaxInput) {
             // Do not silently discard keystrokes on long input.
             Candidate *item = _items.firstObject;
-            _commit = item.consumed == _raw.length ? item.text : _raw;
+            _commit = [_raw hasPrefix:@";"] ? self.preedit : item.consumed == _raw.length ? item.text : _raw;
             [self update:c == '\'' ? @"" : characters];
         } else if (!(c == '\'' && [_raw hasSuffix:@"'"])) {
             [self update:[_raw stringByAppendingString:characters]];
@@ -194,15 +253,35 @@
         return YES;
     }
     if (_raw.length) {
+        if (key == kVK_Escape && _expanded) { _expanded = NO; return YES; }
+        if (key == kVK_DownArrow && !_expanded && _items.count > PageSize) {
+            _expanded = YES;
+            return YES;
+        }
+        if (_expanded && (key == kVK_UpArrow || key == kVK_DownArrow)) {
+            if (key == kVK_UpArrow) {
+                if (_selection < self.pageStart+PageSize) _expanded = NO;
+                else _selection -= PageSize;
+            } else if ((_selection/PageSize+1)*PageSize < (NSInteger)_items.count) {
+                _selection = MIN(_selection+PageSize,(NSInteger)_items.count-1);
+            }
+            return YES;
+        }
         if (key == kVK_Tab && !(flags & NSEventModifierFlagShift)) {
+            if ([_raw hasPrefix:@";xm"]) {
+                [self update:[_raw substringFromIndex:3]];
+                return YES;
+            }
+            if ([_raw hasPrefix:@";"]) return YES;
             if (!_parts) return [self startCharacterMode];
             [self update:_raw];
             return YES;
         }
         if (key == kVK_Delete && _parts) {
             if (!_picks.count) {
-                [self update:_raw];
+                [self update:[_raw hasPrefix:@";xm"] ? [_raw substringToIndex:_raw.length-1] : _raw];
             } else {
+                _expanded = NO;
                 _selection = _picks.lastObject.integerValue;
                 [_picks removeLastObject];
                 _items = _lists[_picks.count];
@@ -219,13 +298,13 @@
             return YES;
         }
         if (key == kVK_Return || key == kVK_ANSI_KeypadEnter || (c == ' ' && !_items.count)) {
-            _commit = _raw;
+            _commit = [_raw hasPrefix:@";xm"] ? [_raw substringFromIndex:3] : _raw;
             [self update:@""];
             return YES;
         }
         if (c == ' ') return [self choose:_selection];
         if (c >= '1' && c <= '0'+PageSize) {
-            [self choose:self.pageStart + c - '1'];
+            [self choose:_selection/PageSize*PageSize + c - '1'];
             return YES;
         }
         if (key == kVK_LeftArrow || key == kVK_UpArrow) {
@@ -254,6 +333,11 @@
                 [self update:@""];
             }
             _commit = [_commit stringByAppendingString:mark];
+            return YES;
+        }
+        if ([_raw hasPrefix:@";"]) {
+            _commit=[_raw stringByAppendingString:mark];
+            [self update:@""];
             return YES;
         }
         Candidate *selected = _items.count ? _items[_selection] : nil;

@@ -1,4 +1,5 @@
 #import "Client.h"
+#import "WritingTask.h"
 
 typedef void (^OpenDraft)(NSString *bundleID, NSURL *url);
 typedef NSString *(^ReadClipboard)(void);
@@ -9,6 +10,10 @@ typedef NSString *(^ReadClipboard)(void);
 @property(nonatomic, readonly) NSInteger selection;
 @property(nonatomic, readonly) NSInteger pageStart;
 @property(nonatomic, readonly) BOOL closed;
+@property(nonatomic, readonly) NSString *previewText;
+@property(nonatomic, copy) void (^refresh)(void);
+@property(nonatomic, strong) WritingTask *writer;
+- (void)cancel;
 - (instancetype)initWithClipboard:(BOOL)clipboard;
 - (BOOL)navigate:(NSUInteger)key characters:(NSString *)characters;
 - (void)page:(NSInteger)direction;

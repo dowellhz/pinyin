@@ -1,32 +1,41 @@
 #import "Layout.h"
 
-CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat widths[PageSize],
-                                   NSInteger start, NSInteger total, CGFloat leading) {
+CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
+                                   NSInteger start, NSInteger total, CGFloat leading,
+                                   BOOL expanded, CGFloat previewHeight) {
     CandidateLayout result = {0};
     if (start < 0 || start >= total) return result;
-    result.count = MIN(PageSize, total-start);
+    NSInteger capacity = expanded ? GridSize : PageSize;
+    result.count = MIN(capacity, total-start);
+    NSInteger rows = (result.count + PageSize-1)/PageSize;
     result.canGoBack = start > 0;
-    result.canGoForward = start + PageSize < total;
-    CGFloat controls = total > PageSize ? 48 : 0;
-    CGFloat available = NSWidth(visible)-10-leading-controls-2*(result.count-1);
-    CGFloat minimum = MIN(54, floor(available/result.count));
-    CGFloat x = 5+leading;
-    for (NSInteger i = 0; i < result.count; i++) {
-        CGFloat width = MIN(ceil(widths[i])+30, available-minimum*(result.count-1-i));
-        result.choices[i] = NSMakeRect(x,5,width,30);
-        x += width+2;
-        available -= width;
+    result.canGoForward = start + capacity < total;
+    CGFloat controls = total > capacity ? 48 : 0;
+    CGFloat height = 8 + 32*rows + previewHeight;
+    CGFloat width = previewHeight ? MIN(490, NSWidth(visible)) : 0;
+    for (NSInteger row=0; row<rows; ++row) {
+        NSInteger count = MIN(PageSize, result.count-row*PageSize);
+        CGFloat available = NSWidth(visible)-10-leading-controls-2*(count-1);
+        CGFloat minimum = MIN(54, floor(available/count));
+        CGFloat x = 5+leading;
+        for (NSInteger i=0; i<count; ++i) {
+            NSInteger k = row*PageSize+i;
+            CGFloat w = MIN(ceil(widths[k])+30, available-minimum*(count-1-i));
+            result.choices[k] = NSMakeRect(x,5+(rows-row-1)*32,w,30);
+            x += w+2;
+            available -= w;
+        }
+        width = MAX(width,x+3+controls);
     }
     if (controls) {
-        result.previous = NSMakeRect(x, 4, 24, 32);
-        result.next = NSMakeRect(x+24, 4, 24, 32);
+        result.previous = NSMakeRect(width-51, 4+(rows-1)*16, 24, 32);
+        result.next = NSMakeRect(width-27, 4+(rows-1)*16, 24, 32);
     }
-    CGFloat width = x+3+controls;
     CGFloat left = MAX(NSMinX(visible), MIN(NSMinX(caret), NSMaxX(visible)-width));
-    CGFloat bottom = NSMinY(caret)-44;
+    CGFloat bottom = NSMinY(caret)-height-4;
     if (bottom < NSMinY(visible)) bottom = NSMaxY(caret)+4;
-    bottom = MIN(bottom, NSMaxY(visible)-40);
-    result.frame = NSMakeRect(round(left), round(bottom), width, 40);
+    bottom = MAX(NSMinY(visible), MIN(bottom, NSMaxY(visible)-height));
+    result.frame = NSMakeRect(round(left), round(bottom), width, height);
     return result;
 }
 

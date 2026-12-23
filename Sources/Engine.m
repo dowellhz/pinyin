@@ -1,4 +1,5 @@
 #import "Engine.h"
+#import "English.h"
 
 @implementation Candidate
 @end
@@ -26,6 +27,7 @@ typedef struct {
 } Path;
 
 @implementation Engine {
+    English *_english;
     NSData *_file;
     const uint8_t *_bytes;
     const uint32_t *_offsets;
@@ -304,14 +306,107 @@ static const Rule rules[] = {
     [out insertObject:choice atIndex:MIN(slot,out.count)];
 }
 
+- (NSString *)exactChinese:(NSString *)input {
+    char key[MaxInput+1] = {0};
+    int rawEnd[MaxInput+1] = {0};
+    uint64_t breaks = 0;
+    int n = parse(input,key,rawEnd,&breaks);
+    if (!n) return nil;
+    Path path = {0};
+    [self decode:&path key:key length:n breaks:breaks];
+    return path.best[n] ? sentence(&path,n) : nil;
+}
+
+// Search a bounded set of one-edit spellings in the existing sorted table.
+// Only frequent whole words qualify. Never re-run the fuzzy or English pass.
+- (const Row *)frequentWord:(const char *)key length:(int)n {
+    uint32_t lo=0, hi=_count;
+    while (lo<hi) {
+        uint32_t mid=lo+(hi-lo)/2;
+        const Row *r=[self row:mid];
+        if (!r) return NULL;
+        int order=memcmp(r->data,key,MIN(n,r->keySize));
+        if (order<0 || (!order && r->keySize<n)) lo=mid+1;
+        else hi=mid;
+    }
+    if (lo>=_count) return NULL;
+    const Row *r=[self row:lo];
+    return r && r->keySize==n && r->breaks && r->cost<=850 && !memcmp(r->data,key,n) ? r : NULL;
+}
+
+- (void)typingCorrection:(NSMutableArray<Candidate *> *)out key:(const char *)key
+                  length:(int)n path:(const Path *)path full:(BOOL)full {
+    if (n<4 || n>22 || (full && path->costs[n]<850)) return;
+    static const char *adjacent[] = {"qwsz","vghn","xdfv","serfcx","wrsd","drtgvc",
+        "ftyhbv","gyujnb","uojk","huikmn","jiolm","kop","njk","bhjm","ipkl","ol",
+        "wa","etdf","awedxz","ryfg","yihj","cfgb","qeas","zsdc","tugh","asx"};
+    int best=INT_MAX, bestStart=0, bestEnd=0, budget=1400;
+    const Row *winner=NULL;
+    // Include short exact fragments on either side of the corrected word.
+    for (int start=0; start<=n-4 && budget>0; ++start) {
+        if (start && (!path->best[start] || path->costs[start]>=1500)) continue;
+        for (int end=n; end>=start+4 && budget>0; --end) {
+            if (end<n && start) break;
+            Path suffix={0};
+            if (end<n) {
+                [self decode:&suffix key:key+end length:n-end breaks:0];
+                if (!suffix.best[n-end] || suffix.costs[n-end]>=1500) continue;
+            }
+            int base=path->costs[start]+suffix.costs[n-end];
+            if (base+350>=best) continue;
+            int len=end-start;
+            const char *part=key+start;
+            char variant[MaxInput+1];
+            for (int i=0; i<=len && budget>0; ++i) {
+                memcpy(variant,part,i);
+                for (int op=0; op<4 && budget>0; ++op) {
+                    if ((op<3 && i==len) || (op==0 && i+1>=len)) continue;
+                    int size=len+(op==3)-(op==1);
+                    const char *options=op==3 ? "aeiouvnghrzywbcdfjklmpqstx" :
+                                        op==2 ? adjacent[part[i]-'a'] : ".";
+                    if (op==0) {
+                        if (part[i]==part[i+1]) continue;
+                        memcpy(variant+i,part+i,len-i);
+                        variant[i]=part[i+1]; variant[i+1]=part[i];
+                    } else if (op==1) memcpy(variant+i,part+i+1,len-i-1);
+                    else if (op==2) memcpy(variant+i+1,part+i+1,len-i-1);
+                    else memcpy(variant+i+1,part+i,len-i);
+                    for (; *options && budget>0; ++options) {
+                        if (op>=2) variant[i]=*options;
+                        --budget;
+                        const Row *r=[self frequentWord:variant length:size];
+                        if (!r) continue;
+                        int cost=base+r->cost+(op==0 ? 170 : op==1 && i && part[i]==part[i-1] ? 190 : 300);
+                        if (cost<best) { best=cost; winner=r; bestStart=start; bestEnd=end; }
+                    }
+                }
+            }
+        }
+    }
+    if (!winner || (full && best>path->costs[n]+120)) return;
+    NSString *prefix=sentence(path,bestStart);
+    NSString *suffix=bestEnd<n ? [self exactChinese:@(key+bestEnd)] : @"";
+    NSString *text=[NSString stringWithFormat:@"%@%@%@",prefix,word(winner),suffix];
+    for (Candidate *c in out) if ([c.text isEqual:text]) return;
+    Candidate *choice=[Candidate new];
+    choice.text=text;
+    choice.consumed=n;
+    BOOL promote=!full && !bestStart && bestEnd==n && best<925 &&
+                 (!path->best[n] || path->prev[n] || path->costs[n]>=2200);
+    // Keep a good literal or abbreviation, and any strong phonetic fix.
+    NSUInteger slot=promote && out.count && ![self frequentWord:key length:n] ? 0 : 1;
+    [out insertObject:choice atIndex:MIN(slot,out.count)];
+}
+
 - (NSArray<Candidate *> *)lookup:(NSString *)input {
     char key[MaxInput+1] = {0};
     int rawEnd[MaxInput+1] = {0};
     uint64_t breaks = 0;
-    int n = parse(input, key, rawEnd, &breaks);
+    int n = parse(input.lowercaseString, key, rawEnd, &breaks);
     if (!n) return @[];
     Path path = {0};
     [self decode:&path key:key length:n breaks:breaks];
+    BOOL full = path.best[n] != NULL;
     if (!path.best[n]) {
         // Existing exact paths remain valid. If an abbreviation reaches a new
         // position, ordinary words can continue from that position as well.
@@ -345,8 +440,18 @@ static const Rule rules[] = {
             [self collect:path.heads[i] used:rawEnd[i] into:out limit:MIN(out.count+10, 80)];
         }
     }
-    if (!_disableCorrections)
+    if (!_disableCorrections) {
+        NSUInteger before = out.count;
         [self addCorrection:out key:key length:n breaks:breaks used:rawEnd[n] exact:&path];
+        if (!breaks && before == out.count)
+            [self typingCorrection:out key:key length:n path:&path full:full];
+    }
+    if (!_disableEnglish && n>=2) {
+        if (!_english) _english = [English new];
+        [_english augment:out input:input fullPinyin:full decode:^NSString *(NSString *keyPart) {
+            return [self exactChinese:keyPart];
+        }];
+    }
     return out;
 }
 @end
