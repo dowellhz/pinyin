@@ -1,4 +1,4 @@
-# 轻拼 0.5.0
+# 轻拼 0.5.1
 
 macOS 简体拼音输入法。平时只有一行候选，按 **Control + 分号** 才打开 AI 快捷栏。拼音匹配和个人词库学习都在本机完成，无需常驻模型。当前安装包适用于 Apple Silicon，最低系统版本为 macOS 13。
 
@@ -8,13 +8,15 @@ macOS 简体拼音输入法。平时只有一行候选，按 **Control + 分号*
 
 ## 安装
 
-1. 在 [GitHub Releases](https://github.com/dowellhz/pinyin/releases/tag/v0.5.0) 下载 `QingPin-0.5.0-arm64.zip` 并解压。应用已使用 Developer ID 签名并通过 Apple 公证。用访达按 ⇧⌘G 前往 `~/Library/Input Methods/`，将解压出的应用拖进去。如果目录不存在，请先在 `~/Library` 中创建 `Input Methods` 文件夹。
-2. 打开「系统设置 → 键盘 → 文本输入 → 编辑 → ＋ → 简体中文」，添加「轻拼」。列表未刷新或刚更新旧版时，注销后重新登录。
-3. 从菜单栏选中「轻拼」。在文本编辑中输入 `nhsj` 再按空格，应该得到「你好世界」。
+1. 下载 [轻拼 0.5.1 安装器](https://github.com/dowellhz/pinyin/releases/download/v0.5.1/QingPin-Installer-0.5.1-arm64.zip) 并解压。安装器和输入法均使用 Developer ID 签名，已通过 Apple 公证。
+2. 双击 **安装轻拼.app**，点「安装」。若已有旧版，会提示「更新」。安装器将输入法复制到当前用户的 `~/Library/Input Methods/QingPin.app`，再向 macOS 注册并请求启用。
+3. 在菜单栏的输入法列表中选择「轻拼」，输入 `nhsj` 再按空格即可得到「你好世界」。安装过程不会切换当前输入法。
 
-发布版使用精简词库。若本机已安装扩充版，替换应用会把内置词库换成精简版。个人学习记录独立保存在应用外。
+若系统尚未启用轻拼，请在「系统设置 → 键盘 → 文字输入 → 编辑」点 ＋，在简体中文中添加「轻拼」。若列表未刷新或旧版仍在运行，请注销后重新登录。
 
-从源码安装时，先按[构建和测试](#构建和测试)准备环境。运行 `./build.sh && ./package.sh` 可生成本机安装包 `build/QingPin.pkg`。本机构建默认使用临时签名，不会自动提交苹果公证。
+发布版使用精简词库。更新时，旧版应用会移至废纸篓。若原来使用扩充版，内置词库将换为精简版，个人学习记录仍会保留。
+
+从源码安装时，按[构建和测试](#构建和测试)准备环境，再运行 `./build.sh && ./installer.sh`。本机构建默认使用临时签名，不会自动提交苹果公证。开发目录中的 `QingPin.app` 也能直接启动安装流程。已安装在输入法目录的应用启动时会正常运行输入法服务。
 
 也可以双击 [安装轻拼.command](安装轻拼.command)。若尚未构建，脚本会使用 `--local` 构建扩充版，然后复制应用、请求注册和启用，不切换当前输入法。重复运行脚本会将旧版轻拼移入废纸篓。
 
@@ -105,7 +107,8 @@ macOS 简体拼音输入法。平时只有一行候选，按 **Control + 分号*
 ./build.sh                            # 精简版
 ./build.sh --local                    # 本机扩充版
 ./build.sh --local 自定义.tsv 行业.scel  # 可选，追加指定文件
-./package.sh                          # 打包并解包验证当前构建
+./installer.sh                        # 生成 build/安装轻拼.app
+./package.sh                          # 生成传统本机 pkg，需手动添加输入法
 ./Tests/run.sh                        # 导入、组句、按键、模拟文本框、AI 草稿与性能
 ./Tests/run.sh --preview              # 用 AppKit 离屏绘制候选栏预览
 swift Tests/DesktopInput.swift       # 安装后在登录桌面用独立文本框验证输入，结束时恢复原输入源

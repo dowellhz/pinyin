@@ -1,5 +1,6 @@
 #import <InputMethodKit/InputMethodKit.h>
 #import "Panel.h"
+#import "Install.h"
 #import "AssistantBar.h"
 #import <Carbon/Carbon.h>
 #import <mach/mach.h>
@@ -185,12 +186,14 @@ static void measure(const char *phase) {
 int main(int argc, const char **argv) {
     @autoreleasepool {
         NSBundle *bundle = NSBundle.mainBundle;
+        BOOL check = argc == 2 && !strcmp(argv[1], "--check");
+        if (!check && !QingPinInInputMethods(bundle.bundleURL))
+            return RunQingPinInstaller(bundle.bundleURL);
         NSString *path = [bundle pathForResource:@"words" ofType:@"bin"];
         if (!path) return 1;
         engine = [[Engine alloc] initWithPath:path];
         if (!engine) return 1;
         NSString *name = [bundle objectForInfoDictionaryKey:@"InputMethodConnectionName"];
-        BOOL check = argc == 2 && !strcmp(argv[1], "--check");
         if (check) {
             if (!name.length || NSClassFromString([bundle objectForInfoDictionaryKey:@"InputMethodServerControllerClass"]) != QingInputController.class) return 2;
             Session *session = [[Session alloc] initWithEngine:engine];

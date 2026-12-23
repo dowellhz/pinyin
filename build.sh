@@ -12,13 +12,13 @@ for lang in zh-Hans en; do
     mkdir -p "$res/$lang.lproj"
     cp Resources/InfoPlist.strings "$res/$lang.lproj/"
 done
-clang -Os -fobjc-arc -Wall -Wextra -Wno-unused-parameter -framework Cocoa -framework InputMethodKit -framework Carbon -lsqlite3 \
+clang -Os -fobjc-arc -Wall -Wextra -Wno-unused-parameter -framework Cocoa -framework InputMethodKit -framework Security -framework Carbon -lsqlite3 \
     Sources/*.m -o "$app/MacOS/QingPin"
 clang -Os -fobjc-arc -framework CoreGraphics -framework ImageIO -framework Foundation Tools/icon.m -o build/icon
 mkdir -p build/QingPin.iconset
 build/icon "$res/Menu.pdf" build/QingPin.iconset
 python3 Tools/icns.py build/QingPin.iconset "$res/QingPin.icns"
-clang -Os -fobjc-arc -framework Foundation -framework Carbon Tools/register.m -o build/register
+clang -Os -fobjc-arc -framework Foundation -framework Carbon -ISources Sources/Registration.m Tools/register.m -o build/register
 cp Data/COPYING "$res/COPYING"
 cp Data/NOTICE.md "$res/NOTICE.md"
 python3 Tools/lexicon.py build/words.next "$@"
