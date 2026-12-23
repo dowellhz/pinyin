@@ -8,9 +8,11 @@ macOS 简体拼音输入法。平时只有一行候选，按 **Control + 分号*
 
 ## 安装
 
-1. 在 [GitHub Releases](https://github.com/dowellhz/pinyin/releases) 下载适用于 Apple Silicon 的 `.pkg`，双击安装。应用安装位置为 `~/Library/Input Methods/QingPin.app`，仅对当前用户生效。
+1. 在 [GitHub Releases](https://github.com/dowellhz/pinyin/releases/tag/v0.5.0) 下载 `QingPin-0.5.0-arm64.zip` 并解压。应用已使用 Developer ID 签名并通过 Apple 公证。用访达按 ⇧⌘G 前往 `~/Library/Input Methods/`，将解压出的应用拖进去。如果目录不存在，请先在 `~/Library` 中创建 `Input Methods` 文件夹。
 2. 打开「系统设置 → 键盘 → 文本输入 → 编辑 → ＋ → 简体中文」，添加「轻拼」。列表未刷新或刚更新旧版时，注销后重新登录。
 3. 从菜单栏选中「轻拼」。在文本编辑中输入 `nhsj` 再按空格，应该得到「你好世界」。
+
+发布版使用精简词库。若本机已安装扩充版，替换应用会把内置词库换成精简版。个人学习记录独立保存在应用外。
 
 从源码安装时，先按[构建和测试](#构建和测试)准备环境。运行 `./build.sh && ./package.sh` 可生成本机安装包 `build/QingPin.pkg`。本机构建默认使用临时签名，不会自动提交苹果公证。
 
