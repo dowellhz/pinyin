@@ -16,14 +16,25 @@ CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *
     for (NSInteger row=0; row<rows; ++row) {
         NSInteger count = MIN(PageSize, result.count-row*PageSize);
         CGFloat available = NSWidth(visible)-10-leading-controls-2*(count-1);
-        CGFloat minimum = MIN(54, floor(available/count));
+        // Give short labels their natural width and share the remaining space
+        // between long ones, so the last suggestion never gets just an ellipsis.
+        CGFloat cap = floor(available/count);
+        for (NSInteger pass=0; pass<count; ++pass) {
+            CGFloat remaining=available;
+            NSInteger flexible=count;
+            for (NSInteger i=0; i<count; ++i) {
+                CGFloat natural=ceil(widths[row*PageSize+i])+30;
+                if (natural<=cap) { remaining-=natural; --flexible; }
+            }
+            if (!flexible || floor(remaining/flexible)<=cap) break;
+            cap=floor(remaining/flexible);
+        }
         CGFloat x = 5+leading;
         for (NSInteger i=0; i<count; ++i) {
             NSInteger k = row*PageSize+i;
-            CGFloat w = MIN(ceil(widths[k])+30, available-minimum*(count-1-i));
+            CGFloat w = MIN(ceil(widths[k])+30, cap);
             result.choices[k] = NSMakeRect(x,5+(rows-row-1)*32,w,30);
             x += w+2;
-            available -= w;
         }
         width = MAX(width,x+3+controls);
     }

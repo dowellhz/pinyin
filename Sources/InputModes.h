@@ -1,6 +1,6 @@
 #import <Cocoa/Cocoa.h>
 
-// State belongs to QingPin. An English selection passes keystrokes to the client.
+// Language preferences belong to QingPin and are shared across input sessions.
 @interface InputModes : NSObject
 @property(nonatomic) BOOL remember;
 @property(nonatomic) BOOL tapEnabled;

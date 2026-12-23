@@ -47,15 +47,25 @@
      "program programmer product project production international interesting especially different "
      "everyone everything something nothing always never together problem solution question answer "
      "travel hotel coffee water lunch dinner tomorrow ticket happy birthday congratulations awesome "
-     "OK VIP FAQ ASAP MVP CEO CTO PRD ROI CSV ZIP XML YAML TCP UDP LAN CDN SSL HTML WebSocket URL";
+     "OK VIP FAQ ASAP MVP CEO CTO PRD ROI CSV ZIP XML YAML TCP UDP LAN CDN SSL HTML WebSocket URL "
+     "hi the they and are you your people probably working for find now next join has had health helpful "
+     "through live life long many most other over quick quickly quiet well without writing held helps "
+     "helped helping helmet helicopter helper helpless worry worth wonderful works words worse better "
+     "believe between both being begin big boy book bring built buy common company complete completion "
+     "compare communication connection community excellent exciting experience explain expression expect "
+     "extra existing exactly inside instead interview invitation thinking things thing thought though "
+     "their them than tested tester technical technology tell type typing try true turn projects progress "
+     "provide professional";
     NSMutableDictionary *preferred = [NSMutableDictionary dictionary], *buckets = [NSMutableDictionary dictionary];
     for (NSString *word in [words componentsSeparatedByString:@" "]) {
         NSString *key = word.lowercaseString;
         if (key.length < 2 || preferred[key]) continue;
         preferred[key] = word;
-        NSString *head = [key substringToIndex:2];
-        if (!buckets[head]) buckets[head] = [NSMutableArray array];
-        [buckets[head] addObject:key];
+        for (NSUInteger length=1; length<=2; length++) {
+            NSString *head = [key substringToIndex:length];
+            if (!buckets[head]) buckets[head] = [NSMutableArray array];
+            [buckets[head] addObject:key];
+        }
     }
     _preferred = preferred;
     _buckets = buckets;
@@ -64,7 +74,7 @@
 
 // Binary search whole lines instead of materialising a quarter million objects.
 - (NSArray<NSString *> *)systemMatches:(NSString *)key {
-    if (key.length < 3 || !_dictionary.length) return @[];
+    if (key.length < 2 || !_dictionary.length) return @[];
     const char *bytes = _dictionary.bytes, *needle = key.UTF8String;
     size_t n = _dictionary.length, lo = 0, hi = n, len = strlen(needle);
     while (lo < hi) {
@@ -97,6 +107,34 @@ static void insert(NSMutableArray<Candidate *> *items, NSString *word, NSUIntege
     [items insertObject:c atIndex:MIN(index,items.count)];
 }
 
+// English mode only searches prefixes. Never decode them as pinyin.
+- (NSArray<Candidate *> *)completions:(NSString *)input {
+    if (!input.length || input.length > MaxInput) return @[];
+    NSString *key=input.lowercaseString;
+    BOOL upper=input.length>1 && [input isEqual:input.uppercaseString];
+    BOOL title=[input characterAtIndex:0]>='A' && [input characterAtIndex:0]<='Z';
+    NSMutableArray<Candidate *> *items=[NSMutableArray array];
+    void (^add)(NSString *)=^(NSString *word) {
+        if (upper) word=word.uppercaseString;
+        else if (title && [word isEqual:word.lowercaseString]) word=word.capitalizedString;
+        insert(items,word,input.length,items.count);
+    };
+    if (_preferred[key]) add(_preferred[key]);
+    NSString *head=[key substringToIndex:MIN(2,key.length)];
+    for (NSString *token in _buckets[head]) {
+        if ([token hasPrefix:key] && token.length>key.length) add(_preferred[token]);
+        if (items.count==GridSize) break;
+    }
+    // For a known complete word avoid filling the row with obscure derivatives.
+    if (!_preferred[key] && items.count<PageSize) {
+        for (NSString *word in [self systemMatches:key]) {
+            if (![word isEqual:input]) add(word);
+            if (items.count==GridSize) break;
+        }
+    }
+    return items;
+}
+
 - (void)augment:(NSMutableArray<Candidate *> *)items input:(NSString *)input
       fullPinyin:(BOOL)full decode:(NSString *(^)(NSString *))decode {
     if (input.length < 2 || input.length > MaxInput) return;
@@ -104,7 +142,7 @@ static void insert(NSMutableArray<Candidate *> *items, NSString *word, NSUIntege
     BOOL capitalized = ![input isEqual:key];
     BOOL simple = ![key containsString:@"'"];
     NSString *exact = _preferred[key];
-    NSArray *system = simple ? [self systemMatches:key] : @[];
+    NSArray *system = simple && key.length>=3 ? [self systemMatches:key] : @[];
     if (!exact && !full && [system.firstObject isEqualToString:key]) exact = system.firstObject;
     if (exact) {
         BOOL strong = capitalized || (!full && key.length>=4);

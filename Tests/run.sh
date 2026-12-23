@@ -35,6 +35,7 @@ if [[ "${1:-}" == --preview ]]; then
     build/preview "$db" build/preview.png
     build/preview "$db" build/preview-dark.png dark
     build/preview "$db" build/typing.png typing
+    build/preview "$db" build/english.png english
 fi
 clang "${flags[@]}" Sources/{Engine,Session,Panel,Layout}.m Tests/PanelTests.m -o build/panel-tests
 build/panel-tests "$db"

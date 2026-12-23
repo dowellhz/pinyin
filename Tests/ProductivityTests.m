@@ -8,6 +8,65 @@ static void type(Session *s, NSString *keys) {
         assert([s key:0 characters:key flags:0]);
     }
 }
+static void typeEnglish(Session *s, NSString *keys) {
+    for (NSUInteger i=0; i<keys.length; ++i)
+        assert([s englishKey:0 characters:[keys substringWithRange:NSMakeRange(i,1)] flags:0]);
+}
+static void checkEnglish(Engine *engine) {
+    Session *s=[[Session alloc] initWithEngine:engine];
+    typeEnglish(s,@"h");
+    assert(s.englishComposition && [s.preedit isEqual:@"h"] && s.items.count>=PageSize);
+    [s englishKey:kVK_PageDown characters:@"" flags:0];
+    assert(s.pageStart==PageSize);
+    NSString *next=s.items[PageSize].text;
+    assert([s englishKey:kVK_ANSI_1 characters:@"1" flags:0]);
+    assert([s.commit isEqual:next] && !s.englishComposition);
+    typeEnglish(s,@"hel");
+    assert([s.items.firstObject.text isEqual:@"hello"]);
+    assert([s.items[1].text isEqual:@"help"]);
+    assert(![s englishKey:kVK_ANSI_Keypad2 characters:@"2" flags:NSEventModifierFlagNumericPad]);
+    assert([s englishKey:kVK_ANSI_2 characters:@"2" flags:0] && [s.commit isEqual:@"help"]);
+    typeEnglish(s,@"hel");
+    NSString *last=s.items[7].text;
+    assert([s englishKey:kVK_ANSI_8 characters:@"8" flags:0] && [s.commit isEqual:last]);
+    typeEnglish(s,@"hel");
+    assert([s englishKey:kVK_Escape characters:@"" flags:0] && [s.commit isEqual:@"hel"]);
+    assert(![s englishKey:kVK_ANSI_2 characters:@"2" flags:0]);
+    typeEnglish(s,@"hel");
+    assert([s englishKey:kVK_DownArrow characters:@"" flags:0]);
+    assert([s englishKey:kVK_Tab characters:@"\t" flags:0]);
+    assert([s.commit isEqual:@"help"] && !s.raw.length && !s.items.count);
+    typeEnglish(s,@"Hel");
+    assert([s.items.firstObject.text isEqual:@"Hello"]);
+    assert([s choose:0] && [s.commit isEqual:@"Hello"]);
+    typeEnglish(s,@"HEL");
+    assert([s.items.firstObject.text isEqual:@"HELLO"]);
+    assert([s englishKey:kVK_Escape characters:@"" flags:0] && [s.commit isEqual:@"HEL"]);
+    typeEnglish(s,@"githx");
+    assert([s englishKey:kVK_Delete characters:@"" flags:0]);
+    assert([s.items.firstObject.text isEqual:@"GitHub"]);
+    assert([s englishKey:kVK_Tab characters:@"\t" flags:0] && [s.commit isEqual:@"GitHub"]);
+    typeEnglish(s,@"women");
+    assert([s.items.firstObject.text isEqual:@"women"]);
+    for (Candidate *item in s.items) assert([item.text.lowercaseString hasPrefix:@"women"]);
+    assert(![s englishKey:kVK_Space characters:@" " flags:0]);
+    assert([s.preedit isEqual:@"women"]);
+    [s clear];
+    typeEnglish(s,@"Python");
+    assert(![s englishKey:kVK_ANSI_3 characters:@"3" flags:0]);
+    assert(![s englishKey:kVK_ANSI_V characters:@"v" flags:NSEventModifierFlagCommand]);
+    assert(![s englishKey:kVK_Tab characters:@"\t" flags:NSEventModifierFlagShift]);
+    assert([s.raw isEqual:@"Python"]);
+    [s clear];
+    typeEnglish(s,@"zzzzzzzzzz");
+    assert(!s.items.count && ![s englishKey:kVK_Tab characters:@"\t" flags:0]);
+    [s clear];
+    typeEnglish(s,@"a");
+    assert([s englishKey:kVK_Delete characters:@"" flags:0] && !s.englishComposition && !s.raw.length);
+    engine.disableEnglish=YES;
+    assert(![s englishKey:0 characters:@"h" flags:0] && !s.raw.length);
+    engine.disableEnglish=NO;
+}
 static void checkModes(void) {
     ShiftTap *shift=[ShiftTap new];
     assert(![shift flags:NSEventModifierFlagShift key:kVK_Shift at:1]);
@@ -92,6 +151,7 @@ int main(int argc, const char **argv) {
         checkModes();
         Engine *e=[[Engine alloc] initWithPath:@(argv[1])];
         assert(e);
+        checkEnglish(e);
         NSDictionary *examples=@{@"nihso":@"你好", @"nihoa":@"你好", @"nihhao":@"你好",
            @"zhonguo":@"中国", @"zhongugo":@"中国", @"wojintianxiangqubeijing":@"我今天想去北京",
            @"beijing":@"北京", @"shanghai":@"上海", @"claude":@"Claude",@"github":@"GitHub",@"python":@"Python",@"hello":@"hello",

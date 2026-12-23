@@ -94,6 +94,7 @@ static __weak QingInputController *owner;
 }
 - (void)toggleShift:(id)sender { modes.tapEnabled=!modes.tapEnabled; [_shift cancel]; }
 - (void)toggleEnglish:(id)sender {
+    if (_session.englishComposition) [self commitComposition:self.client];
     engine.disableEnglish=!engine.disableEnglish;
     [NSUserDefaults.standardUserDefaults setBool:engine.disableEnglish forKey:@"DisableEnglish"];
 }
@@ -225,7 +226,7 @@ static __weak QingInputController *owner;
     }
     if (event.type==NSEventTypeFlagsChanged) {
         if (modes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
-            !_assistant && !_session.raw.length && !IsSecureEventInputEnabled()) [self changeLanguage:nil];
+            !_assistant && (!_session.raw.length || _session.englishComposition)) [self changeLanguage:nil];
         return NO;
     }
     [_shift cancel];
@@ -234,6 +235,9 @@ static __weak QingInputController *owner;
     NSEventModifierFlags flags = event.modifierFlags;
     NSEventModifierFlags modifiers = flags & (NSEventModifierFlagCommand |
         NSEventModifierFlagControl | NSEventModifierFlagOption);
+    if (_session.raw.length && (_session.englishComposition != modes.useEnglish ||
+        (_session.englishComposition && key==kVK_ANSI_Semicolon && modifiers==NSEventModifierFlagControl)))
+        [self commitComposition:sender];
     if (!_session.raw.length && key == kVK_ANSI_Semicolon && modifiers == NSEventModifierFlagControl) {
         [_session breakPhrase];
         if (_assistant) [self hidePalettes];
@@ -272,8 +276,12 @@ static __weak QingInputController *owner;
         }
         [self hidePalettes];
     }
-    if (modes.useEnglish) return NO;
-    if (![_session key:key characters:event.characters flags:flags]) return NO;
+    if (modes.useEnglish) {
+        if (![_session englishKey:key characters:event.characters flags:flags]) {
+            if (_session.englishComposition) [self commitComposition:sender];
+            return NO;
+        }
+    } else if (![_session key:key characters:event.characters flags:flags]) return NO;
     [_session deliverTo:sender];
     [self showCandidates:sender];
     return YES;

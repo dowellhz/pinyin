@@ -398,6 +398,15 @@ static const Rule rules[] = {
     [out insertObject:choice atIndex:MIN(slot,out.count)];
 }
 
+- (English *)english {
+    if (!_english) _english = [English new];
+    return _english;
+}
+
+- (NSArray<Candidate *> *)englishCompletions:(NSString *)input {
+    return _disableEnglish ? @[] : [self.english completions:input];
+}
+
 - (NSArray<Candidate *> *)lookup:(NSString *)input {
     char key[MaxInput+1] = {0};
     int rawEnd[MaxInput+1] = {0};
@@ -447,8 +456,7 @@ static const Rule rules[] = {
             [self typingCorrection:out key:key length:n path:&path full:full];
     }
     if (!_disableEnglish && n>=2) {
-        if (!_english) _english = [English new];
-        [_english augment:out input:input fullPinyin:full decode:^NSString *(NSString *keyPart) {
+        [self.english augment:out input:input fullPinyin:full decode:^NSString *(NSString *keyPart) {
             return [self exactChinese:keyPart];
         }];
     }
