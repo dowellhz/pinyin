@@ -169,6 +169,88 @@ static int parse(NSString *input, char *key, int *rawEnd, uint64_t *breaks) {
     return n;
 }
 
+// Keep several word segmentations for the *same* syllables. The normal
+// decoder and the literal/abbreviation paths don't pay for this search.
+enum { BeamWidth=10, SentenceLimit=24 };
+typedef struct {
+    int cost;
+    char text[3*SentenceLimit];
+} Reading;
+typedef struct {
+    int count;
+    Reading top[BeamWidth];
+} Beam;
+
+static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, int end) {
+    int cost=prefix->cost+row->cost;
+    // Keep reduplicated verbs in reach even in dictionaries without a
+    // dedicated two-character entry. This only affects the search pool.
+    if (start && end==start+1 && !memcmp(prefix->text+3*(start-1),row->data+row->keySize,3))
+        cost-=120;
+    if (dest->count==BeamWidth && cost>=dest->top[BeamWidth-1].cost) return;
+    Reading next={.cost=cost};
+    memcpy(next.text,prefix->text,3*start);
+    memcpy(next.text+3*start,row->data+row->keySize,3*(end-start));
+    int slot=0;
+    for (int i=0; i<dest->count; i++) {
+        if (!memcmp(dest->top[i].text,next.text,3*end)) {
+            if (cost>=dest->top[i].cost) return;
+            memmove(dest->top+i,dest->top+i+1,(dest->count-i-1)*sizeof(Reading));
+            --dest->count;
+            break;
+        }
+        if (cost>=dest->top[i].cost) slot=i+1;
+    }
+    int last=MIN(dest->count,BeamWidth-1);
+    memmove(dest->top+slot+1,dest->top+slot,(last-slot)*sizeof(Reading));
+    dest->top[slot]=next;
+    dest->count=last+1;
+}
+
+- (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input {
+    char key[MaxInput+1]={0};
+    int rawEnd[MaxInput+1]={0};
+    uint64_t breaks=0;
+    int n=parse(input,key,rawEnd,&breaks);
+    if (!n || breaks) return @[];
+    Path path={0};
+    [self decode:&path key:key length:n breaks:0];
+    if (!path.best[n] || !path.prev[n]) return @[];
+    uint64_t cuts=boundaries(&path,n);
+    int size=__builtin_popcountll(cuts)-1;
+    if (size<3 || size>SentenceLimit) return @[];
+    int offset[SentenceLimit+1]={0};
+    for (int i=0,j=0; i<=n; ++i)
+        if (cuts & (1ULL<<i)) offset[j++]=i;
+
+    Beam beams[SentenceLimit+1]={0};
+    beams[0].count=1;
+    for (int start=0; start<size; ++start) {
+        if (!beams[start].count) continue;
+        Path suffix={0};
+        [self extend:&suffix from:0 key:key+offset[start] length:n-offset[start] breaks:0 abbreviated:NO];
+        for (int end=start+1; end<=size; ++end) {
+            int len=offset[end]-offset[start];
+            Matches range=suffix.heads[len];
+            uint64_t mask=(cuts>>offset[start])&((1ULL<<len)-2);
+            int found=0;
+            for (uint32_t i=range.start; i<range.end && found<5; i++) {
+                const Row *r=[self row:i];
+                if (!r || r->breaks!=mask || r->textSize!=3*(end-start)) continue;
+                ++found;
+                for (int j=0;j<beams[start].count;j++)
+                    offer(&beams[end],&beams[start].top[j],r,start,end);
+            }
+        }
+    }
+    NSMutableArray *result=[NSMutableArray array];
+    for (int i=0; i<beams[size].count; ++i) {
+        NSString *text=[[NSString alloc] initWithBytes:beams[size].top[i].text length:3*size encoding:NSUTF8StringEncoding];
+        if (text.length==(NSUInteger)size) [result addObject:text];
+    }
+    return result;
+}
+
 - (NSArray<NSString *> *)syllables:(NSString *)input {
     char key[MaxInput+1] = {0};
     int rawEnd[MaxInput+1] = {0};
@@ -427,6 +509,8 @@ static const Rule rules[] = {
     [self collect:path.heads[n] used:rawEnd[n] into:out limit:256];
     if (path.best[n] && out.count < PageSize) {
         NSString *prefix = sentence(&path, path.prev[n]);
+        if (full) best.sentencePrefixLength = prefix.length;
+        else best.composedInitials = prefix.length && best.text.length==input.length;
         Matches tail = path.tail;
         // Offer alternatives for the final word without retyping the prefix.
         for (uint32_t i = tail.start; i < tail.end && out.count < PageSize; ++i) {
@@ -436,7 +520,6 @@ static const Rule rules[] = {
             if (!part) continue;
             Candidate *alternative = append(out, [prefix stringByAppendingString:part], rawEnd[n]);
             if (full && prefix.length && alternative) {
-                best.sentencePrefixLength = prefix.length;
                 alternative.sentencePrefixLength = prefix.length;
             }
         }

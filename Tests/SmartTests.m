@@ -2,6 +2,20 @@
 #import <mach/mach.h>
 #import <Carbon/Carbon.h>
 
+// Timed replay and busy-worker checks use the app deadline. Only deterministic
+// language assertions wait for the model to finish on a loaded test machine.
+@interface SmartRanker (TestClock)
+- (dispatch_time_t)rankingDeadline;
+@end
+@interface TestRanker : SmartRanker
+@property(nonatomic) BOOL waitForScores;
+@end
+@implementation TestRanker
+- (dispatch_time_t)rankingDeadline {
+    return self.waitForScores ? dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC) : [super rankingDeadline];
+}
+@end
+
 @interface Editor : NSObject
 @property(nonatomic) NSUInteger cursor;
 @property(nonatomic) NSUInteger marked;
@@ -65,17 +79,13 @@ static void checkSentence(Engine *engine, SmartRanker *smart, NSString *key,
     s.ranker=smart;
     Editor *doc=[Editor new];
     type(s,doc,key);
-    // On a deadline fallback, retype only the final letter.
-    for (int i=0; i<2 && ![original isEqual:expected] &&
-         [s.items.firstObject.text isEqual:original]; ++i) {
-        [NSThread sleepForTimeInterval:0.02];
-        assert([s key:kVK_Delete characters:@"" flags:0]);
-        [s deliverTo:(id<IMKTextInput>)doc];
-        type(s,doc,[key substringFromIndex:key.length-1]);
-    }
+    if (![s.items.firstObject.text isEqual:expected])
+        NSLog(@"%@ expected %@, got %@",key,expected,s.items.firstObject.text);
     assert(!s.context.length && [s.items.firstObject.text isEqual:expected]);
-    assert(s.items.firstObject.consumed==key.length && s.items.count==base.count);
-    assert([[s.items valueForKey:@"text"] containsObject:original]);
+    assert(s.items.firstObject.consumed==key.length && s.items.count>=base.count);
+    NSArray *texts=[s.items valueForKey:@"text"];
+    assert([NSSet setWithArray:texts].count==texts.count);
+    for (Candidate *item in base) assert([texts containsObject:item.text]);
     type(s,doc,@" ");
     assert([s.commit isEqual:expected] && !s.raw.length && !doc.marked);
     assert([s.context isEqual:expected]);
@@ -85,7 +95,7 @@ static void checkSentence(Engine *engine, SmartRanker *smart, NSString *key,
 static void compare(Engine *e, SmartRanker *smart, NSString *file) {
     NSString *rows=[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
     assert(rows);
-    int base=0, ranked=0, total=0;
+    int base=0, ranked=0, second=0, page=0, total=0;
     NSMutableArray *elapsed=[NSMutableArray array];
     for (NSString *line in [rows componentsSeparatedByString:@"\n"]) @autoreleasepool {
         if (!line.length || [line hasPrefix:@"#"]) continue;
@@ -101,14 +111,21 @@ static void compare(Engine *e, SmartRanker *smart, NSString *file) {
             [elapsed addObject:@((now()-start)*1000)];
             if (n==input.length) {
                 total++;
-                base+=[items.firstObject.text isEqual:fields[3]];
-                ranked+=[result.firstObject.text isEqual:fields[3]];
+                base+=items.firstObject.consumed==n && [items.firstObject.text isEqual:fields[3]];
+                for (NSUInteger i=0; i<MIN(result.count,PageSize); ++i) {
+                    if (result[i].consumed==n && [result[i].text isEqual:fields[3]]) {
+                        ranked+=i==0;
+                        second+=i==1;
+                        ++page;
+                        break;
+                    }
+                }
             }
         }
     }
     [elapsed sortUsingSelector:@selector(compare:)];
-    printf("Top 1 %d -> %d of %d, %lu keys, ranking p95 %.2f ms\n",
-           base,ranked,total,(unsigned long)elapsed.count,[elapsed[elapsed.count*95/100] doubleValue]);
+    printf("Top 1 %d -> %d of %d, second %d, top 8 %d, %lu keys, ranking p95 %.2f ms\n",
+           base,ranked,total,second,page,(unsigned long)elapsed.count,[elapsed[elapsed.count*95/100] doubleValue]);
 }
 
 int main(int argc, char **argv) {
@@ -117,7 +134,7 @@ int main(int argc, char **argv) {
         NSString *contents=@(argv[1]);
         Engine *e=[[Engine alloc] initWithPath:[contents stringByAppendingPathComponent:@"Resources/words.bin"]];
         assert(e);
-        SmartRanker *smart=[[SmartRanker alloc] initWithContents:contents];
+        TestRanker *smart=[[TestRanker alloc] initWithContents:contents];
         if (@available(macOS 13.4,*)) { assert(smart); }
         else { assert(!smart); return 0; }
         assert(![[SmartRanker alloc] initWithContents:@"/nonexistent"]);
@@ -127,15 +144,23 @@ int main(int argc, char **argv) {
         double before=footprint();
         load(smart);
         for (int i=2;i<argc;i++) compare(e,smart,@(argv[i]));
-        // Correctness tests may retry an unchanged list under scheduling
-        // pressure. The timing replay and forced deadline test never retry.
-        NSArray<Candidate *> *result=base;
-        for (int i=0; i<3 && result==base; ++i) {
-            if (i) [NSThread sleepForTimeInterval:0.02];
-            result=[smart rank:base input:@"bianyi" context:@"病毒发生了"];
-        }
-        assert([result.firstObject.text isEqual:@"变异"] && result.count==base.count);
+        dispatch_sync([smart valueForKey:@"queue"],^{});
         checkDeadline(smart,base);
+        smart.waitForScores=YES;
+        NSArray<Candidate *> *result=[smart rank:base input:@"bianyi" context:@"病毒发生了"];
+        assert([result.firstObject.text isEqual:@"变异"] && result.count==base.count);
+        NSString *longKey=@"chachadaimayounaxiexuyaoyouhua";
+        NSString *expected=@"查查代码有哪些需要优化";
+        NSArray *readings=[e sentenceAlternatives:longKey];
+        assert([readings containsObject:expected] && [readings containsObject:@"查查代码有哪些需要有话"]);
+        assert(![e sentenceAlternatives:@"chacha'daima"].count);
+        assert(![e sentenceAlternatives:@"jcyx"].count);
+        assert(![e sentenceAlternatives:[@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0]].count);
+        checkSentence(e,smart,longKey,expected,expected);
+        checkSentence(e,smart,@"xuyaoyoushijian",@"需要有时间",@"需要有时间");
+        checkSentence(e,smart,@"jcyx",@"轿车一下",@"检查一下");
+        checkSentence(e,smart,@"qbwjcyx",@"请帮我轿车一下",@"请帮我检查一下");
+        checkSentence(e,smart,@"kyxm",@"开源项目",@"开源项目");
         checkSentence(e,smart,@"bingdufashenglebianyi",@"病毒发生了编译",@"病毒发生了变异");
         checkSentence(e,smart,@"zhezhongbingdufashenglebianyi",@"这种病毒发生了编译",@"这种病毒发生了变异");
         checkSentence(e,smart,@"daimabianyi",@"代码编译",@"代码编译");
@@ -148,13 +173,6 @@ int main(int argc, char **argv) {
         type(s,doc,@"qingbangwo ");
         assert([s.context isEqual:@"请帮我"]);
         type(s,doc,@"jcyx");
-        NSArray *original=[[e lookup:@"jcyx"] valueForKey:@"text"];
-        for (int i=0; i<2 && [[s.items valueForKey:@"text"] isEqual:original]; ++i) {
-            [NSThread sleepForTimeInterval:0.02];
-            assert([s key:kVK_Delete characters:@"" flags:0]);
-            [s deliverTo:(id<IMKTextInput>)doc];
-            type(s,doc,@"x");
-        }
         assert([s.items.firstObject.text isEqual:@"检查一下"] && s.items.firstObject.consumed==4);
         assert([[s.items valueForKey:@"text"] containsObject:@"轿车一下"]);
         type(s,doc,@" ");

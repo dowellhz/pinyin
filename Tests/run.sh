@@ -21,7 +21,7 @@ build/writing-tests
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/LearningTests.m -o build/learning-tests
 build/learning-tests "$db"
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/SmartTests.m build/SmartRanker.o -lc++ -o build/smart-tests
-build/smart-tests build/QingPin.app/Contents
+build/smart-tests build/QingPin.app/Contents Tests/RankingCases.tsv
 clang "${flags[@]}" Sources/{Engine,Session,InputModes}.m Tests/ProductivityTests.m -o build/productivity-tests
 build/productivity-tests "$db"
 build/session-tests "$db"

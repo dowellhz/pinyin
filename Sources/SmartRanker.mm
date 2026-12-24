@@ -165,6 +165,28 @@ static NSUInteger bestIndex(NSArray<NSNumber *> *scores) {
     return best;
 }
 
+// Preserve partial selections and later pages when promoting a new reading.
+static NSArray<Candidate *> *placeCandidate(NSArray<Candidate *> *list, NSString *text,
+                                            NSUInteger consumed, NSUInteger target) {
+    Candidate *winner=nil;
+    for (Candidate *item in list) {
+        if ([item.text isEqual:text]) {
+            if (item.consumed!=consumed || item==list[target]) return list;
+            winner=item;
+            break;
+        }
+    }
+    NSMutableArray *ranked=[list mutableCopy];
+    if (winner) [ranked removeObjectIdenticalTo:winner];
+    else {
+        winner=[Candidate new];
+        winner.text=text;
+        winner.consumed=consumed;
+    }
+    [ranked insertObject:winner atIndex:target];
+    return ranked;
+}
+
 // Use the decoder's word boundary, not the longest common string: e.g. two
 // homophones might also share the first character of the ambiguous word.
 static NSArray<Candidate *> *rankTails(LocalRank *model, NSString *context,
@@ -194,9 +216,37 @@ static NSArray<Candidate *> *rankTails(LocalRank *model, NSString *context,
     return ranked;
 }
 
+// Compare complete readings in one batch, including alternatives that
+// change earlier words or cross the last boundary of the cheapest path.
+static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSString *context,
+                                           NSString *key, NSArray<Candidate *> *list) {
+    Candidate *first=list.firstObject;
+    NSUInteger length=first.text.length;
+    if (length<3) return rankTails(model,context,list);
+    NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithObject:first.text];
+    for (Candidate *c in list) {
+        if (c.sentencePrefixLength==first.sentencePrefixLength && c.consumed==key.length &&
+            c.text.length==length && han(c.text)) [pool addObject:c.text];
+    }
+    NSUInteger tailCount=pool.count;
+    NSUInteger budget=191-MIN(context.length,64u);
+    for (NSString *s in [engine sentenceAlternatives:key]) {
+        if (pool.count>=MIN(24u,budget/(length-1))) break;
+        if (s.length==length && han(s)) [pool addObject:s];
+    }
+    if (pool.count==tailCount) return rankTails(model,context,list);
+    NSArray<NSNumber *> *scores=[model scores:pool.array context:context];
+    if (scores.count!=pool.count) return list;
+    NSUInteger best=bestIndex(scores);
+    if (!best) return list;
+    double lead=(scores[best].doubleValue-scores[0].doubleValue)*length;
+    if (lead<(best<tailCount ? 0.2*(length-first.sentencePrefixLength) : 0.8)) return list;
+    return placeCandidate(list,pool[best],key.length,0);
+}
+
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
                                     NSString *key, NSArray<Candidate *> *list) {
-    if (list.firstObject.sentencePrefixLength) return rankTails(model,context,list);
+    if (list.firstObject.sentencePrefixLength) return rankSentences(engine,model,context,key,list);
     NSString *first=list.firstObject.text;
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithArray:complete(list,key.length,16,NO)];
     if (pool.count<2 || ![pool.firstObject isEqual:first]) return list;
@@ -208,7 +258,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         for (NSString *word in pool)
             if (word.length!=key.length || ![word hasPrefix:head]) { sameHead=NO; break; }
     }
-    if (sameHead &&
+    if (sameHead && (context.length || list.firstObject.composedInitials) &&
         [key rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"aeiou"]].location==NSNotFound) {
         // Reuse a strong leading phrase when exploring the final four initials.
         if (key.length>=6) {
@@ -236,26 +286,10 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     NSUInteger best=bestIndex(scores);
     if (!best) return list;
 
-    // A new abbreviation without context can enter at #2 only. Never change
-    // a partial choice into a complete one, or remove later pages.
-    NSUInteger target=context.length && scores[best].doubleValue-scores[0].doubleValue>=0.2 ? 0 : 1;
-    Candidate *winner=nil;
-    for (Candidate *item in list) {
-        if ([item.text isEqual:pool[best]]) {
-            if (item.consumed!=key.length || item==list[target]) return list;
-            winner=item;
-            break;
-        }
-    }
-    NSMutableArray *ranked=[list mutableCopy];
-    if (winner) [ranked removeObjectIdenticalTo:winner];
-    else {
-        winner=[Candidate new];
-        winner.text=pool[best];
-        winner.consumed=key.length;
-    }
-    [ranked insertObject:winner atIndex:target];
-    return ranked;
+    double lead=scores[best].doubleValue-scores[0].doubleValue;
+    BOOL promote=context.length ? lead>=0.2 : (list.firstObject.composedInitials && lead>=0.6);
+    NSUInteger target=promote ? 0 : 1;
+    return placeCandidate(list,pool[best],key.length,target);
 }
 
 @interface SmartRanker ()
@@ -278,7 +312,8 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         _runtime=[contents stringByAppendingPathComponent:@"Frameworks/libonnxruntime.dylib"];
         _resources=[contents stringByAppendingPathComponent:@"Resources"];
         if (![NSFileManager.defaultManager fileExistsAtPath:_runtime]) return nil;
-        _queue=dispatch_queue_create("local.inputmethod.QingPin.rank",DISPATCH_QUEUE_SERIAL);
+        _queue=dispatch_queue_create("local.inputmethod.QingPin.rank",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
         _gate=dispatch_semaphore_create(1);
         return self;
     }
@@ -325,6 +360,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         self.ready=YES;
     }});
 }
+- (dispatch_time_t)rankingDeadline {
+    return dispatch_time(DISPATCH_TIME_NOW,6*NSEC_PER_MSEC);
+}
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)key context:(NSString *)context {
     if (!_enabled || !key.length) return items;
     if (_started) [self resetIdleTimer];
@@ -338,7 +376,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         return items;
     // Only one outstanding lookup, even when an earlier one missed its deadline.
     if (dispatch_semaphore_wait(_gate,DISPATCH_TIME_NOW)) return items;
-    dispatch_time_t deadline=dispatch_time(DISPATCH_TIME_NOW,6*NSEC_PER_MSEC);
+    dispatch_time_t deadline=[self rankingDeadline];
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block NSArray *result=nil;
     dispatch_async(_queue,^{ @autoreleasepool {

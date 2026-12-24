@@ -145,19 +145,23 @@ func test() -> Int32 {
             return 18
         }
         print("Smart ranking qingbangwo + jcyx PASS")
-        text.string = ""
         // No intermediate commits. A single space must accept the entire sentence.
-        let letters = codes.merging(["b":11,"g":5,"d":2,"u":32,"f":3,"e":14,"l":37,"y":16]) { a, _ in a }
-        for key in "bingdufashenglebianyi " {
-            guard app.isActive, window.isKeyWindow, let code = letters[key],
-                  let cg = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true) else { return 19 }
-            cg.flags = []
-            guard let event = NSEvent(cgEvent:cg) else { return 19 }
-            text.keyDown(with:event)
-            waitForInput(0.08)
+        let letters = codes.merging(["b":11,"g":5,"d":2,"u":32,"f":3,"e":14,
+                                     "l":37,"y":16,"c":8,"m":46,"x":7]) { a, _ in a }
+        for (keys, expected) in [("bingdufashenglebianyi ", "病毒发生了变异"),
+                                 ("chachadaimayounaxiexuyaoyouhua ", "查查代码有哪些需要优化")] {
+            text.string = ""
+            for key in keys {
+                guard app.isActive, window.isKeyWindow, let code = letters[key],
+                      let cg = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true) else { return 19 }
+                cg.flags = []
+                guard let event = NSEvent(cgEvent:cg) else { return 19 }
+                text.keyDown(with:event)
+                waitForInput(0.08)
+            }
+            print("Smart ranking", keys, text.string)
+            guard text.string == expected, !text.hasMarkedText() else { return 20 }
         }
-        print("Smart ranking bingdufashenglebianyi", text.string)
-        guard text.string == "病毒发生了变异", !text.hasMarkedText() else { return 20 }
     }
     return 0
 }
