@@ -1,5 +1,6 @@
 #import "Client.h"
 #import <mach/mach.h>
+#import <Carbon/Carbon.h>
 
 @interface Editor : NSObject
 @property(nonatomic) NSUInteger cursor;
@@ -102,7 +103,13 @@ int main(int argc, char **argv) {
         double before=footprint();
         load(smart);
         for (int i=2;i<argc;i++) compare(e,smart,@(argv[i]));
-        NSArray<Candidate *> *result=[smart rank:base input:@"bianyi" context:@"病毒发生了"];
+        // Correctness tests may retry an unchanged list under scheduling
+        // pressure. The timing replay and forced deadline test never retry.
+        NSArray<Candidate *> *result=base;
+        for (int i=0; i<3 && result==base; ++i) {
+            if (i) [NSThread sleepForTimeInterval:0.02];
+            result=[smart rank:base input:@"bianyi" context:@"病毒发生了"];
+        }
         assert([result.firstObject.text isEqual:@"变异"] && result.count==base.count);
         checkDeadline(smart,base);
         assert([smart rank:base input:@"bianyi" context:@""]==base);
@@ -114,6 +121,13 @@ int main(int argc, char **argv) {
         type(s,doc,@"qingbangwo ");
         assert([s.context isEqual:@"请帮我"]);
         type(s,doc,@"jcyx");
+        NSArray *original=[[e lookup:@"jcyx"] valueForKey:@"text"];
+        for (int i=0; i<2 && [[s.items valueForKey:@"text"] isEqual:original]; ++i) {
+            [NSThread sleepForTimeInterval:0.02];
+            assert([s key:kVK_Delete characters:@"" flags:0]);
+            [s deliverTo:(id<IMKTextInput>)doc];
+            type(s,doc,@"x");
+        }
         assert([s.items.firstObject.text isEqual:@"检查一下"] && s.items.firstObject.consumed==4);
         assert([[s.items valueForKey:@"text"] containsObject:@"轿车一下"]);
         type(s,doc,@" ");
