@@ -27,13 +27,13 @@ int main(int argc, char **argv) {
         if (typing)
             titles = @[@"linshan   按 Tab 逐字选", @"选「琳」后，按 7 选「珊」", @"sijie   按空格选「世界」"];
         if (english)
-            titles = @[@"hel   按 Tab 补全 hello，按 2 选 help", @"gith   按 1 选 GitHub", @"wo   按 Esc 再输入 123，得到 wo123"];
+            titles = @[@"gith   补全 GitHub", @"woyongclaude   中英混输", @"women   中文优先，也可以选英文"];
         for (int i = 0; i < 3; ++i) {
             if (english) {
                 [s clear];
-                NSString *input = @[@"hel", @"gith", @"wo"][i];
+                NSString *input = @[@"gith", @"woyongclaude", @"women"][i];
                 for (NSUInteger j=0; j<input.length; ++j)
-                    [s englishKey:0 characters:[input substringWithRange:NSMakeRange(j,1)] flags:0];
+                    [s key:0 characters:[input substringWithRange:NSMakeRange(j,1)] flags:0];
             }
             if (typing && (i == 0 || i == 2)) {
                 [s clear];

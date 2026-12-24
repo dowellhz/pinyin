@@ -94,7 +94,6 @@ static __weak QingInputController *owner;
 }
 - (void)toggleShift:(id)sender { modes.tapEnabled=!modes.tapEnabled; [_shift cancel]; }
 - (void)toggleEnglish:(id)sender {
-    if (_session.englishComposition) [self commitComposition:self.client];
     engine.disableEnglish=!engine.disableEnglish;
     [NSUserDefaults.standardUserDefaults setBool:engine.disableEnglish forKey:@"DisableEnglish"];
 }
@@ -114,7 +113,7 @@ static __weak QingInputController *owner;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"轻拼"];
     [menu addItemWithTitle:modes.useEnglish ? @"切到中文" : @"切到英文" action:@selector(changeLanguage:) keyEquivalent:@""].target=self;
     [self addOption:@"轻点 Shift 切换中英文" menu:menu action:@selector(toggleShift:) checked:modes.tapEnabled];
-    [self addOption:@"英文补全与中英混输" menu:menu action:@selector(toggleEnglish:) checked:!engine.disableEnglish];
+    [self addOption:@"中文模式下推荐英文单词" menu:menu action:@selector(toggleEnglish:) checked:!engine.disableEnglish];
     [self addOption:@"按应用记住中英文" menu:menu action:@selector(toggleApps:) checked:modes.remember];
     if (modes.remember) [menu addItemWithTitle:@"忘记应用偏好" action:@selector(resetApps:) keyEquivalent:@""].target=self;
     [menu addItem:NSMenuItem.separatorItem];
@@ -226,7 +225,7 @@ static __weak QingInputController *owner;
     }
     if (event.type==NSEventTypeFlagsChanged) {
         if (modes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
-            !_assistant && (!_session.raw.length || _session.englishComposition)) [self changeLanguage:nil];
+            !_assistant && !_session.raw.length) [self changeLanguage:nil];
         return NO;
     }
     [_shift cancel];
@@ -235,9 +234,7 @@ static __weak QingInputController *owner;
     NSEventModifierFlags flags = event.modifierFlags;
     NSEventModifierFlags modifiers = flags & (NSEventModifierFlagCommand |
         NSEventModifierFlagControl | NSEventModifierFlagOption);
-    if (_session.raw.length && (_session.englishComposition != modes.useEnglish ||
-        (_session.englishComposition && key==kVK_ANSI_Semicolon && modifiers==NSEventModifierFlagControl)))
-        [self commitComposition:sender];
+    if (modes.useEnglish && _session.raw.length) [self commitComposition:sender];
     if (!_session.raw.length && key == kVK_ANSI_Semicolon && modifiers == NSEventModifierFlagControl) {
         [_session breakPhrase];
         if (_assistant) [self hidePalettes];
@@ -276,12 +273,9 @@ static __weak QingInputController *owner;
         }
         [self hidePalettes];
     }
-    if (modes.useEnglish) {
-        if (![_session englishKey:key characters:event.characters flags:flags]) {
-            if (_session.englishComposition) [self commitComposition:sender];
-            return NO;
-        }
-    } else if (![_session key:key characters:event.characters flags:flags]) return NO;
+    // Outside the explicit AI shortcut, English mode leaves all keys to the client.
+    if (modes.useEnglish) return NO;
+    if (![_session key:key characters:event.characters flags:flags]) return NO;
     [_session deliverTo:sender];
     [self showCandidates:sender];
     return YES;

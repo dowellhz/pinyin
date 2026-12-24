@@ -84,6 +84,50 @@ func test() -> Int32 {
     }
     guard text.string.hasPrefix("你好你好世界请审查当前未提交的改动") else { return 10 }
     print("AI panel paging and local template PASS")
+    // With the default settings, Shift toggles direct input and Chinese composition.
+    func tapShift() -> Bool {
+        for down in [true, false] {
+            guard app.isActive, window.isKeyWindow,
+                  let cg = CGEvent(keyboardEventSource: nil, virtualKey: 56, keyDown: down) else { return false }
+            cg.type = .flagsChanged
+            cg.flags = down ? .maskShift : []
+            guard let event = NSEvent(cgEvent: cg) else { return false }
+            _ = text.inputContext?.handleEvent(event)
+            waitForInput(0.09)
+        }
+        return true
+    }
+    text.string = ""
+    guard tapShift() else { return 11 }
+    var literal = ""
+    for (code, key) in [(4,"h"), (14,"e"), (37,"l"), (18,"1"), (19,"2"), (20,"3"), (47,"."), (49," ")] {
+        guard app.isActive, window.isKeyWindow,
+              let cg = CGEvent(keyboardEventSource: nil, virtualKey: UInt16(code), keyDown: true)
+        else { return 12 }
+        cg.flags = []
+        guard let event = NSEvent(cgEvent: cg) else { return 12 }
+        text.keyDown(with: event)
+        waitForInput(0.08)
+        literal += key
+        guard text.string == literal, !text.hasMarkedText() else {
+            print("English direct input failed at", key, "length", text.string.count, "marked", text.hasMarkedText())
+            return 13
+        }
+    }
+    print("Shift to English, direct letters, digits, punctuation and space PASS")
+    guard tapShift() else { return 14 }
+    // Enter "github" followed by space to select the first candidate.
+    for code: UInt16 in [5, 34, 17, 4, 32, 11, 49] {
+        guard app.isActive, window.isKeyWindow,
+              let cg = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
+        else { return 15 }
+        cg.flags = []
+        guard let event = NSEvent(cgEvent: cg) else { return 15 }
+        text.keyDown(with: event)
+        waitForInput(0.08)
+    }
+    guard text.string == literal + "GitHub", !text.hasMarkedText() else { return 16 }
+    print("Shift back to Chinese, English candidate GitHub PASS")
     return 0
 }
 exit(test())

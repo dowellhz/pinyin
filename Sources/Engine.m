@@ -403,10 +403,6 @@ static const Rule rules[] = {
     return _english;
 }
 
-- (NSArray<Candidate *> *)englishCompletions:(NSString *)input {
-    return _disableEnglish ? @[] : [self.english completions:input];
-}
-
 - (NSArray<Candidate *> *)lookup:(NSString *)input {
     char key[MaxInput+1] = {0};
     int rawEnd[MaxInput+1] = {0};

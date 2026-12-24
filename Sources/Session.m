@@ -124,7 +124,6 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     [self breakPhrase];
     _afterDigit = NO;
     _tip = NO;
-    _englishComposition = NO;
     _raw = @"";
     _items = @[];
     _commit = nil;
@@ -192,7 +191,6 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 }
 
 - (NSString *)syllableLabel {
-    if (_englishComposition) return @"英 ⇥";
     if (!_parts) return [_raw hasPrefix:@";"] ? @"快捷" : nil;
     NSString *sound = [_parts[_picks.count] stringByReplacingOccurrencesOfString:@"'" withString:@""];
     return [NSString stringWithFormat:@"%@%@  %lu/%lu", [_raw hasPrefix:@";xm"] ? @"姓名 " : @"", sound,
@@ -221,11 +219,6 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     _commit = nil;
     if (index < 0 || index >= (NSInteger)_items.count) return NO;
     Candidate *item = _items[index];
-    if (_englishComposition) {
-        [self clear];
-        _commit = item.text;
-        return YES;
-    }
     if (!_parts && [_raw hasPrefix:@";"]) {
         if (_tip) return YES;
         if ([_raw isEqual:@";"] && index>0) {
@@ -258,48 +251,6 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     NSInteger size = _expanded ? GridSize : PageSize;
     NSInteger next = self.pageStart + (direction > 0 ? size : -size);
     if (next >= 0 && next < (NSInteger)_items.count) _selection = next;
-    return YES;
-}
-
-// An unhandled key ends the English composition. The controller commits the
-// literal spelling first and then lets the application handle the original key.
-- (BOOL)englishKey:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags {
-    _commit=nil;
-    if (_engine.disableEnglish || flags & (NSEventModifierFlagCommand|NSEventModifierFlagControl|
-                                         NSEventModifierFlagOption|NSEventModifierFlagCapsLock)) return NO;
-    unichar c=characters.length==1 ? [characters characterAtIndex:0] : 0;
-    if ((c>='a' && c<='z') || (c>='A' && c<='Z')) {
-        if (!_raw.length) [self clear];
-        if (_raw.length==MaxInput) {
-            _commit=_raw;
-            _raw=@"";
-        }
-        _raw=[_raw stringByAppendingString:characters];
-    } else if (_englishComposition && !(flags & NSEventModifierFlagShift)) {
-        // Only numbered choices consume a digit. A keypad always types numbers.
-        if (c>='1' && c<='0'+PageSize && !(flags & NSEventModifierFlagNumericPad))
-            return [self choose:self.pageStart+c-'1'];
-        if (key==kVK_Escape) {
-            NSString *literal=_raw;
-            [self clear];
-            _commit=literal;
-            return YES;
-        }
-        if (key==kVK_Delete) {
-            _raw=[_raw substringToIndex:_raw.length-1];
-        } else if (_items.count && key==kVK_Tab) {
-            return [self choose:_selection];
-        } else if (_items.count && (key==kVK_UpArrow || key==kVK_DownArrow)) {
-            NSInteger count=(NSInteger)_items.count;
-            _selection=(_selection+count+(key==kVK_DownArrow ? 1 : -1))%count;
-            return YES;
-        } else if (_items.count>PageSize && (key==kVK_PageUp || key==kVK_PageDown)) {
-            return [self turnPage:key==kVK_PageDown ? 1 : -1];
-        } else return NO;
-    } else return NO;
-    _englishComposition=_raw.length>0;
-    _items=[_engine englishCompletions:_raw];
-    _selection=0;
     return YES;
 }
 

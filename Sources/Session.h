@@ -14,7 +14,6 @@
 // One composition per client, one shared read-only engine per process.
 @interface Session : NSObject <CandidateSource>
 @property(nonatomic, readonly) NSString *raw;
-@property(nonatomic, readonly) BOOL englishComposition;
 @property(nonatomic, readonly) BOOL expanded;
 @property(nonatomic, readonly) NSString *preedit;
 @property(nonatomic, readonly) NSString *syllableLabel;
@@ -28,7 +27,6 @@
 - (void)confirmedAt:(NSUInteger)location;
 - (instancetype)initWithEngine:(Engine *)engine;
 - (BOOL)key:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags;
-- (BOOL)englishKey:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags;
 - (BOOL)turnPage:(NSInteger)direction;
 - (BOOL)choose:(NSInteger)index;
 - (void)clear;

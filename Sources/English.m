@@ -73,11 +73,9 @@
         NSString *key = word.lowercaseString;
         if (key.length < 2 || preferred[key]) continue;
         preferred[key] = word;
-        for (NSUInteger length=1; length<=2; length++) {
-            NSString *head = [key substringToIndex:length];
-            if (!buckets[head]) buckets[head] = [NSMutableArray array];
-            [buckets[head] addObject:key];
-        }
+        NSString *head = [key substringToIndex:2];
+        if (!buckets[head]) buckets[head] = [NSMutableArray array];
+        [buckets[head] addObject:key];
     }
     _preferred = preferred;
     _buckets = buckets;
@@ -117,34 +115,6 @@ static void insert(NSMutableArray<Candidate *> *items, NSString *word, NSUIntege
     c.text = word;
     c.consumed = n;
     [items insertObject:c atIndex:MIN(index,items.count)];
-}
-
-// English mode only searches prefixes. Never decode them as pinyin.
-- (NSArray<Candidate *> *)completions:(NSString *)input {
-    if (!input.length || input.length > MaxInput) return @[];
-    NSString *key=input.lowercaseString;
-    BOOL upper=input.length>1 && [input isEqual:input.uppercaseString];
-    BOOL title=[input characterAtIndex:0]>='A' && [input characterAtIndex:0]<='Z';
-    NSMutableArray<Candidate *> *items=[NSMutableArray array];
-    void (^add)(NSString *)=^(NSString *word) {
-        if (upper) word=word.uppercaseString;
-        else if (title && [word isEqual:word.lowercaseString]) word=word.capitalizedString;
-        insert(items,word,input.length,items.count);
-    };
-    if (_preferred[key]) add(_preferred[key]);
-    NSString *head=[key substringToIndex:MIN(2,key.length)];
-    for (NSString *token in _buckets[head]) {
-        if ([token hasPrefix:key] && token.length>key.length) add(_preferred[token]);
-        if (items.count==GridSize) break;
-    }
-    // For a known complete word avoid filling the row with obscure derivatives.
-    if (!_preferred[key] && items.count<PageSize) {
-        for (NSString *word in [self systemMatches:key]) {
-            if (![word isEqual:input]) add(word);
-            if (items.count==GridSize) break;
-        }
-    }
-    return items;
 }
 
 - (void)augment:(NSMutableArray<Candidate *> *)items input:(NSString *)input
