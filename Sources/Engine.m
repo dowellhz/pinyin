@@ -28,6 +28,7 @@ typedef struct {
 
 @implementation Engine {
     English *_english;
+    NSDictionary<NSString *,NSArray<NSString *> *> *_extra;
     NSData *_file;
     const uint8_t *_bytes;
     const uint32_t *_offsets;
@@ -208,6 +209,11 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, 
 }
 
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input {
+    return [self sentenceAlternatives:input excessCosts:nil];
+}
+
+- (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input
+                                 excessCosts:(NSMutableDictionary<NSString *,NSNumber *> *)costs {
     char key[MaxInput+1]={0};
     int rawEnd[MaxInput+1]={0};
     uint64_t breaks=0;
@@ -246,7 +252,26 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, 
     NSMutableArray *result=[NSMutableArray array];
     for (int i=0; i<beams[size].count; ++i) {
         NSString *text=[[NSString alloc] initWithBytes:beams[size].top[i].text length:3*size encoding:NSUTF8StringEncoding];
-        if (text.length==(NSUInteger)size) [result addObject:text];
+        if (text.length==(NSUInteger)size) {
+            [result addObject:text];
+            if (costs) {
+                // An isolated syllable often needs the model's help. Only
+                // protect a common compound before an unchanged suffix.
+                const char *candidate=beams[size].top[i].text;
+                int right=size;
+                for (int end=n; end; end=path.prev[end]) {
+                    const Row *r=path.best[end];
+                    int left=right-r->textSize/3;
+                    if (left<0) break;
+                    if (memcmp(candidate+3*left,r->data+r->keySize,r->textSize)) {
+                        if (size-right>=2 && r->breaks && r->cost<=750)
+                            costs[text]=@(MAX(0,beams[size].top[i].cost-path.costs[n]));
+                        break;
+                    }
+                    right=left;
+                }
+            }
+        }
     }
     return result;
 }
@@ -289,7 +314,23 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, 
 // against the decoded syllables, so a rule can't span two unrelated sounds.
 typedef struct { const char *from, *to; BOOL initial; } Rule;
 typedef struct { int at; const Rule *rule; } Edit;
-typedef struct { int score; BOOL single, wholeWord; NSString *__strong text; } Suggestion;
+typedef struct {
+    int score;
+    BOOL single, wholeWord;
+    NSString *__strong text;
+    uint32_t homophoneIndex;
+} Suggestion;
+
+// Only elevate a repair over a fragmented reading. A literal whole word,
+// including a single syllable or an exact abbreviation, keeps precedence.
+static BOOL weakReading(const Path *path, int n, int repairCost) {
+    if (!path->prev[n] || repairCost>1050 || path->costs[n]<repairCost+210) return NO;
+    for (int i=n; i; i=path->prev[i]) {
+        const Row *r=path->best[i];
+        if (r->data[0]=='~' || (r->breaks && r->cost<700)) return NO;
+    }
+    return YES;
+}
 
 static const Rule rules[] = {
     {"sh","s",YES}, {"s","sh",YES}, {"zh","z",YES}, {"z","zh",YES},
@@ -341,6 +382,22 @@ static const Rule rules[] = {
     best->single = single;
     best->wholeWord = !single && path.prev[end] == 0;
     best->text = sentence(&path,end);
+    best->homophoneIndex = path.tail.start;
+}
+
+// A repair still has homophones. Offer one close alternative on the first
+// page, without replacing a literal choice or duplicating a prefix.
+- (void)addHomophone:(uint32_t)index used:(int)used into:(NSMutableArray<Candidate *> *)out {
+    if (index+1>=_count) return;
+    const Row *a=[self row:index], *b=[self row:index+1];
+    if (!a || !b || a->keySize!=b->keySize || b->cost>a->cost+80 ||
+        a->breaks!=b->breaks || memcmp(a->data,b->data,a->keySize)) return;
+    Candidate *alt=append(out,word(b),used);
+    alt.corrected=YES;
+    if (alt && out.count>PageSize) {
+        [out removeLastObject];
+        [out insertObject:alt atIndex:PageSize-1];
+    }
 }
 
 - (void)addCorrection:(NSMutableArray<Candidate *> *)out key:(const char *)key length:(int)n
@@ -372,21 +429,33 @@ static const Rule rules[] = {
     }
     if (!best.text.length) return;
     if (!best.single && path->best[n] && best.score > path->costs[n]+375) return;
-    for (Candidate *item in out) if ([item.text isEqual:best.text]) return;
+    // A terminal nasal repair (e.g. pian + g) can already exist as a
+    // partial prefix. Selecting the repaired word must consume the extra g.
+    for (NSUInteger i=0; i<out.count; ++i) {
+        Candidate *item=out[i];
+        if (![item.text isEqual:best.text]) continue;
+        if (!best.wholeWord || item.consumed+1!=(NSUInteger)used || key[n-1]!='g' || breaks) return;
+        [out removeObjectAtIndex:i];
+        break;
+    }
     Candidate *choice = [Candidate new];
+    choice.corrected=YES;
     choice.text = best.text;
     choice.consumed = used;
     NSUInteger slot = 0;
     // Promote only a complete phrase with a clear cost advantage over a weak
     // full spelling. Keep exact common words, abbreviations and single sounds.
     BOOL abbreviation = path->best[n] && !path->prev[n] && path->best[n]->data[0] == '~';
-    BOOL promote = !abbreviation && best.wholeWord && best.score < 1000 &&
-                   path->costs[n] >= 950 && best.score+275 <= path->costs[n];
+    BOOL promote = !abbreviation && best.wholeWord &&
+                   (weakReading(path,n,best.score) ||
+                    (best.score<1000 && path->costs[n]>=950 && best.score+275<=path->costs[n]));
     if (path->best[n] && !promote) {
         slot = !best.single && best.score <= path->costs[n]+100 ? 1 : PageSize-1;
         while (slot > 1 && (slot > out.count || out[slot-1].consumed != (NSUInteger)used)) --slot;
     }
     [out insertObject:choice atIndex:MIN(slot,out.count)];
+    if (best.wholeWord && slot<=1)
+        [self addHomophone:best.homophoneIndex used:used into:out];
 }
 
 - (NSString *)exactChinese:(NSString *)input {
@@ -400,18 +469,22 @@ static const Rule rules[] = {
     return path.best[n] ? sentence(&path,n) : nil;
 }
 
-// Search a bounded set of one-edit spellings in the existing sorted table.
-// Only frequent whole words qualify. Never re-run the fuzzy or English pass.
-- (const Row *)frequentWord:(const char *)key length:(int)n {
+// Lower bound in the mapped table, shared by repair and name lookups.
+- (uint32_t)firstIndex:(const char *)key length:(int)n {
     uint32_t lo=0, hi=_count;
     while (lo<hi) {
         uint32_t mid=lo+(hi-lo)/2;
         const Row *r=[self row:mid];
-        if (!r) return NULL;
+        if (!r) return _count;
         int order=memcmp(r->data,key,MIN(n,r->keySize));
         if (order<0 || (!order && r->keySize<n)) lo=mid+1;
         else hi=mid;
     }
+    return lo;
+}
+
+- (const Row *)frequentWord:(const char *)key length:(int)n {
+    uint32_t lo=[self firstIndex:key length:n];
     if (lo>=_count) return NULL;
     const Row *r=[self row:lo];
     return r && r->keySize==n && r->breaks && r->cost<=850 && !memcmp(r->data,key,n) ? r : NULL;
@@ -419,7 +492,7 @@ static const Rule rules[] = {
 
 - (void)typingCorrection:(NSMutableArray<Candidate *> *)out key:(const char *)key
                   length:(int)n path:(const Path *)path full:(BOOL)full {
-    if (n<4 || n>22 || (full && path->costs[n]<850)) return;
+    if (n<4 || n>22 || (full && path->costs[n]<(path->prev[n] ? 850 : 700))) return;
     static const char *adjacent[] = {"qwsz","vghn","xdfv","serfcx","wrsd","drtgvc",
         "ftyhbv","gyujnb","uojk","huikmn","jiolm","kop","njk","bhjm","ipkl","ol",
         "wa","etdf","awedxz","ryfg","yihj","cfgb","qeas","zsdc","tugh","asx"};
@@ -472,18 +545,142 @@ static const Rule rules[] = {
     NSString *text=[NSString stringWithFormat:@"%@%@%@",prefix,word(winner),suffix];
     for (Candidate *c in out) if ([c.text isEqual:text]) return;
     Candidate *choice=[Candidate new];
+    choice.corrected=YES;
     choice.text=text;
     choice.consumed=n;
-    BOOL promote=!full && !bestStart && bestEnd==n && best<925 &&
-                 (!path->best[n] || path->prev[n] || path->costs[n]>=2200);
+    BOOL whole=!bestStart && bestEnd==n;
+    BOOL promote=whole && (full ? weakReading(path,n,best) :
+                  best<925 && (!path->best[n] || path->prev[n] || path->costs[n]>=2200));
     // Keep a good literal or abbreviation, and any strong phonetic fix.
     NSUInteger slot=promote && out.count && ![self frequentWord:key length:n] ? 0 : 1;
     [out insertObject:choice atIndex:MIN(slot,out.count)];
+    if (whole) [self addHomophone:[self firstIndex:winner->data length:winner->keySize] used:n into:out];
+}
+
+// Surnames and given names live in separate, small ranges of the mapped
+// lexicon. Probe only valid syllable boundaries; no name cache or contacts.
+- (Matches)namePart:(const char *)key length:(int)n marker:(char)marker {
+    char tagged[MaxInput+1]={marker};
+    memcpy(tagged+1,key,n);
+    uint32_t start=[self firstIndex:tagged length:n+1], end=start;
+    while (end<_count && end<start+3) {
+        const Row *r=[self row:end];
+        if (!r || r->keySize!=n+1 || memcmp(r->data,tagged,n+1)) break;
+        end++;
+    }
+    return (Matches){start,end,0};
+}
+
+- (void)addNames:(NSMutableArray<Candidate *> *)out key:(const char *)key
+          length:(int)n path:(const Path *)path {
+    if (n<4 || n>24 || !path->prev[n]) return;
+    uint64_t cuts=boundaries(path,n);
+    NSUInteger slots=0;
+    for (int i=MIN(12,n-1); i>=1 && slots<4; --i) {
+        if (n-i>12 || !(cuts & (1ULL<<i))) continue;
+        Matches family=[self namePart:key length:i marker:'{'];
+        if (family.start==family.end) continue;
+        Matches given=[self namePart:key+i length:n-i marker:'|'];
+        for (uint32_t j=family.start; j<family.end && slots<4; ++j) {
+            for (uint32_t k=given.start; k<given.end && slots<4; ++k) {
+                NSString *surname=word([self row:j]), *name=word([self row:k]);
+                if (!surname.length || !name.length) continue;
+                NSString *text=[surname stringByAppendingString:name];
+                if ([text isEqual:out.firstObject.text]) { slots++; continue; }
+                Candidate *c=append(out,text,n);
+                if (!c) {
+                    for (Candidate *item in out)
+                        if (item.consumed==(NSUInteger)n && [item.text isEqual:text]) { c=item; break; }
+                    if (!c) continue;
+                }
+                [out removeObjectIdenticalTo:c];
+                // A two-character given name is stronger evidence than one
+                // isolated character. Keep frequent full phrases in front.
+                BOOL promote=!slots && name.length==2 && path->costs[n]>=1150 &&
+                             path->heads[n].start==path->heads[n].end && out.firstObject.sentencePrefixLength;
+                [out insertObject:c atIndex:MIN(promote ? 0 : slots+1,out.count)];
+                ++slots;
+            }
+        }
+    }
 }
 
 - (English *)english {
     if (!_english) _english = [English new];
     return _english;
+}
+
+// Include alternate word boundaries even when a whole abbreviation matches.
+// Only inspect a bounded number of exact initials, never recurse into lookup.
+- (NSArray<NSString *> *)initials:(const char *)key length:(int)n {
+    Path path={0};
+    [self extend:&path from:0 key:key length:n breaks:0 abbreviated:YES];
+    NSMutableArray *words=[NSMutableArray array];
+    for (uint32_t i=path.tail.start;i<path.tail.end && words.count<2;i++) {
+        const Row *r=[self row:i];
+        if (r && r->textSize==3*n) {
+            NSString *text=word(r);
+            if (text.length==(NSUInteger)n) [words addObject:text];
+        }
+    }
+    return words;
+}
+
+static BOOL invalidVocabulary(NSError **error, NSString *message) {
+    if (error) *error=[NSError errorWithDomain:@"QingPin.Vocabulary" code:1
+                                     userInfo:@{NSLocalizedDescriptionKey:message}];
+    return NO;
+}
+
+- (BOOL)loadVocabulary:(NSURL *)file error:(NSError **)error {
+    NSDictionary *attr=[NSFileManager.defaultManager attributesOfItemAtPath:file.path error:error];
+    if (!attr) return NO;
+    if (![attr.fileType isEqual:NSFileTypeRegular] || attr.fileSize>512*1024)
+        return invalidVocabulary(error,@"请选择不超过 512 KiB 的普通文本文件。");
+    NSString *data=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:error];
+    if (!data) return NO;
+    NSMutableDictionary *index=[NSMutableDictionary dictionary];
+    NSCharacterSet *letters=[NSCharacterSet characterSetWithRange:NSMakeRange('a',26)];
+    NSCharacterSet *other=letters.invertedSet;
+    NSCharacterSet *nonHan=[NSCharacterSet characterSetWithRange:NSMakeRange(0x4e00,0x5200)].invertedSet;
+    NSCharacterSet *nonDigit=[NSCharacterSet characterSetWithRange:NSMakeRange('0',10)].invertedSet;
+    NSMutableDictionary *weights=[NSMutableDictionary dictionary];
+    NSUInteger line=0,count=0;
+    for (NSString *row in [data componentsSeparatedByString:@"\n"]) {
+        ++line;
+        NSString *value=[row stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+        if (!value.length || [value hasPrefix:@"#"]) continue;
+        if (++count>4096) return invalidVocabulary(error,@"扩展词库最多支持 4096 条。");
+        if (value.length>512) return invalidVocabulary(error,@"单行长度超限。");
+        NSArray<NSString *> *fields=[value componentsSeparatedByString:@"\t"];
+        NSString *text=fields.firstObject;
+        NSString *py=fields.count>1 ? [fields[1].lowercaseString stringByReplacingOccurrencesOfString:@"ü" withString:@"v"] : @"";
+        NSArray<NSString *> *parts=[py componentsSeparatedByString:@" "];
+        NSMutableString *shortKey=[NSMutableString string];
+        NSString *full=[parts componentsJoinedByString:@""];
+        for (NSString *part in parts) {
+            if (!part.length || part.length>6 || [part rangeOfCharacterFromSet:other].location!=NSNotFound) break;
+            [shortKey appendString:[part substringToIndex:1]];
+        }
+        NSString *weight=fields.count==3 ? fields[2] : @"1000000";
+        if (fields.count<2 || fields.count>3 || !weight.length || weight.length>9 ||
+            [weight rangeOfCharacterFromSet:nonDigit].location!=NSNotFound || !text.length || full.length>MaxInput || parts.count!=text.length ||
+            shortKey.length!=parts.count || [text rangeOfCharacterFromSet:nonHan].location!=NSNotFound)
+            return invalidVocabulary(error,[NSString stringWithFormat:@"第 %lu 行有误。每行写汉字、制表符和空格分隔的逐字拼音。",(unsigned long)line]);
+        weights[text]=@(weight.integerValue);
+        for (NSString *key in @[full,shortKey.copy]) {
+            if (key.length==1 && ![key isEqual:full]) continue;
+            if (!index[key]) index[key]=[NSMutableOrderedSet orderedSet];
+            [index[key] addObject:text];
+        }
+    }
+    for (NSString *key in index.allKeys) {
+        index[key]=[[index[key] array] sortedArrayWithOptions:NSSortStable usingComparator:
+            ^NSComparisonResult(NSString *a,NSString *b) { return [weights[b] compare:weights[a]]; }];
+    }
+    _extra=index;
+    _vocabularyCount=count;
+    return YES;
 }
 
 - (NSArray<Candidate *> *)lookup:(NSString *)input {
@@ -524,6 +721,18 @@ static const Rule rules[] = {
             }
         }
     }
+    if (!full && !breaks && n>=4 && n<=8 && best.text.length==(NSUInteger)n &&
+        !strpbrk(key,"aeiou")) {
+        for (int cut=2; cut<=n-2 && out.count<PageSize; ++cut) {
+            NSArray *heads=[self initials:key length:cut];
+            if (!heads.count) continue;
+            NSArray *tails=[self initials:key+cut length:n-cut];
+            for (NSString *head in heads) for (NSString *tail in tails) {
+                if (out.count<PageSize)
+                    append(out,[head stringByAppendingString:tail],n).composedInitials=YES;
+            }
+        }
+    }
     // The best word already knows its syllable boundaries. Put cuts there
     // before ambiguous shorter prefixes (ni + hao before niha + o).
     uint64_t cuts = path.best[n] ? boundaries(&path, n) : 0;
@@ -537,13 +746,25 @@ static const Rule rules[] = {
     if (!_disableCorrections) {
         NSUInteger before = out.count;
         [self addCorrection:out key:key length:n breaks:breaks used:rawEnd[n] exact:&path];
-        if (!breaks && before == out.count)
+        if (!breaks && (before==out.count || (full && path.prev[n] && out.firstObject==best)))
             [self typingCorrection:out key:key length:n path:&path full:full];
     }
+    if (full && !breaks) [self addNames:out key:key length:n path:&path];
     if (!_disableEnglish && n>=2) {
         [self.english augment:out input:input fullPinyin:full decode:^NSString *(NSString *keyPart) {
             return [self exactChinese:keyPart];
         }];
+    }
+    NSArray *extra=_extra[input];
+    if (extra.count) {
+        NSMutableArray *merged=[NSMutableArray array];
+        for (NSString *text in extra) {
+            if (merged.count>=64) break;
+            append(merged,text,input.length);
+        }
+        NSSet *seen=[NSSet setWithArray:[merged valueForKey:@"text"]];
+        for (Candidate *item in out) if (![seen containsObject:item.text]) [merged addObject:item];
+        return merged;
     }
     return out;
 }

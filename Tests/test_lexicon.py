@@ -3,7 +3,7 @@ import struct
 import tempfile
 import unittest
 
-from Tools.lexicon import apple_words, read_scel, read_tsv
+from Tools.lexicon import aliases, apple_words, read_scel, read_tsv
 
 
 def field(data):
@@ -33,6 +33,18 @@ class LexiconTests(unittest.TestCase):
         self.path.write_bytes(tiny_scel() + b'trailer')
         self.assertEqual(list(read_scel(self.path)),
                          [('你好', ('ni', 'hao'), 1500), ('你号', ('ni', 'hao'), 1500)])
+
+    def test_both_mixed_forms(self):
+        keys = set(aliases(("shu", "ju", "ku")))
+        self.assertTrue({"sjk", "shujk", "sjku"} <= keys)
+
+    def test_name_parts(self):
+        for stem in ("given", "surnames"):
+            rows = list(read_tsv(Path(__file__).parents[1] / "Data" / (stem + ".tsv")))
+            self.assertEqual(len(rows), len(set(word for word, _, _ in rows)))
+            for word, parts, priority in rows:
+                self.assertLessEqual(len(word), 2)
+                self.assertTrue(0 < priority < 65536)
 
     def test_bad_scel(self):
         for data in [b'bad', tiny_scel()[:-1]]:

@@ -140,9 +140,9 @@
 代码仓库	dai ma cang ku	54000
 版本控制	ban ben kong zhi	43000
 合并分支	he bing fen zhi	28000
-拉取请求	la qu qing qiu	19000
-提交记录	ti jiao ji lu	23000
-合并请求	he bing qing qiu	26000
+拉取请求	la qu qing qiu	75000
+提交记录	ti jiao ji lu	85000
+合并请求	he bing qing qiu	85000
 断点	duan dian	42000
 类名	lei ming	35000
 堆栈	dui zhan	36000
@@ -153,8 +153,8 @@
 后台进程	hou tai jin cheng	46000
 安装包	an zhuang bao	92000
 # 输入法
-输入源	shu ru yuan	35000
-候选词	hou xuan ci	35000
+输入源	shu ru yuan	120000
+候选词	hou xuan ci	160000
 多音字	duo yin zi	42000
 中英文切换	zhong ying wen qie huan	22000
 英文补全	ying wen bu quan	19000
@@ -162,8 +162,8 @@
 混输	hun shu	23000
 纠错	jiu cuo	47000
 选词	xuan ci	23000
-组词	zu ci	33000
-词频	ci pin	24000
+组词	zu ci	90000
+词频	ci pin	90000
 # 人工智能
 提示词	ti shi ci	82000
 上下文	shang xia wen	95000
@@ -175,13 +175,13 @@
 知识库	zhi shi ku	76000
 代码补全	dai ma bu quan	35000
 代码生成	dai ma sheng cheng	29000
-检索增强生成	jian suo zeng qiang sheng cheng	14000
+检索增强生成	jian suo zeng qiang sheng cheng	65000
 深度学习	shen du xue xi	59000
 机器学习	ji qi xue xi	68000
 神经网络	shen jing wang luo	55000
 推理模型	tui li mo xing	28000
 多模态	duo mo tai	38000
-工具调用	gong ju diao yong	25000
+工具调用	gong ju diao yong	90000
 训练数据	xun lian shu ju	34000
 # 投资与财务
 尽调	jin diao	8000
@@ -326,10 +326,10 @@
 汇报材料	hui bao cai liao	24000
 周例会	zhou li hui	24000
 下周一	xia zhou yi	24000
-明天上午	ming tian shang wu	24000
+明天上午	ming tian shang wu	180000
 今天下午	jin tian xia wu	24000
-明天下午	ming tian xia wu	24000
-收到谢谢	shou dao xie xie	24000
+明天下午	ming tian xia wu	180000
+收到谢谢	shou dao xie xie	170000
 好的谢谢	hao de xie xie	24000
 辛苦了	xin ku le	24000
 麻烦你了	ma fan ni le	24000
@@ -341,12 +341,12 @@
 我来安排	wo lai an pai	24000
 我在开会	wo zai kai hui	24000
 可以的	ke yi de	24000
-方便吗	fang bian ma	24000
+方便吗	fang bian ma	160000
 有时间吗	you shi jian ma	24000
 什么时候方便	shen me shi hou fang bian	24000
 稍等一下	shao deng yi xia	24000
 请稍等	qing shao deng	24000
-请查收	qing cha shou	24000
+请查收	qing cha shou	210000
 请查阅	qing cha yue	24000
 请确认	qing que ren	24000
 请回复	qing hui fu	24000
@@ -383,7 +383,7 @@
 私有化部署	si you hua bu shu	24000
 模型训练	mo xing xun lian	24000
 模型微调	mo xing wei tiao	24000
-上下文窗口	shang xia wen chuang kou	24000
+上下文窗口	shang xia wen chuang kou	80000
 系统提示词	xi tong ti shi ci	24000
 提示词工程	ti shi ci gong cheng	24000
 提示词模板	ti shi ci mu ban	24000
@@ -429,7 +429,7 @@
 源代码	yuan dai ma	24000
 开源软件	kai yuan ruan jian	24000
 依赖管理	yi lai guan li	24000
-本地仓库	ben di cang ku	24000
+本地仓库	ben di cang ku	90000
 远程仓库	yuan cheng cang ku	24000
 代码提交	dai ma ti jiao	24000
 版本号	ban ben hao	24000
@@ -442,7 +442,7 @@
 配置文件	pei zhi wen jian	24000
 环境变量	huan jing bian liang	24000
 系统设置	xi tong she zhi	24000
-菜单栏	cai dan lan	24000
+菜单栏	cai dan lan	120000
 快捷键	kuai jie jian	24000
 剪贴板	jian tie ban	24000
 数据库索引	shu ju ku suo yin	24000
@@ -474,3 +474,199 @@
 调试器	diao shi qi	4000
 调试	tiao shi	24000
 调试	diao shi	4000
+# 输入法、桌面与开发工具
+浮窗	fu chuang	180000
+候选窗	hou xuan chuang	160000
+候选栏	hou xuan lan	100000
+候选框	hou xuan kuang	100000
+首选词	shou xuan ci	100000
+联想词	lian xiang ci	90000
+补全词	bu quan ci	85000
+智能选词	zhi neng xuan ci	88000
+智能输入法	zhi neng shu ru fa	100000
+模糊音	mo hu yin	70000
+混拼	hun pin	60000
+双拼	shuang pin	100000
+预编辑	yu bian ji	50000
+快捷栏	kuai jie lan	90000
+剪贴板历史	jian tie ban li shi	68000
+悬浮球	xuan fu qiu	80000
+词条	ci tiao	90000
+本地词库	ben di ci ku	80000
+个人词库	ge ren ci ku	80000
+增量更新	zeng liang geng xin	80000
+热更新	re geng xin	80000
+置顶	zhi ding	90000
+上屏	shang ping	90000
+取消置顶	qu xiao zhi ding	85000
+焦点切换	jiao dian qie huan	80000
+窗口焦点	chuang kou jiao dian	80000
+功能测试	gong neng ce shi	70000
+安装器	an zhuang qi	85000
+公证	gong zheng	65000
+代码签名	dai ma qian ming	80000
+签名验证	qian ming yan zheng	72000
+自动部署	zi dong bu shu	70000
+回归用例	hui gui yong li	70000
+暂存区	zan cun qu	75000
+工作区	gong zuo qu	95000
+工作树	gong zuo shu	75000
+快捷指令	kuai jie zhi ling	88000
+本地推理	ben di tui li	72000
+推理引擎	tui li yin qing	65000
+模型量化	mo xing liang hua	60000
+推理延迟	tui li yan chi	60000
+智能体框架	zhi neng ti kuang jia	60000
+多轮对话	duo lun dui hua	85000
+# 日常沟通与办公
+一幅	yi fu	220000
+油画	you hua	180000
+一幅画	yi fu hua	190000
+一幅油画	yi fu you hua	90000
+余额	yu e	310000
+喝咖啡	he ka fei	130000
+发链接	fa lian jie	180000
+马上回复	ma shang hui fu	140000
+已经发送	yi jing fa song	140000
+晚上见	wan shang jian	150000
+稍后联系	shao hou lian xi	130000
+待会联系	dai hui lian xi	100000
+等会再说	deng hui zai shuo	120000
+等等再说	deng deng zai shuo	98000
+现在方便吗	xian zai fang bian ma	125000
+一起吃饭	yi qi chi fan	160000
+明天一起	ming tian yi qi	120000
+今天一起	jin tian yi qi	120000
+下午三点	xia wu san dian	120000
+下午两点	xia wu liang dian	120000
+会议联系	hui yi lian xi	35000
+问题原因	wen ti yuan yin	100000
+帮我看下	bang wo kan xia	160000
+帮我检查	bang wo jian cha	110000
+帮我改下	bang wo gai xia	90000
+发我一下	fa wo yi xia	170000
+及时查收	ji shi cha shou	95000
+
+# 生活、交通、办事和软件常用搭配
+关好	guan hao	710000
+管好	guan hao	72000
+开好	kai hao	72000
+放好	fang hao	72000
+带好	dai hao	72000
+装好	zhuang hao	72000
+收好	shou hao	72000
+确认好	que ren hao	72000
+保存好	bao cun hao	72000
+修好	xiu hao	72000
+整理好	zheng li hao	72000
+处理好了	chu li hao le	72000
+搞定了	gao ding le	72000
+小满	xiao man	72000
+立春	li chun	72000
+惊蛰	jing zhe	72000
+春分	chun fen	72000
+谷雨	gu yu	72000
+立夏	li xia	72000
+芒种	mang zhong	72000
+夏至	xia zhi	72000
+小暑	xiao shu	72000
+大暑	da shu	72000
+立秋	li qiu	72000
+处暑	chu shu	72000
+白露	bai lu	72000
+秋分	qiu fen	72000
+寒露	han lu	72000
+霜降	shuang xiang	72000
+立冬	li dong	72000
+冬至	dong zhi	72000
+小寒	xiao han	72000
+大寒	da han	72000
+地铁站	di tie zhan	72000
+公交站	gong jiao zhan	72000
+飞机场	fei ji chang	72000
+候车室	hou che shi	72000
+高铁站	gao tie zhan	72000
+充电宝	chong dian bao	72000
+共享单车	gong xiang dan che	72000
+电脑桌	dian nao zhuo	72000
+手机壳	shou ji ke	72000
+耳机线	er ji xian	72000
+输入方法	shu ru fang fa	72000
+输出格式	shu chu ge shi	72000
+发票信息	fa piao xin xi	72000
+服务协议	fu wu xie yi	72000
+用户协议	yong hu xie yi	72000
+本地文件	ben di wen jian	72000
+数据分析	shu ju fen xi	72000
+数据管理	shu ju guan li	72000
+权限管理	quan xian guan li	72000
+版本管理	ban ben guan li	72000
+账号管理	zhang hao guan li	72000
+账户管理	zhang hu guan li	72000
+订单编号	ding dan bian hao	72000
+商品编号	shang pin bian hao	72000
+订单信息	ding dan xin xi	72000
+订单状态	ding dan zhuang tai	72000
+发货地址	fa huo di zhi	72000
+收货地址	shou huo di zhi	72000
+申请退款	shen qing tui kuan	72000
+申请售后	shen qing shou hou	72000
+退款申请	tui kuan shen qing	72000
+退货申请	tui huo shen qing	72000
+申请退货	shen qing tui huo	72000
+查看物流	cha kan wu liu	72000
+物流信息	wu liu xin xi	72000
+物流状态	wu liu zhuang tai	72000
+个人中心	ge ren zhong xin	72000
+消息中心	xiao xi zhong xin	72000
+帮助中心	bang zhu zhong xin	72000
+几号	ji hao	72000
+几点钟	ji dian zhong	72000
+去哪里	qu na li	72000
+在干嘛	zai gan ma	72000
+在干什么	zai gan shen me	72000
+怎么去	zen me qu	72000
+怎么走	zen me zou	72000
+哪一天	na yi tian	72000
+再聊	zai liao	72000
+再约	zai yue	72000
+先走了	xian zou le	72000
+走了吗	zou le ma	72000
+到了吗	dao le ma	72000
+快到了	kuai dao le	72000
+马上就到	ma shang jiu dao	72000
+还在路上	hai zai lu shang	72000
+正在路上	zheng zai lu shang	72000
+想好了	xiang hao le	72000
+这是什么意思	zhe shi shen me yi si	72000
+试试吗	shi shi ma	72000
+你好吗	ni hao ma	72000
+了吗	le ma	72000
+有空吗	you kong ma	72000
+有安排吗	you an pai ma	72000
+几点见	ji dian jian	72000
+几点下班	ji dian xia ban	72000
+几点上班	ji dian shang ban	72000
+几点出发	ji dian chu fa	72000
+几点开始	ji dian kai shi	72000
+一起出门	yi qi chu men	72000
+路上小心	lu shang xiao xin	72000
+注意安全	zhu yi an quan	72000
+注意休息	zhu yi xiu xi	72000
+注意身体	zhu yi shen ti	72000
+保重身体	bao zhong shen ti	72000
+一路顺风	yi lu shun feng	72000
+一路平安	yi lu ping an	72000
+请个假	qing ge jia	72000
+打个电话	da ge dian hua	72000
+打个车	da ge che	72000
+叫辆车	jiao liang che	72000
+发一次	fa yi ci	72000
+快一点	kuai yi dian	72000
+跟进一下	gen jin yi xia	72000
+知道	zhi dao	630000
+认识	ren shi	590000
+用户体验	yong hu ti yan	95000
+下班了吗	xia ban le ma	82000
+上班了吗	shang ban le ma	82000
+吃饭了吗	chi fan le ma	86000

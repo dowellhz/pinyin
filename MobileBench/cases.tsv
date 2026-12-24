@@ -1,0 +1,81 @@
+id	group	context	keys	target
+A01	日常短语		haojiubujian	好久不见
+A02	日常短语		wozaiditiekou	我在地铁口
+A03	日常短语		yihuierjian	一会儿见
+A04	日常短语		biezhaoji	别着急
+A05	日常短语		wanfanzenmechi	晚饭怎么吃
+A06	日常短语		wodaole	我到了
+A07	日常短语		lushangxiaoxin	路上小心
+A08	日常短语		buyongdengwo	不用等我
+A09	日常短语		baochilianxi	保持联系
+A10	日常短语		gaitianzaiyue	改天再约
+B01	连续整句		mingtianzaoshangjiudianjian	明天早上九点见
+B02	连续整句		jintianwanfanxiangchishenme	今天晚饭想吃什么
+B03	连续整句		woyijingzaishangbandelushangle	我已经在上班的路上了
+B04	连续整句		dengwodaolezaigeinidadianhua	等我到了再给你打电话
+B05	连续整句		wangluohaoxiangyoudianman	网络好像有点慢
+B06	连续整句		nidaojialejiugaosuwoyisheng	你到家了就告诉我一声
+B07	连续整句		qingbafapiaofageiwo	请把发票发给我
+B08	连续整句		zhoumoyiqiqupashanma	周末一起去爬山吗
+B09	连续整句		zhegewenjianwodabukai	这个文件我打不开
+B10	连续整句		xiayulejidedaisan	下雨了记得带伞
+C01	姓名地名		zhangxiaoming	张晓明
+C02	姓名地名		ouyangzihao	欧阳子豪
+C03	姓名地名		linshan	琳珊
+C04	姓名地名		chenjiaqi	陈佳琪
+C05	姓名地名		shenyang	沈阳
+C06	姓名地名		chongqingliangjiang	重庆两江
+C07	姓名地名		xianbeizhan	西安北站
+C08	姓名地名		shenzhenwan	深圳湾
+C09	姓名地名		chaoyangqu	朝阳区
+C10	姓名地名		zhangjiajie	张家界
+D01	专业词汇		fuchuang	浮窗
+D02	专业词汇		chonggou	重构
+D03	专业词汇		huiyijiyao	会议纪要
+D04	专业词汇		yinsibaohu	隐私保护
+D05	专业词汇		xianjinliu	现金流
+D06	专业词汇		fapiaotaitou	发票抬头
+D07	专业词汇		shenqingtuikuan	申请退款
+D08	专业词汇		yuyueguahao	预约挂号
+D09	专业词汇		yonghufankui	用户反馈
+D10	专业词汇		yidongzhifu	移动支付
+E01	简拼混拼		qbwjcyx	请帮我检查一下
+E02	简拼混拼		mtyqcf	明天一起吃饭
+E03	简拼混拼		hyjy	会议纪要
+E04	简拼混拼		xwjd	下午几点
+E05	简拼混拼		sjku	数据库
+E06	简拼混拼		jintianwb	今天晚班
+E07	简拼混拼		wozaikh	我在开会
+E08	简拼混拼		zhongguorm	中国人民
+E09	简拼混拼		woyaoqubj	我要去北京
+E10	简拼混拼		zenmeb	怎么办
+F01	上文消歧	病毒发生了	bianyi	变异
+F02	上文消歧	代码需要重新	bianyi	编译
+F03	上文消歧	触发点击	shijian	事件
+F04	上文消歧	约个合适的	shijian	时间
+F05	上文消歧	这是一幅	youhua	油画
+F06	上文消歧	这个功能需要	youhua	优化
+F07	上文消歧	出门带好	zhengjian	证件
+F08	上文消歧	双方有不同的	zhengjian	政见
+F09	上文消歧	打开设置	caidan	菜单
+F10	上文消歧	电影片尾有	caidan	彩蛋
+G01	模糊音		sijie	世界
+G02	模糊音		xuesen	学生
+G03	模糊音		senghuo	生活
+G04	模糊音		zongguo	中国
+G05	模糊音		shengme	什么
+G06	模糊音		cufa	出发
+G07	模糊音		beijin	北京
+G08	模糊音		gangxie	感谢
+G09	模糊音		xingwen	新闻
+G10	模糊音		kanbin	看病
+H01	误触纠错		nihoa	你好
+H02	误触纠错		nihhao	你好
+H03	误触纠错		nihso	你好
+H04	误触纠错		zhonguo	中国
+H05	误触纠错		mingtina	明天
+H06	误触纠错		pignyin	拼音
+H07	误触纠错		xiexoe	谢谢
+H08	误触纠错		diannnao	电脑
+H09	误触纠错		pengyu	朋友
+H10	误触纠错		shoujiu	手机

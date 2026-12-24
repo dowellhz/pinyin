@@ -17,6 +17,8 @@
      "Notion Zoom Microsoft Office Word Excel PowerPoint PowerShell VSCode Xcode SwiftUI Markdown Docker "
      "Kubernetes Redis MySQL PostgreSQL SQLite Nginx NodeJS GitLab Git JSON HTML CSS HTTP HTTPS SQL SSH API "
      "SDK URL DNS CPU GPU USB PDF VPN WiFi AI UI UX GPT LLM RAG MCP Chat DeepSeek Gemini Copilot Cursor "
+     "IP SIM eSIM PNG JPG JPEG HEIC WEBP GIF BMP TIFF WAV MP3 MP4 MOV AVI RAW DOC PPTX "
+     "README CHANGELOG PR MR RFC RAM ROM SSD HDMI NFC GPS BIOS APK "
      "Figma WebKit Cloudflare Amazon AWS Azure YouTube Facebook Instagram Twitter WhatsApp AirPods MacBook "
      "AirDrop iCloud iOS App AppStore AppKit Finder ChromeOS Terminal Excel OAuth ID IDE SwiftData TensorFlow "
      "PyTorch HuggingFace Ollama Homebrew npm pip Bash zsh Jira Teams Outlook Gmail OpenClaw Alibaba Tencent "
@@ -117,6 +119,26 @@ static void insert(NSMutableArray<Candidate *> *items, NSString *word, NSUIntege
     [items insertObject:c atIndex:MIN(index,items.count)];
 }
 
+// Restrict ambiguous short English spans to technical contexts. For
+// example, "ai" after a personal pronoun is normally a Chinese syllable.
+static BOOL technicalSpan(NSString *token, NSString *preferred, NSString *left, NSString *right) {
+    static NSSet *commands, *tools, *formats;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        commands=[NSSet setWithArray:[@"用 使用 请用 打开 启动 下载 安装 更新 配置 查看 调用 检查 修改 运行 连接 调试 提交 修复 解决 这个 添加 创建 删除 查询 发送 接入 编写 编辑" componentsSeparatedByString:@" "]];
+        tools=[NSSet setWithArray:[@"api ip sim ai ui ux id pr mr sdk sql gpu cpu vpn usb dns pdf html css json url ssh http https git bug log app" componentsSeparatedByString:@" "]];
+        formats=[NSSet setWithArray:[@"png jpg jpeg bmp heic gif webp svg pdf zip mp3 mp4 csv json xml docx xlsx ppt pptx" componentsSeparatedByString:@" "]];
+    });
+    if ([formats containsObject:token] && ([left hasSuffix:@"转"] || [left hasSuffix:@"为"])) return YES;
+    if ([tools containsObject:token]) {
+        if ([token isEqual:@"ai"] && (!right.length || [right isEqual:@"你"])) return NO;
+        if ([commands containsObject:left] || [left hasSuffix:@"使用"] || [left hasSuffix:@"调用"]) return YES;
+        return [token isEqual:@"sim"] && [right hasPrefix:@"卡"];
+    }
+    // Properly cased product names can also be entirely valid as pinyin.
+    return token.length>=5 && ![preferred isEqual:token] && [commands containsObject:left];
+}
+
 - (void)augment:(NSMutableArray<Candidate *> *)items input:(NSString *)input
       fullPinyin:(BOOL)full decode:(NSString *(^)(NSString *))decode {
     if (input.length < 2 || input.length > MaxInput) return;
@@ -136,22 +158,30 @@ static void insert(NSMutableArray<Candidate *> *items, NSString *word, NSUIntege
     if (!exact && key.length >= 4) {
         NSUInteger longest = 0;
         NSString *mixed = nil;
+        BOOL confident = NO;
         for (NSUInteger i=0; i+2<=key.length; ++i) {
             NSString *head = [key substringWithRange:NSMakeRange(i,2)];
             for (NSString *token in _buckets[head]) {
                 NSUInteger end = i+token.length;
                 if (end>key.length || token.length<=longest ||
-                    (token.length<4 && [token isEqual:_preferred[token]]) ||
+                    (token.length<4 && [token isEqual:_preferred[token]] &&
+                     ![token isEqual:@"bug"] && ![token isEqual:@"log"]) ||
                     [key compare:token options:0 range:NSMakeRange(i,token.length)] != NSOrderedSame) continue;
-                if (full && !capitalized && decode(token)) continue;
                 NSString *a = i ? decode([key substringToIndex:i]) : @"";
                 NSString *b = end<key.length ? decode([key substringFromIndex:end]) : @"";
                 if (!a || !b || !(a.length+b.length)) continue;
+                BOOL technical=technicalSpan(token,_preferred[token],a,b);
+                BOOL explicitCase=capitalized && ![[input substringWithRange:NSMakeRange(i,token.length)] isEqual:token];
+                if (!technical && !explicitCase &&
+                    ((token.length<4 && [token isEqual:_preferred[token]]) || (full && decode(token)))) continue;
+                if (!i && !full && !explicitCase && token.length==2 &&
+                    items.firstObject.consumed==key.length && items.firstObject.text.length>2) continue;
                 mixed = [NSString stringWithFormat:@"%@%@%@",a,_preferred[token],b];
                 longest = token.length;
+                confident = technical;
             }
         }
-        if (mixed) insert(items,mixed,input.length,(!full || capitalized || longest>=5) ? 0 : 2);
+        if (mixed) insert(items,mixed,input.length,(!full || capitalized || confident || longest>=5) ? 0 : 2);
     }
     if (!simple) return;
     if (!exact && key.length>=6 && !full) {

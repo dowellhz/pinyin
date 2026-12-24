@@ -36,6 +36,31 @@ static void checkCorrections(Engine *engine) {
     engine.disableCorrections = NO;
 }
 
+static void checkExpandedCandidates(Engine *engine) {
+    NSDictionary *cases=@{@"wohuidaojiale":@"我回到家了", @"nihaao":@"你好", @"jiaali":@"家里", @"diannaao":@"电脑",
+        @"zhaopiang":@"照片", @"wanshan":@"完善", @"zifu":@"字符",
+        @"ceshj":@"测试环境", @"shujk":@"数据库", @"sjku":@"数据库",
+        @"chengddz":@"成都东站", @"nanjinglukoujichang":@"南京禄口机场"};
+    for (NSString *key in cases) {
+        Candidate *c=[engine lookup:key].firstObject;
+        if (![c.text isEqual:cases[key]]) NSLog(@"%@ -> %@ expected %@",key,c.text,cases[key]);
+        assert([c.text isEqual:cases[key]] && c.consumed==key.length);
+    }
+    NSDictionary *names=@{@"zhangzihao":@"张子豪", @"ouyangsiyuan":@"欧阳思远",
+        @"luyifan":@"陆一帆", @"zhouzihan":@"周子涵", @"chenwenjing":@"陈文静"};
+    for (NSString *key in names) {
+        NSArray<Candidate *> *rows=[engine lookup:key];
+        NSArray *texts=[rows valueForKey:@"text"];
+        NSUInteger i=[texts indexOfObject:names[key]];
+        if (i>=PageSize) NSLog(@"%@ missing %@ in %@",key,names[key],texts);
+        assert(i<PageSize && rows[i].consumed==key.length);
+        assert([NSSet setWithArray:texts].count==texts.count);
+    }
+    engine.disableCorrections=YES;
+    assert(![[engine lookup:@"nihaao"].firstObject.text isEqual:@"你好"]);
+    engine.disableCorrections=NO;
+}
+
 static void checkCharacters(Session *s) {
     assert(![s key:kVK_Tab characters:@"\t" flags:0]);
     type(s, @"wangxiaoming");
@@ -80,6 +105,9 @@ int main(int argc, char **argv) {
             @"woshizhongguoren":@"我是中国人", @"nh":@"你好", @"nhao":@"你好", @"shuruf":@"输入法",
             @"zg":@"中国", @"xi'an":@"西安", @"xian":@"先", @"nver":@"女儿",
             @"chongqing":@"重庆", @"yinhang":@"银行", @"lvse":@"绿色", @"pinyinshurufa":@"拼音输入法",
+            @"fuchuang":@"浮窗", @"houxuanchuang":@"候选窗", @"buquanci":@"补全词",
+            @"jcyx":@"检查一下", @"qbwjcyx":@"请帮我检查一下", @"sjku":@"数据库",
+            @"woxiangmaiyifuyouhua":@"我想买一幅油画", @"bangwochachayue":@"帮我查查余额",
             @"chonggou":@"重构", @"chong'gou":@"重构", @"chonggoudaima":@"重构代码",
             @"daimachonggou":@"代码重构", @"qingbangwochonggoudaima":@"请帮我重构代码",
             @"cg":@"成功", @"chongzhi":@"充值", @"danyuanceshi":@"单元测试",
@@ -107,6 +135,7 @@ int main(int argc, char **argv) {
         assert([engine lookup:[@"" stringByPaddingToLength:63 withString:@"a" startingAtIndex:0]].count);
         Session *s = [[Session alloc] initWithEngine:engine];
         checkCorrections(engine);
+        checkExpandedCandidates(engine);
         checkCharacters(s);
         assert(![s key:0 characters:@" " flags:0]);
         assert(![s key:0 characters:@"1" flags:0]);

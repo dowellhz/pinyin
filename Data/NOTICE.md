@@ -21,3 +21,8 @@ https://huggingface.co/msime/pinyin-ime-keystroke-reranker-8M/tree/ea91fcbc94ab8
 推理使用 Microsoft ONNX Runtime 1.23.2（MIT）。许可、隐私声明和第三方声明分别见同目录的
 ORT-LICENSE、ORT-Privacy.md 和 ORT-ThirdPartyNotices.txt。
 https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2
+
+common.tsv 来自雾凇拼音 cn_dicts/base.dict.yaml，采用 GPL-3.0，许可见 COPYING。
+https://github.com/iDvel/rime-ice/blob/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9/cn_dicts/base.dict.yaml
+用 Tools/extract_common.py 筛选频次至少一万的二到三字词，排除已有的词和读音组合。
+编译时降权，保留原始分音，不加入简拼索引。

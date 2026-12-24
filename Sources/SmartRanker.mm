@@ -151,6 +151,9 @@ static BOOL han(NSString *word) {
 static NSArray *complete(NSArray<Candidate *> *list, NSUInteger length, NSUInteger limit, BOOL initials) {
     NSMutableArray *a=[NSMutableArray array];
     for (Candidate *c in list) {
+        // Keep speculative splits available for manual selection, but do not
+        // let them displace an exact abbreviation (e.g. 时候回复 vs 稍后回复).
+        if (c.corrected || (c.composedInitials && !list.firstObject.composedInitials)) continue;
         if (c.consumed==length && han(c.text) && (!initials || c.text.length==length))
             [a addObject:c.text];
         if (a.count>=limit) break;
@@ -230,7 +233,8 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
     }
     NSUInteger tailCount=pool.count;
     NSUInteger budget=191-MIN(context.length,64u);
-    for (NSString *s in [engine sentenceAlternatives:key]) {
+    NSMutableDictionary<NSString *,NSNumber *> *costs=[NSMutableDictionary dictionary];
+    for (NSString *s in [engine sentenceAlternatives:key excessCosts:costs]) {
         if (pool.count>=MIN(24u,budget/(length-1))) break;
         if (s.length==length && han(s)) [pool addObject:s];
     }
@@ -238,15 +242,57 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
     NSArray<NSNumber *> *scores=[model scores:pool.array context:context];
     if (scores.count!=pool.count) return list;
     NSUInteger best=bestIndex(scores);
-    if (!best) return list;
     double lead=(scores[best].doubleValue-scores[0].doubleValue)*length;
-    if (lead<(best<tailCount ? 0.2*(length-first.sentencePrefixLength) : 0.8)) return list;
-    return placeCandidate(list,pool[best],key.length,0);
+    // A text-only model can replace a reliable phrase with unrelated
+    // homophones. Charge the winning path for losing dictionary evidence.
+    double margin=best<tailCount ? 0.2*(length-first.sentencePrefixLength) : 0.8;
+    if (best>=tailCount && !context.length) {
+        double excess=costs[pool[best]].doubleValue;
+        if (excess>180) margin+=MIN(3.0,excess*0.010);
+    }
+    if (best<tailCount && length-first.sentencePrefixLength==1 &&
+        [@"吗呢吧啊嘛" containsString:[first.text substringFromIndex:length-1]])
+        margin=2.0;
+    BOOL promote=best && lead>=margin;
+    if (promote) list=placeCandidate(list,pool[best],key.length,0);
+
+    // Surface up to two other segmentations from the same inference.
+    // Preserve both the promoted result and the original first choice.
+    NSUInteger slot=promote ? 2 : 1;
+    NSUInteger next=NSNotFound, runnerUp=NSNotFound;
+    for (NSUInteger i=tailCount; i<pool.count; ++i) {
+        if ((promote && i==best) || (scores[best].doubleValue-scores[i].doubleValue)*length>5.0) continue;
+        BOOL shown=NO;
+        for (Candidate *item in list) {
+            if ([item.text isEqual:pool[i]]) { shown=YES; break; }
+        }
+        if (shown) continue;
+        if (next==NSNotFound || scores[i].doubleValue>scores[next].doubleValue) {
+            runnerUp=next;
+            next=i;
+        } else if (runnerUp==NSNotFound || scores[i].doubleValue>scores[runnerUp].doubleValue) {
+            runnerUp=i;
+        }
+    }
+    if (next==NSNotFound) return list;
+    NSMutableArray *ranked=[list mutableCopy];
+    for (NSUInteger index : {next,runnerUp}) {
+        if (index==NSNotFound) break;
+        Candidate *item=[Candidate new];
+        item.text=pool[index];
+        item.consumed=key.length;
+        [ranked insertObject:item atIndex:MIN(slot,ranked.count)];
+        ++slot;
+    }
+    return ranked;
 }
 
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
                                     NSString *key, NSArray<Candidate *> *list) {
-    if (list.firstObject.sentencePrefixLength) return rankSentences(engine,model,context,key,list);
+    // In context, compare a two-character compound as a whole. Ranking
+    // only its second character locks in a possibly incorrect first one.
+    if (list.firstObject.sentencePrefixLength && !(context.length && list.firstObject.text.length==2))
+        return rankSentences(engine,model,context,key,list);
     NSString *first=list.firstObject.text;
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithArray:complete(list,key.length,16,NO)];
     if (pool.count<2 || ![pool.firstObject isEqual:first]) return list;

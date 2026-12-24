@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>指间 · 输入法对比报告</title>
+<style>
+:root{--ink:#233934;--paper:#f4f5ef;--sage:#176957;--clay:#b7593d;--line:#e0e7dc;--muted:#63746f}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 system-ui,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1080px,94%);margin:24px auto 64px}header,.row,.filters{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+header{margin:12px 4px 24px}header b{font-size:20px;letter-spacing:.08em}
+mark{background:var(--sage);color:white;border-radius:12px;padding:6px 10px;margin-right:9px}
+small,p{color:var(--muted);font-size:14px}h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,40px);letter-spacing:-.03em}h2{font-size:20px;margin-bottom:8px}
+section,article{background:white;border:1px solid var(--line);border-radius:20px;padding:clamp(14px,3vw,28px);margin:16px 0}
+.hero{background:#183e35;color:#f8faf3}.hero p,.hero small{color:#ccddd4}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-top:22px}
+.grid b{display:block;font-size:25px;font-weight:600}label{display:block;color:#cee1d8;font-size:13px}
+.table{overflow:auto}table{border-collapse:collapse;text-align:right;width:100%;white-space:nowrap}th,td{padding:11px 8px;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--muted);font-weight:500}td:first-child,th:first-child{text-align:left;padding-left:0}
+td:last-child,th:last-child{padding-right:0}tr:last-child td{border-bottom:0}tr:hover td{background:#f7faf7}
+.chart{width:40%;min-width:125px}i{display:block;height:7px;margin:4px 0;border-radius:6px;background:#ebefe9;overflow:hidden}i span{display:block;height:100%;background:#a5b2b3;border-radius:6px}i:last-child span{background:var(--sage)}
+.up{color:var(--sage);font-weight:600}.down{color:var(--clay);font-weight:600}
+input,button,select{background:white;color:var(--ink);border:1px solid #ccd7cd;border-radius:10px;font:inherit;padding:8px 12px;min-width:0}
+button,select,summary{cursor:pointer}button:disabled{opacity:.4;cursor:auto}.filters{justify-content:start;margin:12px 0}
+input{flex:1;min-width:135px}summary{font-weight:600;padding-top:14px}.case{border-top:1px solid var(--line);padding:13px 0;overflow-wrap:anywhere}
+.case strong{font-size:17px}.case code{display:block;margin:3px 0;color:var(--muted);white-space:normal}.case .row{align-items:baseline}
+@media(max-width:590px){main{margin-top:14px}.grid{grid-template-columns:1fr 1fr}.grid b{font-size:20px}table{font-size:13px}.chart{min-width:62px}td,th{padding:9px 5px}header{margin-bottom:12px}}
+</style>
+<main>
+<header><b><mark>指</mark>指间</b><small id="edition"></small></header>
+<section class="hero" id="hero"></section>
+<section><h2>各场景的首选率</h2><p id="legend"></p><div class="table" id="groups"></div></section>
+<section><h2>哪些目标排在第二</h2><p id="second"></p><div id="types" class="table"></div>
+<button id="inspect">查看排第二的题目</button></section>
+<section><h2>分项得分</h2><p id="status"></p><div class="table" id="scores"></div><details><summary>如何计分</summary>
+<p>准确分按七个常规场景等权，纠错单独计分。组内按首选 60%、前三 25%、前八 15% 加权。上下文一半看单题，一半看同音双题是否都首选正确。学习只计算最初没有排第一的词，确认 1 至 5 次分别得 100%、80%、60%、40%、20%，无法组成或五次后未首选记零。</p>
+<p>手机输入效率来自抄写和观察记录，性能资源采用实测时间与占用，操作体验和隐私离线使用观察表。具体阈值见《指间 v2 评测说明》。各项权重为项目自定。缺项不折算，红线失败优先于分数。</p></details></section>
+<section><h2>测量明细</h2><div id="metrics" class="table"></div><p id="note"></p><div id="audit"></div></section>
+<section><h2>逐题复核</h2><div class="filters"><select aria-label="筛选变化" id="kind"></select><select aria-label="筛选场景" id="group"></select><input type="search" id="search" placeholder="搜索目标、上文、拼音或题号"></div>
+<div id="cases"></div><div class="row"><button id="prev">上一页</button><small id="count"></small><button id="next">下一页</button></div></section>
+</main>
+<script>
+"use strict";
+const {tasks,split,weights,results}=/*DATA*/;
+const [a,b]=results,phone=a.source==="phone",last=b||a;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+const num=x=>x==null?"—":x.toFixed(2);
+const pct=x=>x==null?"—":(100*x).toFixed(2)+"%";
+const names=results.map((r,i)=>(i?"B":"A")+" · "+esc(r.name));
+const table=(head,body)=>"<table><thead><tr>"+head.map(x=>"<th>"+x+"</th>").join("")+"</tr></thead><tbody>"+
+  body.map(row=>"<tr>"+row.map(x=>"<td>"+x+"</td>").join("")+"</tr>").join("")+"</tbody></table>";
+const compare=(label,f)=>[label,...results.map(f)];
+const diff=(x,y)=>{const d=y-x;return `<span class="${d>0?"up":d<0?"down":""}">${d>0?"+":""}${(100*d).toFixed(2)}</span>`;};
+const improved=i=>b&&a.rows[i].rank!==1&&b.rows[i].rank===1;
+const lost=i=>b&&a.rows[i].rank===1&&b.rows[i].rank!==1;
+const count=f=>tasks.filter((_,i)=>f(i)).length;
+$("edition").textContent="评测报告  /  v2  ·  "+(split==="dev"?"开发集":"留出集")+"  ·  "+tasks.length+" 题";
+$("hero").innerHTML=`<small>${phone?"手机手测":"Mac 引擎逐键回放 · 非手机实测"}</small>
+<h1>${b?"首选率 "+pct(a.stats.one)+" → "+pct(b.stats.one):"首选率 "+pct(a.stats.one)}</h1>
+<p>${b?"新增首选 "+count(improved)+" 题，失去首选 "+count(lost)+" 题。":""}所有题均按学习前的首次排名统计。${split==="dev"?"开发集用于调优，结果仅供回归比较。":""}</p>
+<div class="grid">${results.map((r,i)=>`<div><label>${names[i]}</label><b>${num(r.subtotal)} / ${r.coverage}</b><small>${r.veto.length?"触发红线 · 不推荐":r.total==null?"已测项小计 · 无综合分":"综合分"}</small></div>`).join("")}</div>`;
+$("legend").textContent=b?"上方灰条为 A，下方绿条为 B。差值单位为百分点。":"绿色代表首选命中的比例。";
+const groups=Object.keys(a.stats.groups);
+$("groups").innerHTML=table(["场景","题量","首选命中","A",...b?["B","差值"]:[]],groups.map(g=>{
+ const xs=results.map(r=>r.stats.groups[g].one);
+ return [esc(g),a.stats.groups[g].n,'<div class="chart" style="width:100%">'+xs.map(x=>`<i><span style="width:${x*100}%"></span></i>`).join("")+"</div>",...xs.map(pct),...b?[diff(...xs)]:[]];
+}));
+$("scores").innerHTML=table(["维度","权重","A",...b?["B"]:[]],Object.keys(weights).map(k=>[k,weights[k],...results.map(r=>num(r.points[k]))]));
+$("status").innerHTML=results.map((r,i)=>`<div class="${r.veto.length?"down":""}">${names[i]}　${r.veto.length?"红线失败 · "+esc(r.veto.join("、")):r.missingChecks.length?"待核查 · "+esc(r.missingChecks.join("、")):r.total==null?"缺项以横线表示，只报告已测分数。":"红线检查通过"}</div>`).join("");
+const second=last.rows.filter(x=>x.rank===2).length;
+const correction=last.rows.filter(x=>x.rank===2&&x.id[0]==="D").length;
+$("second").textContent=(b?"B 组":"本轮")+"共 "+second+" 题排在第二，其中 "+correction+" 题涉及拼音纠错。下表细分简混拼和纠错的首选表现。";
+const kinds=[...new Set(tasks.filter(t=>"CD".includes(t.id[0])).map(t=>t.kind))];
+$("types").innerHTML=table(["键序类型","题量","A 首选率",...b?["B 首选率"]:[],"第二位题数"+(b?" · B":"")],kinds.map(k=>{
+ const n=count(i=>tasks[i].kind===k);
+ const hits=(r,j)=>count(i=>tasks[i].kind===k&&r.rows[i].rank===j);
+ return [esc(k),n,...results.map(r=>pct(hits(r,1)/n)),hits(last,2)];
+}));
+const rows=[compare("首选 / 前三 / 前八",r=>[r.stats.one,r.stats.three,r.stats.eight].map(pct).join(" / ")),
+ compare("MRR@8",r=>r.stats.mrr.toFixed(3)),compare("同音双题都首选",r=>r.both+" / "+r.pairs),
+ compare("学习前已首选",r=>r.trials[0]),compare("确认 1 至 5 次后升首位",r=>r.trials.slice(1,6).join(" / ")),
+ compare("五次未学会或无法组成",r=>r.trials[6])];
+if(phone){
+ rows.push(compare("首屏可见率",r=>pct(r.stats.firstScreen)),compare("净 CPM",r=>num(r.copy?.net)),
+ compare("字错率",r=>pct(r.copy?.cer)),compare("一次上屏率",r=>pct(r.copy?.once)),compare("每百字额外操作",r=>num(r.copy?.extra100)));
+ $("note").textContent=Object.values(a.settings).join(" · ");
+ $("audit").innerHTML=results.map((r,i)=>"<details><summary>"+names[i]+" · 设备观察</summary>"+Object.entries(r.device).map(([k,m])=>
+ "<p>"+esc(k)+"　"+(m.n?"P50 / P95　"+num(m.p50)+" / "+num(m.p95)+"　n="+m.n:m.passed+" / "+m.total)+"</p>").join("")+"</details>").join("");
+}else{
+ rows.push(compare("逐键查询次数",r=>r.latency?.keys??"—"),compare("P50 / P95 / P99 毫秒",r=>r.latency?[r.latency.p50,r.latency.p95,r.latency.p99].map(num).join(" / "):"—"));
+ $("note").textContent="相邻查询间额外等待 "+(a.latency?.interval??"—")+" 毫秒。仅计引擎查询，不含屏幕显示、触摸或选词。学习用逐题隔离的内存数据库模拟确认。";
+}
+$("metrics").innerHTML=table(["指标","A",...b?["B"]:[]],rows);
+const filters={"全部题目":()=>true,...b?{"升为首选":improved,"失去首选":lost,"名次变化":i=>a.rows[i].rank!==b.rows[i].rank}:{},
+ "排在第二":i=>last.rows[i].rank===2,"前八未中":i=>!last.rows[i].rank,"五次仍未首选":i=>last.rows[i].trials===6};
+const opts=xs=>xs.map(x=>"<option>"+esc(x)+"</option>").join("");
+$("kind").innerHTML=opts(Object.keys(filters));
+$("group").innerHTML=opts(["全部场景",...groups]);
+$("inspect").onclick=()=>{
+ $("kind").value="排在第二";$("group").value="全部场景";$("search").value="";
+ page=0;render();$("kind").scrollIntoView({block:"center"});
+};
+let page=0;
+function render(){
+ const key=$("search").value.toLowerCase().trim(),group=$("group").value;
+ const ids=tasks.map((_,i)=>i).filter(i=>(group==="全部场景"||tasks[i].group===group)&&filters[$("kind").value](i)&&
+  Object.values(tasks[i]).join(" ").toLowerCase().includes(key));
+ const per=16;
+ $("cases").innerHTML=ids.slice(page*per,(page+1)*per).map(i=>{
+  const t=tasks[i];
+  return `<div class="case"><div class="row"><strong>${esc(t.context)}<span class="up">${esc(t.target)}</span></strong>
+  <small>${esc([t.id,t.group,t.kind].join(" · "))}</small></div><code>${esc(t.keys)}</code>`+
+  results.map((r,j)=>{const x=r.rows[i];return `<div>${j?"B":"A"}　${x.rank?"第 "+x.rank+" 位":"前八未中"}
+   ${x.first?" · 首选 "+esc(x.first)+(x.consumed<t.keys.length?"（部分拼音）":""):""}${x.trials!=null?" · "+["已首选","1 次","2 次","3 次","4 次","5 次","未学会或无法组成"][x.trials]:""}</div>`;}).join("")+"</div>";
+ }).join("")||"<p>没有匹配的题目</p>";
+ $("count").textContent=ids.length+" 题 · "+(ids.length?page+1:0)+" / "+Math.ceil(ids.length/per)+" 页";
+ $("prev").disabled=page===0;$("next").disabled=(page+1)*per>=ids.length;
+}
+for(const id of ["kind","group","search"])$(id).oninput=()=>{page=0;render();};
+for(const id of ["prev","next"])$(id).onclick=()=>{page+=id==="prev"?-1:1;render();$("kind").scrollIntoView({block:"center"});};
+render();
+</script></html>

@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+out=build/bench2
+mkdir -p "$out"
+app=${1:-build/QingPin.app}
+delay=${2:-5}
+if [[ ! -f "$app/Contents/Resources/words.bin" || ! -f build/SmartRanker.o ]]; then
+    echo '需要先运行 ./build.sh 并提供构建出的 .app 路径' >&2
+    exit 1
+fi
+[[ $delay =~ ^[0-9]{1,4}$ ]] || exit 2
+export MACOSX_DEPLOYMENT_TARGET=13.0
+clang -ISources -O2 -fobjc-arc -Wall -Wextra -Werror -framework Foundation -lc++ \
+    Sources/Engine.m Sources/English.m Sources/Learning.m -lsqlite3 build/SmartRanker.o MobileBench/probe.m -o "$out/probe"
+for mode in base smart; do
+    echo "正在回放开发集 · $mode"
+    "$out/probe" "$app/Contents" MobileBench/suite/dev.tsv "$mode" "$delay" > "$out/$mode.jsonl"
+done
+node MobileBench/suite/cli.js engine "$out" "$delay"

@@ -5,12 +5,12 @@ static const NSRange current = {NSNotFound, 0};
 
 @implementation Session (Client)
 - (void)prepareContextIn:(id<IMKTextInput>)client {
-    if (self.raw.length || !self.context.length) return;
+    if (![self needsCursorCheck]) return;
     @try {
         NSRange cursor=client.selectedRange;
         [self checkCursor:cursor.length ? NSNotFound : cursor.location];
     } @catch (NSException *exception) {
-        [self resetContext];
+        [self checkCursor:NSNotFound];
     }
 }
 - (void)deliverTo:(id<IMKTextInput>)client {
@@ -42,7 +42,7 @@ static const NSRange current = {NSNotFound, 0};
     // Keep the remaining pinyin marked after a partial selection. Empty marked
     // text is needed on Esc and when Backspace deletes the last character.
     if (pending.length || !commit.length) {
-        [client setMarkedText:pending selectionRange:NSMakeRange(pending.length, 0)
+        [client setMarkedText:pending selectionRange:self.preeditSelection
               replacementRange:current];
     }
 }

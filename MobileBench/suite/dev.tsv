@@ -1,0 +1,801 @@
+id	group	context	keys	target	kind	clean
+A001	日常聊天		nidaonalile	你到哪里了	全拼	nidaonalile
+A002	日常聊天		womashangchumen	我马上出门	全拼	womashangchumen
+A003	日常聊天		jintianyoukongma	今天有空吗	全拼	jintianyoukongma
+A004	日常聊天		yijingzailushang	已经在路上	全拼	yijingzailushang
+A005	日常聊天		woxianhuiqule	我先回去了	全拼	woxianhuiqule
+A007	日常聊天		dengwowufenzhong	等我五分钟	全拼	dengwowufenzhong
+A008	日常聊天		qianmianyoudiandu	前面有点堵	全拼	qianmianyoudiandu
+A009	日常聊天		wozailouxiane	我在楼下呢	全拼	wozailouxiane
+A010	日常聊天		nimandiankai	你慢点开	全拼	nimandiankai
+A011	日常聊天		wandiandageini	晚点打给你	全拼	wandiandageini
+A013	日常聊天		shoujimeidianle	手机没电了	全拼	shoujimeidianle
+A014	日常聊天		nengtingdaoma	能听到吗	全拼	nengtingdaoma
+A015	日常聊天		xinhaobutaihao	信号不太好	全拼	xinhaobutaihao
+A016	日常聊天		fagedingweiba	发个定位吧	全拼	fagedingweiba
+A017	日常聊天		wozhaobudaomen	我找不到门	全拼	wozhaobudaomen
+A018	日常聊天		nizaishuoyibian	你再说一遍	全拼	nizaishuoyibian
+A020	日常聊天		huitouxiliao	回头细聊	全拼	huitouxiliao
+A021	日常聊天		zaoshangchishenme	早上吃什么	全拼	zaoshangchishenme
+A022	日常聊天		woxianghenaicha	我想喝奶茶	全拼	woxianghenaicha
+A023	日常聊天		shaofangdianlajiao	少放点辣椒	全拼	shaofangdianlajiao
+A024	日常聊天		buyaojiaxiangcai	不要加香菜	全拼	buyaojiaxiangcai
+A025	日常聊天		zhejiatinghaochi	这家挺好吃	全拼	zhejiatinghaochi
+A026	日常聊天		bangwodaiyifen	帮我带一份	全拼	bangwodaiyifen
+A028	日常聊天		haiyouweizhima	还有位置吗	全拼	haiyouweizhima
+A030	日常聊天		xiaciwoqingke	下次我请客	全拼	xiaciwoqingke
+A033	日常聊天		jintianjiangwenle	今天降温了	全拼	jintianjiangwenle
+A035	日常聊天		fengyetaidale	风也太大了	全拼	fengyetaidale
+A036	日常聊天		xuehaimeiting	雪还没停	全拼	xuehaimeiting
+A038	日常聊天		wowangdaisanle	我忘带伞了	全拼	wowangdaisanle
+A040	日常聊天		wanshangyoudianliang	晚上有点凉	全拼	wanshangyoudianliang
+A041	日常聊天		zhoumoqunawan	周末去哪玩	全拼	zhoumoqunawan
+A042	日常聊天		yaobuyaoyiqiqu	要不要一起去	全拼	yaobuyaoyiqiqu
+A043	日常聊天		najiuzhemeding	那就这么定	全拼	najiuzhemeding
+A044	日常聊天		gaitianzaishuoba	改天再说吧	全拼	gaitianzaishuoba
+A046	日常聊天		wodoumeiyijian	我都没意见	全拼	wodoumeiyijian
+A047	日常聊天		nilaijuedingba	你来决定吧	全拼	nilaijuedingba
+A048	日常聊天		mingtianjianmianliao	明天见面聊	全拼	mingtianjianmianliao
+A050	日常聊天		woqujieniba	我去接你吧	全拼	woqujieniba
+A051	日常聊天		xinkunile	辛苦你了	全拼	xinkunile
+A052	日常聊天		taiganxiele	太感谢了	全拼	taiganxiele
+A053	日常聊天		buyongkeqila	不用客气啦	全拼	buyongkeqila
+A055	日常聊天		shizaibuhaoyisi	实在不好意思	全拼	shizaibuhaoyisi
+A057	日常聊天		meishibiedanxin	没事别担心	全拼	meishibiedanxin
+A058	日常聊天		zaodianxiuxiba	早点休息吧	全拼	zaodianxiuxiba
+A059	日常聊天		zuijinzenmeyang	最近怎么样	全拼	zuijinzenmeyang
+A060	日常聊天		zhaoguhaoziji	照顾好自己	全拼	zhaoguhaoziji
+A061	日常聊天		taihaoxiaole	太好笑了	全拼	taihaoxiaole
+A063	日常聊天		yuanlaishizheyang	原来是这样	全拼	yuanlaishizheyang
+A064	日常聊天		woyezhemexiang	我也这么想	全拼	woyezhemexiang
+A066	日常聊天		meixiangdaoba	没想到吧	全拼	meixiangdaoba
+A067	日常聊天		nicaizenmele	你猜怎么了	全拼	nicaizenmele
+A068	日常聊天		zhegewozhidao	这个我知道	全拼	zhegewozhidao
+A069	日常聊天		wohaiyiweine	我还以为呢	全拼	wohaiyiweine
+A070	日常聊天		haojiumeiliaole	好久没聊了	全拼	haojiumeiliaole
+A071	日常聊天		kuaididaolema	快递到了吗	全拼	kuaididaolema
+A072	日常聊天		fangzaimenkouba	放在门口吧	全拼	fangzaimenkouba
+A073	日常聊天		woxialouna	我下楼拿	全拼	woxialouna
+A074	日常聊天		menlinghuaile	门铃坏了	全拼	menlinghuaile
+A075	日常聊天		paizhangzhaopiangeiwo	拍张照片给我	全拼	paizhangzhaopiangeiwo
+A076	日常聊天		bangwoqianshouyixia	帮我签收一下	全拼	bangwoqianshouyixia
+A077	日常聊天		qingfangkuaidigui	请放快递柜	全拼	qingfangkuaidigui
+A078	日常聊天		dizhixiecuole	地址写错了	全拼	dizhixiecuole
+A080	日常聊天		mafanzaisongyici	麻烦再送一次	全拼	mafanzaisongyici
+A082	日常聊天		wokuaishuizhaole	我快睡着了	全拼	wokuaishuizhaole
+A084	日常聊天		zuotianshuidewan	昨天睡得晚	全拼	zuotianshuidewan
+A085	日常聊天		zuolegemeimeng	做了个美梦	全拼	zuolegemeimeng
+A086	日常聊天		woquxizaole	我去洗澡了	全拼	woquxizaole
+A088	日常聊天		naozhongmeixiang	闹钟没响	全拼	naozhongmeixiang
+A089	日常聊天		zaishuiyihui	再睡一会	全拼	zaishuiyihui
+A090	日常聊天		bieaoyele	别熬夜了	全拼	bieaoyele
+A092	日常聊天		jintianbujiaban	今天不加班	全拼	jintianbujiaban
+A094	日常聊天		haiyouduojiujieshu	还有多久结束	全拼	haiyouduojiujieshu
+A095	日常聊天		xiawuyougehui	下午有个会	全拼	xiawuyougehui
+A096	日常聊天		wodeiqinggejia	我得请个假	全拼	wodeiqinggejia
+A097	日常聊天		youshifaxiaoxi	有事发消息	全拼	youshifaxiaoxi
+A098	日常聊天		xianzaibufangbian	现在不方便	全拼	xianzaibufangbian
+A099	日常聊天		shaoweidengyixia	稍微等一下	全拼	shaoweidengyixia
+A100	日常聊天		woquwenwenkan	我去问问看	全拼	woquwenwenkan
+A101	日常聊天		ditiejihaokou	地铁几号口	全拼	ditiejihaokou
+A102	日常聊天		chepiaomaihaole	车票买好了	全拼	chepiaomaihaole
+A103	日常聊天		nizuonayizhan	你坐哪一站	全拼	nizuonayizhan
+A104	日常聊天		wogangxiafeiji	我刚下飞机	全拼	wogangxiafeiji
+A107	日常聊天		haiyouliangzhan	还有两站	全拼	haiyouliangzhan
+A109	日常聊天		woqutingche	我去停车	全拼	woqutingche
+A110	日常聊天		chetingzainabian	车停在哪边	全拼	chetingzainabian
+A111	日常聊天		zhejianduoshaoqian	这件多少钱	全拼	zhejianduoshaoqian
+A113	日常聊天		haiyoubiedekuanma	还有别的款吗	全拼	haiyoubiedekuanma
+A115	日常聊天		wozaikaolvyixia	我再考虑一下	全拼	wozaikaolvyixia
+A116	日常聊天		zhegeyouxianhuoma	这个有现货吗	全拼	zhegeyouxianhuoma
+A117	日常聊天		keyituihuoma	可以退货吗	全拼	keyituihuoma
+A118	日常聊天		baoyouma	包邮吗	全拼	baoyouma
+A119	日常聊天		youyouhuiquanma	有优惠券吗	全拼	youyouhuiquanma
+A120	日常聊天		xianshoucangqilai	先收藏起来	全拼	xianshoucangqilai
+A121	日常聊天		mingtianjidianqi	明天几点起	全拼	mingtianjidianqi
+A122	日常聊天		chuangdanxihaole	床单洗好了	全拼	chuangdanxihaole
+A123	日常聊天		yaoshiwangnale	钥匙忘拿了	全拼	yaoshiwangnale
+A124	日常聊天		lajishunbiandaizou	垃圾顺便带走	全拼	lajishunbiandaizou
+A125	日常聊天		maoliangkuaimeile	猫粮快没了	全拼	maoliangkuaimeile
+A126	日常聊天		jideguandeng	记得关灯	全拼	jideguandeng
+A127	日常聊天		bingxianglihaiyou	冰箱里还有	全拼	bingxianglihaiyou
+A128	日常聊天		jialiyourenma	家里有人吗	全拼	jialiyourenma
+A129	日常聊天		chuanghuguanhaolema	窗户关好了吗	全拼	chuanghuguanhaolema
+A130	日常聊天		fanmashangjiuhao	饭马上就好	全拼	fanmashangjiuhao
+A131	日常聊天		fayuantugeiwo	发原图给我	全拼	fayuantugeiwo
+A132	日常聊天		wokankanzhaopian	我看看照片	全拼	wokankanzhaopian
+A133	日常聊天		paidezhenhaokan	拍得真好看	全拼	paidezhenhaokan
+A134	日常聊天		shipindabukai	视频打不开	全拼	shipindabukai
+A135	日常聊天		shengyintaixiaole	声音太小了	全拼	shengyintaixiaole
+A138	日常聊天		geinifaguoqule	给你发过去了	全拼	geinifaguoqule
+A139	日常聊天		jidechashouo	记得查收哦	全拼	jidechashouo
+A140	日常聊天		keyizhuanfama	可以转发吗	全拼	keyizhuanfama
+A141	日常聊天		gongxigongxi	恭喜恭喜	全拼	gongxigongxi
+A142	日常聊天		zhunishunli	祝你顺利	全拼	zhunishunli
+A143	日常聊天		yilupingan	一路平安	全拼	yilupingan
+A144	日常聊天		jierikuaile	节日快乐	全拼	jierikuaile
+A145	日常聊天		shengrikuaileya	生日快乐呀	全拼	shengrikuaileya
+A146	日常聊天		xinniandaji	新年大吉	全拼	xinniandaji
+A147	日常聊天		wandekaixin	玩得开心	全拼	wandekaixin
+A149	日常聊天		qidaixiacijianmian	期待下次见面	全拼	qidaixiacijianmian
+A150	日常聊天		youkongchanglianxi	有空常联系	全拼	youkongchanglianxi
+B001	长句输入		mingtianzhongwuwomenzaigongsifujinchifanba	明天中午我们在公司附近吃饭吧	全拼	mingtianzhongwuwomenzaigongsifujinchifanba
+B002	长句输入		ruguoxiayujiugaichengxianshangkaihui	如果下雨就改成线上开会	全拼	ruguoxiayujiugaichengxianshangkaihui
+B003	长句输入		nidaojiayihoujidegeiwohuigedianhua	你到家以后记得给我回个电话	全拼	nidaojiayihoujidegeiwohuigedianhua
+B004	长句输入		wogangcaizaiditielimianmeiyouxinhao	我刚才在地铁里面没有信号	全拼	wogangcaizaiditielimianmeiyouxinhao
+B005	长句输入		wanshanghuijiazhiqianbangwomaidianshuiguo	晚上回家之前帮我买点水果	全拼	wanshanghuijiazhiqianbangwomaidianshuiguo
+B006	长句输入		jintiandekuaidifangzailouxiabaoanshi	今天的快递放在楼下保安室	全拼	jintiandekuaidifangzailouxiabaoanshi
+B008	长句输入		nijuedezhegeyanseshihewoma	你觉得这个颜色适合我吗	全拼	nijuedezhegeyanseshihewoma
+B009	长句输入		zoudeshihoubiewanglebamensuohao	走的时候别忘了把门锁好	全拼	zoudeshihoubiewanglebamensuohao
+B011	长句输入		zhefenhetonghaiyoulianggedifangxuyaoqueren	这份合同还有两个地方需要确认	全拼	zhefenhetonghaiyoulianggedifangxuyaoqueren
+B014	长句输入		wozhengliwanziliaoyihouzaihuifuni	我整理完资料以后再回复你	全拼	wozhengliwanziliaoyihouzaihuifuni
+B015	长句输入		kehuxiwangxiagexingqikandaodiyiban	客户希望下个星期看到第一版	全拼	kehuxiwangxiagexingqikandaodiyiban
+B016	长句输入		zhegewentiwomenmingtianzaitaolunba	这个问题我们明天再讨论吧	全拼	zhegewentiwomenmingtianzaitaolunba
+B017	长句输入		qingbaxuyaoxiugaideneirongbiaochulai	请把需要修改的内容标出来	全拼	qingbaxuyaoxiugaideneirongbiaochulai
+B018	长句输入		shangwudehuiyijiluyijingfadaoyouxiang	上午的会议记录已经发到邮箱	全拼	shangwudehuiyijiluyijingfadaoyouxiang
+B019	长句输入		womenxianbazuizhongyaodeshiqingzuowan	我们先把最重要的事情做完	全拼	womenxianbazuizhongyaodeshiqingzuowan
+B020	长句输入		youxindejinzhanwohuijishitongzhidajia	有新的进展我会及时通知大家	全拼	youxindejinzhanwohuijishitongzhidajia
+B021	长句输入		zhouwuwanshangyiqiqukandianyingzenmeyang	周五晚上一起去看电影怎么样	全拼	zhouwuwanshangyiqiqukandianyingzenmeyang
+B022	长句输入		nixihuankaochuanghaishikaoguodaodeweizhi	你喜欢靠窗还是靠过道的位置	全拼	nixihuankaochuanghaishikaoguodaodeweizhi
+B025	长句输入		zhecilvxingwoxiangduopaiyixiezhaopian	这次旅行我想多拍一些照片	全拼	zhecilvxingwoxiangduopaiyixiezhaopian
+B026	长句输入		daoleyihouwomenxianqujiudianfangxingli	到了以后我们先去酒店放行李	全拼	daoleyihouwomenxianqujiudianfangxingli
+B027	长句输入		zhefujinyoumeiyouhaochidemianguan	这附近有没有好吃的面馆	全拼	zhefujinyoumeiyouhaochidemianguan
+B029	长句输入		mingtianyizaohaiyaoganzuizaodenabanche	明天一早还要赶最早的那班车	全拼	mingtianyizaohaiyaoganzuizaodenabanche
+B030	长句输入		nibachepaihaogaosuwojiuxingle	你把车牌号告诉我就行了	全拼	nibachepaihaogaosuwojiuxingle
+B031	长句输入		bangwokankanzheduanchengxunalichulewenti	帮我看看这段程序哪里出了问题	全拼	bangwokankanzheduanchengxunalichulewenti
+B032	长句输入		wobaxiugaihoudewenjianfangzaizhuomianshang	我把修改后的文件放在桌面上	全拼	wobaxiugaihoudewenjianfangzaizhuomianshang
+B037	长句输入		wofaxianzhelishaoleyigebiaodianfuhao	我发现这里少了一个标点符号	全拼	wofaxianzhelishaoleyigebiaodianfuhao
+B038	长句输入		qingxianjianchayixiawenjianyoumeiyoubaocun	请先检查一下文件有没有保存	全拼	qingxianjianchayixiawenjianyoumeiyoubaocun
+B039	长句输入		zhegeyemianzaishoujishangxianshibuwanzheng	这个页面在手机上显示不完整	全拼	zhegeyemianzaishoujishangxianshibuwanzheng
+B040	长句输入		woyijingbacuowuxinxifuzhixialaile	我已经把错误信息复制下来了	全拼	woyijingbacuowuxinxifuzhixialaile
+B041	长句输入		xiaopengyoujintianzaixuexiaobiaoxianzenmeyang	小朋友今天在学校表现怎么样	全拼	xiaopengyoujintianzaixuexiaobiaoxianzenmeyang
+B042	长句输入		fangxuedeshihouwoquxiaomenkoujieni	放学的时候我去校门口接你	全拼	fangxuedeshihouwoquxiaomenkoujieni
+B043	长句输入		mingtianshangkexuyaodaishenmecailiao	明天上课需要带什么材料	全拼	mingtianshangkexuyaodaishenmecailiao
+B044	长句输入		laoshishuozhezhoubuyongjiaozuoyele	老师说这周不用交作业了	全拼	laoshishuozhezhoubuyongjiaozuoyele
+B045	长句输入		jintianwanshangwomenyiqidugushishu	今天晚上我们一起读故事书	全拼	jintianwanshangwomenyiqidugushishu
+B047	长句输入		zhedaotiwohuanyizhongfangfazaijiangyibian	这道题我换一种方法再讲一遍	全拼	zhedaotiwohuanyizhongfangfazaijiangyibian
+B049	长句输入		womenyuehaoxiageyueyiqiquluying	我们约好下个月一起去露营	全拼	womenyuehaoxiageyueyiqiquluying
+B050	长句输入		jidebayundongxieheshuibeidoudaishang	记得把运动鞋和水杯都带上	全拼	jidebayundongxieheshuibeidoudaishang
+B051	长句输入		louxiadezaocandianjintianmeiyoukaimen	楼下的早餐店今天没有开门	全拼	louxiadezaocandianjintianmeiyoukaimen
+B053	长句输入		nixiangchimifanhaishixiangchimiantiao	你想吃米饭还是想吃面条	全拼	nixiangchimifanhaishixiangchimiantiao
+B054	长句输入		gangdiandewaimaihaiyoushifenzhongsongdao	刚点的外卖还有十分钟送到	全拼	gangdiandewaimaihaiyoushifenzhongsongdao
+B055	长句输入		bangwowenwenyoumeiyoubujiatangdeyinliao	帮我问问有没有不加糖的饮料	全拼	bangwowenwenyoumeiyoubujiatangdeyinliao
+B056	长句输入		woxiangmaiyihexinxiandecaomeihuiqu	我想买一盒新鲜的草莓回去	全拼	woxiangmaiyihexinxiandecaomeihuiqu
+B057	长句输入		zhegeweidaogenwoxiaoshihouchideyiyang	这个味道跟我小时候吃的一样	全拼	zhegeweidaogenwoxiaoshihouchideyiyang
+B058	长句输入		bingxianglimianhaiyouzuotianmaideniunai	冰箱里面还有昨天买的牛奶	全拼	bingxianglimianhaiyouzuotianmaideniunai
+B059	长句输入		nibaxihaodecaifangzaipangbianjiuxing	你把洗好的菜放在旁边就行	全拼	nibaxihaodecaifangzaipangbianjiuxing
+B060	长句输入		jinwanrenduowomenduozhunbeijigecai	今晚人多我们多准备几个菜	全拼	jinwanrenduowomenduozhunbeijigecai
+B061	长句输入		gangcaidedianhuashikuaidixiaogedalaide	刚才的电话是快递小哥打来的	全拼	gangcaidedianhuashikuaidixiaogedalaide
+B062	长句输入		wozuotianmaidedongxihaimeiyoufahuo	我昨天买的东西还没有发货	全拼	wozuotianmaidedongxihaimeiyoufahuo
+B063	长句输入		qingwenzhejianyifukeyihuangechimama	请问这件衣服可以换个尺码吗	全拼	qingwenzhejianyifukeyihuangechimama
+B064	长句输入		tuikuanyibanxuyaojigegongzuoridaozhang	退款一般需要几个工作日到账	全拼	tuikuanyibanxuyaojigegongzuoridaozhang
+B065	长句输入		zheshuangxiezichuanqilaiyouyidianjin	这双鞋子穿起来有一点紧	全拼	zheshuangxiezichuanqilaiyouyidianjin
+B066	长句输入		woxiangquerenyixiashouhuodizhiduibudui	我想确认一下收货地址对不对	全拼	woxiangquerenyixiashouhuodizhiduibudui
+B067	长句输入		zhegedingdannengbunengfenkaikaifapiao	这个订单能不能分开开发票	全拼	zhegedingdannengbunengfenkaikaifapiao
+B068	长句输入		woshoudaodeyansehetupianbutaiyiyang	我收到的颜色和图片不太一样	全拼	woshoudaodeyansehetupianbutaiyiyang
+B070	长句输入		zhiqiandeyouhuixianzaihainengjixuyongma	之前的优惠现在还能继续用吗	全拼	zhiqiandeyouhuixianzaihainengjixuyongma
+B071	长句输入		wodaoyiyuanmenkoulenizainagelouceng	我到医院门口了你在哪个楼层	全拼	wodaoyiyuanmenkoulenizainagelouceng
+B072	长句输入		qingwenzhourixiawuhaiyouyuyuemingema	请问周日下午还有预约名额吗	全拼	qingwenzhourixiawuhaiyouyuyuemingema
+B073	长句输入		jintianzaoshangchumendeshihouwangledaika	今天早上出门的时候忘了带卡	全拼	jintianzaoshangchumendeshihouwangledaika
+B074	长句输入		jianchajieguochulaiyihouhuifaduanxinma	检查结果出来以后会发短信吗	全拼	jianchajieguochulaiyihouhuifaduanxinma
+B076	长句输入		nixianzuoxialaihekoushuixiuxiyixia	你先坐下来喝口水休息一下	全拼	nixianzuoxialaihekoushuixiuxiyixia
+B077	长句输入		wopeiniyiqiqufuwutaiwenwenba	我陪你一起去服务台问问吧	全拼	wopeiniyiqiqufuwutaiwenwenba
+B078	长句输入		zhelipaiduiderenbizuotianshaoduole	这里排队的人比昨天少多了	全拼	zhelipaiduiderenbizuotianshaoduole
+B079	长句输入		zaoshangdehaoyijingquanbuyuewanle	早上的号已经全部约完了	全拼	zaoshangdehaoyijingquanbuyuewanle
+B081	长句输入		woganggangkanwannituijiandenabenshu	我刚刚看完你推荐的那本书	全拼	woganggangkanwannituijiandenabenshu
+B083	长句输入		womenzuozaizuihouyipaiyenengkanqingchu	我们坐在最后一排也能看清楚	全拼	womenzuozaizuihouyipaiyenengkanqingchu
+B084	长句输入		zheshougewoyiqianhaoxiangzainalitingguo	这首歌我以前好像在哪里听过	全拼	zheshougewoyiqianhaoxiangzainalitingguo
+B085	长句输入		nibanageshipindelianjiefawoyixia	你把那个视频的链接发我一下	全拼	nibanageshipindelianjiefawoyixia
+B087	长句输入		dajiayiqipaizhanghezhaoliugejinianba	大家一起拍张合照留个纪念吧	全拼	dajiayiqipaizhanghezhaoliugejinianba
+B088	长句输入		zhezhangzhaopianshizaishenmedifangpaide	这张照片是在什么地方拍的	全拼	zhezhangzhaopianshizaishenmedifangpaide
+B089	长句输入		wotebiexihuanchuangwainapianlvsedeshulin	我特别喜欢窗外那片绿色的树林	全拼	wotebiexihuanchuangwainapianlvsedeshulin
+B090	长句输入		niyoumeiyoufaxianjintiandeyuelianghenyuan	你有没有发现今天的月亮很圆	全拼	niyoumeiyoufaxianjintiandeyuelianghenyuan
+B091	长句输入		wanshangshuijiaozhiqianjidebachuanghuguanshang	晚上睡觉之前记得把窗户关上	全拼	wanshangshuijiaozhiqianjidebachuanghuguanshang
+B092	长句输入		qianjitianmaidehuajintianzhongyukaile	前几天买的花今天终于开了	全拼	qianjitianmaidehuajintianzhongyukaile
+B093	长句输入		wobabeiyongyaoshifangzaichoutilimian	我把备用钥匙放在抽屉里面	全拼	wobabeiyongyaoshifangzaichoutilimian
+B094	长句输入		womenjiadexiaomaoyouduodaoshafaxiamianle	我们家的小猫又躲到沙发下面了	全拼	womenjiadexiaomaoyouduodaoshafaxiamianle
+B095	长句输入		yangtaishangdeyifuyijingquanbuganle	阳台上的衣服已经全部干了	全拼	yangtaishangdeyifuyijingquanbuganle
+B097	长句输入		nihuilaiyihoubangwonuoyixiaguizi	你回来以后帮我挪一下柜子	全拼	nihuilaiyihoubangwonuoyixiaguizi
+B098	长句输入		zhegefangjiandedenghaoxiangyouhuaile	这个房间的灯好像又坏了	全拼	zhegefangjiandedenghaoxiangyouhuaile
+B100	长句输入		jialidewuxianwangluoturanbunengyongle	家里的无线网络突然不能用了	全拼	jialidewuxianwangluoturanbunengyongle
+B101	长句输入		gongsifujinxinkaileyijiakafeidian	公司附近新开了一家咖啡店	全拼	gongsifujinxinkaileyijiakafeidian
+B103	长句输入		zhegeyuedizhiqiannengbaxiangmuzuowanma	这个月底之前能把项目做完吗	全拼	zhegeyuedizhiqiannengbaxiangmuzuowanma
+B105	长句输入		mafandajiajinkuaitianhaozhezhangbiaoge	麻烦大家尽快填好这张表格	全拼	mafandajiajinkuaitianhaozhezhangbiaoge
+B106	长句输入		nixianzaiyoushijianjieyigedianhuama	你现在有时间接一个电话吗	全拼	nixianzaiyoushijianjieyigedianhuama
+B108	长句输入		womennengbunengbaliuchengzaijianhuayidian	我们能不能把流程再简化一点	全拼	womennengbunengbaliuchengzaijianhuayidian
+B109	长句输入		nibagangcaishuodejigeshuzijixialai	你把刚才说的几个数字记下来	全拼	nibagangcaishuodejigeshuzijixialai
+B110	长句输入		zhelidejineheshanggeyueduibushang	这里的金额和上个月对不上	全拼	zhelidejineheshanggeyueduibushang
+B111	长句输入		woxiangwenyixiamingtianhaiyouzuoweima	我想问一下明天还有座位吗	全拼	woxiangwenyixiamingtianhaiyouzuoweima
+B113	长句输入		nizaidiyigelukouyouzhuanjiunengkanjianwo	你在第一个路口右转就能看见我	全拼	nizaidiyigelukouyouzhuanjiunengkanjianwo
+B114	长句输入		gangcaidaohangbawodaidaolingwaiyitiaolule	刚才导航把我带到另外一条路了	全拼	gangcaidaohangbawodaidaolingwaiyitiaolule
+B115	长句输入		zhebianfujinyoumeiyoukeyitingchededifang	这边附近有没有可以停车的地方	全拼	zhebianfujinyoumeiyoukeyitingchededifang
+B116	长句输入		womenzhunbeizuogaotiequkanwangpengyou	我们准备坐高铁去看望朋友	全拼	womenzhunbeizuogaotiequkanwangpengyou
+B117	长句输入		chezidaolewogeinifagexiaoxi	车子到了我给你发个消息	全拼	chezidaolewogeinifagexiaoxi
+B118	长句输入		nibuyongteyiguolaijiewohuiqu	你不用特意过来接我回去	全拼	nibuyongteyiguolaijiewohuiqu
+B119	长句输入		womenxianquqianmiandebianlidianmaipingshui	我们先去前面的便利店买瓶水	全拼	womenxianquqianmiandebianlidianmaipingshui
+B120	长句输入		xialecheyihouyanzhezhetiaoluyizhizou	下了车以后沿着这条路一直走	全拼	xialecheyihouyanzhezhetiaoluyizhizou
+B121	长句输入		jintianzenmeturanyixiazibiandezhemeleng	今天怎么突然一下子变得这么冷	全拼	jintianzenmeturanyixiazibiandezhemeleng
+B122	长句输入		nabiandetianqigenzhelichabiedama	那边的天气跟这里差别大吗	全拼	nabiandetianqigenzhelichabiedama
+B123	长句输入		womendengyuxiaoyidianzaichufaba	我们等雨小一点再出发吧	全拼	womendengyuxiaoyidianzaichufaba
+B124	长句输入		chumenzhiqianzuihaokanyixiatianqiyubao	出门之前最好看一下天气预报	全拼	chumenzhiqianzuihaokanyixiatianqiyubao
+B125	长句输入		waimiandefengbawodemaozichuizoule	外面的风把我的帽子吹走了	全拼	waimiandefengbawodemaozichuizoule
+B126	长句输入		jintiantianqihenhaoshihechuqusanbu	今天天气很好适合出去散步	全拼	jintiantianqihenhaoshihechuqusanbu
+B127	长句输入		xiawuyoukenenghuixiayichangdayu	下午有可能会下一场大雨	全拼	xiawuyoukenenghuixiayichangdayu
+B128	长句输入		zhejitianzaowanwenchayoudianda	这几天早晚温差有点大	全拼	zhejitianzaowanwenchayoudianda
+B129	长句输入		xianzaitaiyangchulailushangyijingbuhuale	现在太阳出来路上已经不滑了	全拼	xianzaitaiyangchulailushangyijingbuhuale
+B130	长句输入		wobasanfangzaibangongshimenkoule	我把伞放在办公室门口了	全拼	wobasanfangzaibangongshimenkoule
+B131	长句输入		nihaijidewomendiyicijianmiandeshihouma	你还记得我们第一次见面的时候吗	全拼	nihaijidewomendiyicijianmiandeshihouma
+B132	长句输入		zuijinmangdeyizhimeishijiangennilianxi	最近忙得一直没时间跟你联系	全拼	zuijinmangdeyizhimeishijiangennilianxi
+B133	长句输入		zhejianshiqingwokaolvlehenchangshijian	这件事情我考虑了很长时间	全拼	zhejianshiqingwokaolvlehenchangshijian
+B135	长句输入		ruguoyoushenmexuyaobangmangdejinguangaosuwo	如果有什么需要帮忙的尽管告诉我	全拼	ruguoyoushenmexuyaobangmangdejinguangaosuwo
+B138	长句输入		nifangbiandeshihougeiwohuigexiaoxiba	你方便的时候给我回个消息吧	全拼	nifangbiandeshihougeiwohuigexiaoxiba
+B139	长句输入		xiwangwomenxiacijianmianbuyongdengtaijiu	希望我们下次见面不用等太久	全拼	xiwangwomenxiacijianmianbuyongdengtaijiu
+B140	长句输入		jintiangenniliaotianzhendehenkaixin	今天跟你聊天真的很开心	全拼	jintiangenniliaotianzhendehenkaixin
+B141	长句输入		zhegewentishibushihexitongbanbenyouguan	这个问题是不是和系统版本有关	全拼	zhegewentishibushihexitongbanbenyouguan
+B143	长句输入		yongzhongwenshurudeshihouhouxuankuangxiaoshile	用中文输入的时候候选框消失了	全拼	yongzhongwenshurudeshihouhouxuankuangxiaoshile
+B145	长句输入		qingbazheduanwenzifanyichengjiantizhongwen	请把这段文字翻译成简体中文	全拼	qingbazheduanwenzifanyichengjiantizhongwen
+B146	长句输入		bangwojianchazhefenwendanglimiandecuobiezi	帮我检查这份文档里面的错别字	全拼	bangwojianchazhefenwendanglimiandecuobiezi
+B147	长句输入		ruguochongxinanzhuanghaixuyaodengluzhanghaoma	如果重新安装还需要登录账号吗	全拼	ruguochongxinanzhuanghaixuyaodengluzhanghaoma
+B148	长句输入		shuruchangjudeshihououerhuiyoudianka	输入长句的时候偶尔会有点卡	全拼	shuruchangjudeshihououerhuiyoudianka
+B149	长句输入		weishenmediergehouxuanzongshigengzhunque	为什么第二个候选总是更准确	全拼	weishenmediergehouxuanzongshigengzhunque
+B150	长句输入		woxiwangxiacishurunengjizhuzhegeci	我希望下次输入能记住这个词	全拼	woxiwangxiacishurunengjizhuzhegeci
+C002	简拼混拼		wmsjdao	我马上就到	尾全	womashangjiudao
+C003	简拼混拼		nzgm	你在干嘛	简拼	nizaiganma
+C005	简拼混拼		mywti	没有问题	尾全	meiyouwenti
+C006	简拼混拼		mtjdj	明天几点见	简拼	mingtianjidianjian
+C007	简拼混拼		wozdl	我知道了	首全	wozhidaole
+C008	简拼混拼		nznli	你在哪里	尾全	nizainali
+C009	简拼混拼		smshhl	什么时候回来	简拼	shenmeshihouhuilai
+C010	简拼混拼		woyszmxd	我也是这么想的	首全	woyeshizhemexiangde
+C012	简拼混拼		whzls	我还在路上	简拼	wohaizailushang
+C013	简拼混拼		keybwm	可以帮我吗	首全	keyibangwoma
+C014	简拼混拼		wmyqqu	我们一起去	尾全	womenyiqiqu
+C015	简拼混拼		zssmys	这是什么意思	简拼	zheshishenmeyisi
+C016	简拼混拼		nicflm	你吃饭了吗	首全	nichifanlema
+C017	简拼混拼		mtzliao	明天再聊	尾全	mingtianzailiao
+C019	简拼混拼		woxzl	我先走了	首全	woxianzoule
+C020	简拼混拼		hdmwti	好的没问题	尾全	haodemeiwenti
+C021	简拼混拼		jtxwkh	今天下午开会	简拼	jintianxiawukaihui
+C022	简拼混拼		mingtswysjm	明天上午有时间吗	首全	mingtianshangwuyoushijianma
+C023	简拼混拼		bwkyxzge	帮我看一下这个	尾全	bangwokanyixiazhege
+C024	简拼混拼		wmxzzy	我们下周再约	简拼	womenxiazhouzaiyue
+C025	简拼混拼		luszyaq	路上注意安全	首全	lushangzhuyianquan
+C026	简拼混拼		wdjle	我到家了	尾全	wodaojiale
+C029	简拼混拼		wsyqcfan	晚上一起吃饭	尾全	wanshangyiqichifan
+C030	简拼混拼		ysjlxw	有时间联系我	简拼	youshijianlianxiwo
+C031	简拼混拼		xiablm	下班了吗	首全	xiabanlema
+C033	简拼混拼		zgwfyc	再给我发一次	简拼	zaigeiwofayici
+C034	简拼混拼		woxqgj	我想请个假	首全	woxiangqinggejia
+C035	简拼混拼		jttqzmyang	今天天气怎么样	尾全	jintiantianqizenmeyang
+C036	简拼混拼		scngdf	上次那个地方	简拼	shangcinagedifang
+C037	简拼混拼		zhebmyr	这边没有人	首全	zhebianmeiyouren
+C040	简拼混拼		shenmshcf	什么时候出发	首全	shenmeshihouchufa
+C041	简拼混拼		hyjyao	会议纪要	尾全	huiyijiyao
+C042	简拼混拼		hysj	会议时间	简拼	huiyishijian
+C043	简拼混拼		xiangmjh	项目计划	首全	xiangmujihua
+C044	简拼混拼		gzapai	工作安排	尾全	gongzuoanpai
+C045	简拼混拼		xzysw	下周一上午	简拼	xiazhouyishangwu
+C046	简拼混拼		genjyx	跟进一下	首全	genjinyixia
+C047	简拼混拼		cxfsong	重新发送	尾全	chongxinfasong
+C048	简拼混拼		sdxx	收到谢谢	简拼	shoudaoxiexie
+C050	简拼混拼		qrsdao	确认收到	尾全	querenshoudao
+C051	简拼混拼		yhty	用户体验	简拼	yonghutiyan
+C052	简拼混拼		ceshj	测试环境	首全	ceshihuanjing
+C053	简拼混拼		xtszhi	系统设置	尾全	xitongshezhi
+C054	简拼混拼		cxqd	重新启动	简拼	chongxinqidong
+C056	简拼混拼		dmpshen	代码评审	尾全	daimapingshen
+C057	简拼混拼		jcgx	检查更新	简拼	jianchagengxin
+C058	简拼混拼		shujfx	数据分析	首全	shujufenxi
+C059	简拼混拼		bbgli	版本管理	尾全	banbenguanli
+C060	简拼混拼		bdwj	本地文件	简拼	bendiwenjian
+C061	简拼混拼		shengchj	生产环境	首全	shengchanhuanjing
+C062	简拼混拼		lcyhua	流程优化	尾全	liuchengyouhua
+C063	简拼混拼		wllj	网络连接	简拼	wangluolianjie
+C064	简拼混拼		caozxt	操作系统	首全	caozuoxitong
+C065	简拼混拼		cpjli	产品经理	尾全	chanpinjingli
+C067	简拼混拼		zidhf	自动回复	首全	zidonghuifu
+C068	简拼混拼		srffa	输入方法	尾全	shurufangfa
+C070	简拼混拼		gongnxq	功能需求	首全	gongnengxuqiu
+C071	简拼混拼		zffshi	支付方式	尾全	zhifufangshi
+C072	简拼混拼		fpxx	发票信息	简拼	fapiaoxinxi
+C074	简拼混拼		sqshou	申请售后	尾全	shenqingshouhou
+C075	简拼混拼		khfw	客户服务	简拼	kehufuwu
+C076	简拼混拼		dingdbh	订单编号	首全	dingdanbianhao
+C077	简拼混拼		ckwliu	查看物流	尾全	chakanwuliu
+C079	简拼混拼		tuiksq	退款申请	首全	tuikuanshenqing
+C080	简拼混拼		grzxin	个人中心	尾全	gerenzhongxin
+C081	简拼混拼		hcz	火车站	简拼	huochezhan
+C082	简拼混拼		feijc	飞机场	首全	feijichang
+C083	简拼混拼		dtzhan	地铁站	尾全	ditiezhan
+C088	简拼混拼		chuzc	出租车	首全	chuzuche
+C089	简拼混拼		cdbao	充电宝	尾全	chongdianbao
+C090	简拼混拼		bld	便利店	简拼	bianlidian
+C091	简拼混拼		shanghhq	上海虹桥	首全	shanghaihongqiao
+C092	简拼混拼		bjnzhan	北京南站	尾全	beijingnanzhan
+C093	简拼混拼		cddz	成都东站	简拼	chengdudongzhan
+C094	简拼混拼		guangznz	广州南站	首全	guangzhounanzhan
+C095	简拼混拼		hzxhu	杭州西湖	尾全	hangzhouxihu
+C096	简拼混拼		szbz	深圳北站	简拼	shenzhenbeizhan
+C097	简拼混拼		nanjnz	南京南站	首全	nanjingnanzhan
+C099	简拼混拼		whdx	武汉大学	简拼	wuhandaxue
+C100	简拼混拼		zhonggyh	中国银行	首全	zhongguoyinhang
+C101	简拼混拼		wyqshai	我要去上海	尾全	woyaoqushanghai
+C102	简拼混拼		bwjlc	帮我叫辆车	简拼	bangwojiaoliangche
+C103	简拼混拼		jintqnl	今天去哪里	首全	jintianqunali
+C104	简拼混拼		fjdjdian	附近的酒店	尾全	fujindejiudian
+C105	简拼混拼		wxhkf	我想喝咖啡	简拼	woxianghekafei
+C106	简拼混拼		wansjdz	晚上几点钟	首全	wanshangjidianzhong
+C107	简拼混拼		bmcyxia	帮忙查一下	尾全	bangmangchayixia
+C108	简拼混拼		jdxb	几点下班	简拼	jidianxiaban
+C110	简拼混拼		xzkyma	现在可以吗	尾全	xianzaikeyima
+C111	简拼混拼		nbnkyd	能不能快一点	简拼	nengbunengkuaiyidian
+C112	简拼混拼		mingtyapm	明天有安排吗	首全	mingtianyouanpaima
+C113	简拼混拼		zssmdxi	这是什么东西	尾全	zheshishenmedongxi
+C117	简拼混拼		zgdsq	这个多少钱	简拼	zhegeduoshaoqian
+C118	简拼混拼		dajxkl	大家辛苦了	首全	dajiaxinkule
+C119	简拼混拼		wkyssma	我可以试试吗	尾全	wokeyishishima
+C120	简拼混拼		zystjk	注意身体健康	简拼	zhuyishentijiankang
+D001	拼音纠错		nihaao	你好	多键	nihao
+D002	拼音纠错		iexie	谢谢	漏键	xiexie
+D003	拼音纠错		zhonggou	中国	错序	zhongguo
+D004	拼音纠错		oengyou	朋友	邻键	pengyou
+D005	拼音纠错		diannaao	电脑	多键	diannao
+D006	拼音纠错		shojui	手机	错序	shouji
+D007	拼音纠错		ciiyu	词语	多键	ciyu
+D008	拼音纠错		gonngzuo	工作	多键	gongzuo
+D009	拼音纠错		jinyian	今天	邻键	jintian
+D010	拼音纠错		mongtian	明天	邻键	mingtian
+D011	拼音纠错		wanshan	晚上	模糊音	wanshang
+D012	拼音纠错		zaoshan	早上	模糊音	zaoshang
+D013	拼音纠错		shjiie	世界	错序	shijie
+D014	拼音纠错		shenhuo	生活	模糊音	shenghuo
+D017	拼音纠错		wengti	问题	模糊音	wenti
+D019	拼音纠错		weizi	位置	模糊音	weizhi
+D022	拼音纠错		zuyao	需要	邻键	xuyao
+D023	拼音纠错		daakai	打开	多键	dakai
+D024	拼音纠错		sjangban	上班	邻键	shangban
+D025	拼音纠错		xiiaban	下班	多键	xiaban
+D026	拼音纠错		beijin	北京	模糊音	beijing
+D027	拼音纠错		shangahi	上海	错序	shanghai
+D029	拼音纠错		xhuan	喜欢	漏键	xihuan
+D030	拼音纠错		zhaopiang	照片	模糊音	zhaopian
+D032	拼音纠错		dengddai	等待	多键	dengdai
+D033	拼音纠错		zidao	知道	漏键	zhidao
+D035	拼音纠错		zgende	真的	邻键	zhende
+D036	拼音纠错		xiang	希望	漏键	xiwang
+D037	拼音纠错		faxoan	发现	邻键	faxian
+D038	拼音纠错		kyi	可以	漏键	keyi
+D039	拼音纠错		xuangze	选择	模糊音	xuanze
+D040	拼音纠错		zongyao	重要	漏键	zhongyao
+D041	拼音纠错		gongssi	公司	多键	gongsi
+D042	拼音纠错		guanci	关系	邻键	guanxi
+D043	拼音纠错		kkeneng	可能	多键	keneng
+D044	拼音纠错		qinkuang	情况	模糊音	qingkuang
+D045	拼音纠错		dajiia	大家	多键	dajia
+D046	拼音纠错		huilia	回来	错序	huilai
+D047	拼音纠错		yijin	已经	模糊音	yijing
+D048	拼音纠错		kaixn	开心	漏键	kaixin
+D050	拼音纠错		ernshi	认识	错序	renshi
+D051	拼音纠错		zhunebi	准备	错序	zhunbei
+D052	拼音纠错		biaosih	表示	错序	biaoshi
+D053	拼音纠错		innian	新年	漏键	xinnian
+D054	拼音纠错		shenri	生日	模糊音	shengri
+D055	拼音纠错		anwuan	安全	邻键	anquan
+D056	拼音纠错		xinewn	新闻	错序	xinwen
+D057	拼音纠错		liaaojie	了解	多键	liaojie
+D058	拼音纠错		liangxi	联系	模糊音	lianxi
+D059	拼音纠错		chwnggong	成功	邻键	chenggong
+D065	拼音纠错		dangraan	当然	多键	dangran
+D066	拼音纠错		jnitianshangwu	今天上午	错序	jintianshangwu
+D067	拼音纠错		ahoujihaoma	手机号码	邻键	shoujihaoma
+D068	拼音纠错		wanluo	网络	模糊音	wangluo
+D069	拼音纠错		euanjian	软件	邻键	ruanjian
+D071	拼音纠错		shru	输入	漏键	shuru
+D072	拼音纠错		tiysn	体验	邻键	tiyan
+D073	拼音纠错		quueren	确认	多键	queren
+D074	拼音纠错		faangbian	方便	多键	fangbian
+D075	拼音纠错		ciian	词典	漏键	cidian
+D076	拼音纠错		ide	记得	漏键	jide
+D077	拼音纠错		jiaali	家里	多键	jiali
+D079	拼音纠错		banghu	帮助	漏键	bangzhu
+D080	拼音纠错		jeishu	结束	错序	jieshu
+D081	拼音纠错		zhouom	周末	错序	zhoumo
+D083	拼音纠错		shenrikuaile	生日快乐	模糊音	shengrikuaile
+D085	拼音纠错		piyin	拼音	漏键	pinyin
+D087	拼音纠错		ciangxin	相信	邻键	xiangxin
+D089	拼音纠错		pinan	平安	漏键	pingan
+D090	拼音纠错		zhici	支持	漏键	zhichi
+D092	拼音纠错		xinenbaodao	新闻报道	漏键	xinwenbaodao
+D093	拼音纠错		fassong	发送	多键	fasong
+D094	拼音纠错		shhuju	数据	多键	shuju
+D095	拼音纠错		beijingddaxue	北京大学	多键	beijingdaxue
+D096	拼音纠错		jhiua	计划	错序	jihua
+D097	拼音纠错		gouwwu	购物	多键	gouwu
+D098	拼音纠错		diannaozhyo	电脑桌	邻键	diannaozhuo
+D100	拼音纠错		judian	酒店	漏键	jiudian
+D101	拼音纠错		zidaole	知道了	模糊音	zhidaole
+D102	拼音纠错		shruufa	输入法	错序	shurufa
+D103	拼音纠错		chelian	车辆	模糊音	cheliang
+D104	拼音纠错		fandisn	饭店	邻键	fandian
+D105	拼音纠错		dayun	打印	邻键	dayin
+D106	拼音纠错		yaanjiu	研究	多键	yanjiu
+D107	拼音纠错		chnpin	产品	漏键	chanpin
+D108	拼音纠错		guwu	服务	邻键	fuwu
+D109	拼音纠错		jincha	检查	漏键	jiancha
+D110	拼音纠错		tixin	提醒	模糊音	tixing
+D111	拼音纠错		cesji	测试	邻键	ceshi
+D113	拼音纠错		jijeue	解决	错序	jiejue
+D114	拼音纠错		zifu	支付	模糊音	zhifu
+D116	拼音纠错		uyan	语言	漏键	yuyan
+D117	拼音纠错		sipinhuiyi	视频会议	模糊音	shipinhuiyi
+D118	拼音纠错		chongddian	充电	多键	chongdian
+D119	拼音纠错		fanggjian	房间	多键	fangjian
+D120	拼音纠错		chpngxin	重新	邻键	chongxin
+E001	上下文理解	病毒出现了	bianyi	变异	全拼	bianyi
+E002	上下文理解	程序需要重新	bianyi	编译	全拼	bianyi
+E003	上下文理解	安排一个合适的	shijian	时间	全拼	shijian
+E004	上下文理解	监听鼠标点击	shijian	事件	全拼	shijian
+E005	上下文理解	墙上挂着一幅	youhua	油画	全拼	youhua
+E006	上下文理解	系统性能需要	youhua	优化	全拼	youhua
+E007	上下文理解	入场前出示有效	zhengjian	证件	全拼	zhengjian
+E008	上下文理解	他们有不同的	zhengjian	政见	全拼	zhengjian
+E009	上下文理解	打开软件设置	caidan	菜单	全拼	caidan
+E010	上下文理解	影片结尾藏着	caidan	彩蛋	全拼	caidan
+E011	上下文理解	李白是著名的	shiren	诗人	全拼	shiren
+E012	上下文理解	这封信的内容足以	shiren	使人	全拼	shiren
+E013	上下文理解	晚饭后去公园	sanbu	散步	全拼	sanbu
+E014	上下文理解	请勿在网上	sanbu	散布	全拼	sanbu
+E015	上下文理解	这个想法不太	shiji	实际	全拼	shiji
+E016	上下文理解	请抓住有利	shiji	时机	全拼	shiji
+E017	上下文理解	这台设备非常	xianjin	先进	全拼	xianjin
+E018	上下文理解	商店支持使用	xianjin	现金	全拼	xianjin
+E019	上下文理解	我们要保护自然	ziyuan	资源	全拼	ziyuan
+E020	上下文理解	请大家本着	ziyuan	自愿	全拼	ziyuan
+E027	上下文理解	我不太明白你的	yisi	意思	全拼	yisi
+E028	上下文理解	从他眼中看到	yisi	一丝	全拼	yisi
+E031	上下文理解	他每天坚持阅读	shuji	书籍	全拼	shuji
+E032	上下文理解	大家推选了新的	shuji	书记	全拼	shuji
+E035	上下文理解	请准时参加	huiyi	会议	全拼	huiyi
+E036	上下文理解	老照片勾起了	huiyi	回忆	全拼	huiyi
+E037	上下文理解	这位同学很有	limao	礼貌	全拼	limao
+E038	上下文理解	墙角趴着一只	limao	狸猫	全拼	limao
+E039	上下文理解	打开相机进行	paizhao	拍照	全拼	paizhao
+E040	上下文理解	新车还没拿到	paizhao	牌照	全拼	paizhao
+E043	上下文理解	我已经完成全部的	renwu	任务	全拼	renwu
+E044	上下文理解	这部电影的主要	renwu	人物	全拼	renwu
+E045	上下文理解	请大家遵守	jilv	纪律	全拼	jilv
+E046	上下文理解	这次获奖的	jilv	几率	全拼	jilv
+E047	上下文理解	我正在申请银行	daikuan	贷款	全拼	daikuan
+E048	上下文理解	这条网络线路需要更高的	daikuan	带宽	全拼	daikuan
+E049	上下文理解	手术以后身体逐渐	huifu	恢复	全拼	huifu
+E050	上下文理解	请尽快给我	huifu	回复	全拼	huifu
+E051	上下文理解	请把文件发送到我的	youxiang	邮箱	全拼	youxiang
+E052	上下文理解	厨房里面有一股	youxiang	油香	全拼	youxiang
+E055	上下文理解	我非常赞同你的	jianyi	建议	全拼	jianyi
+E056	上下文理解	这是一个十分	jianyi	简易	全拼	jianyi
+E057	上下文理解	请按说明正确	shiyong	使用	全拼	shiyong
+E058	上下文理解	这件工具经济又	shiyong	实用	全拼	shiyong
+E059	上下文理解	前台需要核对	xingming	姓名	全拼	xingming
+E060	上下文理解	在危险中保住了	xingming	性命	全拼	xingming
+E061	上下文理解	公司主营的核心	yewu	业务	全拼	yewu
+E062	上下文理解	山谷里升起了薄薄的	yewu	夜雾	全拼	yewu
+E063	上下文理解	我在商店买了新	yifu	衣服	全拼	yifu
+E064	上下文理解	墙上挂着	yifu	一幅	全拼	yifu
+E065	上下文理解	他们想了解具体的	yuanyin	原因	全拼	yuanyin
+E066	上下文理解	这个字母属于英语的	yuanyin	元音	全拼	yuanyin
+E067	上下文理解	我对这份工作非常	manyi	满意	全拼	manyi
+E068	上下文理解	她的眼中泪水快要	manyi	满溢	全拼	manyi
+E069	上下文理解	这本书是旅行	zhinan	指南	全拼	zhinan
+E070	上下文理解	他的性格有点像	zhinan	直男	全拼	zhinan
+E071	上下文理解	这是一份正式	shengming	声明	全拼	shengming
+E072	上下文理解	保护每一个人的	shengming	生命	全拼	shengming
+E075	上下文理解	他们正在制定安全	cuoshi	措施	全拼	cuoshi
+E076	上下文理解	他不想再次	cuoshi	错失	全拼	cuoshi
+E077	上下文理解	他戴着一副近视	yanjing	眼镜	全拼	yanjing
+E078	上下文理解	她有一双明亮的	yanjing	眼睛	全拼	yanjing
+E079	上下文理解	打开手机的	xiangji	相机	全拼	xiangji
+E080	上下文理解	这些事情会	xiangji	相继	全拼	xiangji
+E081	上下文理解	请关闭所有的	chuangkou	窗口	全拼	chuangkou
+E082	上下文理解	伤员的腿上还有	chuangkou	创口	全拼	chuangkou
+E083	上下文理解	我们明天几点在车站	jihe	集合	全拼	jihe
+E084	上下文理解	今天数学老师讲了平面	jihe	几何	全拼	jihe
+E085	上下文理解	我们明天一起去	youyong	游泳	全拼	youyong
+E086	上下文理解	你说的方法很	youyong	有用	全拼	youyong
+E089	上下文理解	说话请注意	yuqi	语气	全拼	yuqi
+E090	上下文理解	这次结果符合	yuqi	预期	全拼	yuqi
+E091	上下文理解	天气预报说明天有	dayu	大雨	全拼	dayu
+E092	上下文理解	八加二的结果	dayu	大于	全拼	dayu
+E093	上下文理解	他擅长写作和	huihua	绘画	全拼	huihua
+E094	上下文理解	听见了就给我	huihua	回话	全拼	huihua
+E095	上下文理解	打开房间的	diandeng	电灯	全拼	diandeng
+E096	上下文理解	古人天黑以后会	diandeng	点灯	全拼	diandeng
+E097	上下文理解	请爱护周围的	huanjing	环境	全拼	huanjing
+E098	上下文理解	眼前的一切如同	huanjing	幻境	全拼	huanjing
+F002	姓名地名		limuyang	李沐阳	全拼	limuyang
+F003	姓名地名		zhangyutong	张语桐	全拼	zhangyutong
+F004	姓名地名		linxiaoqing	林晓晴	全拼	linxiaoqing
+F006	姓名地名		heyuchen	何雨辰	全拼	heyuchen
+F007	姓名地名		zhouzihan	周子涵	全拼	zhouzihan
+F010	姓名地名		xuruoxi	许若曦	全拼	xuruoxi
+F011	姓名地名		wuwenjing	吴文静	全拼	wuwenjing
+F013	姓名地名		luoxinyi	罗欣怡	全拼	luoxinyi
+F014	姓名地名		huangjincheng	黄锦程	全拼	huangjincheng
+F015	姓名地名		xumingxuan	徐明轩	全拼	xumingxuan
+F017	姓名地名		wangyuxin	王雨欣	全拼	wangyuxin
+F018	姓名地名		guqinghe	顾清和	全拼	guqinghe
+F019	姓名地名		yangkexin	杨可心	全拼	yangkexin
+F020	姓名地名		fangzhiming	方志明	全拼	fangzhiming
+F021	姓名地名		ouyangmingyue	欧阳明月	全拼	ouyangmingyue
+F022	姓名地名		simawenbo	司马文博	全拼	simawenbo
+F023	姓名地名		shangguanyunfei	上官云飞	全拼	shangguanyunfei
+F025	姓名地名		chenzimo	陈子墨	全拼	chenzimo
+F026	姓名地名		zhaoxingyu	赵星宇	全拼	zhaoxingyu
+F027	姓名地名		lijianing	李佳宁	全拼	lijianing
+F028	姓名地名		huchenxi	胡晨曦	全拼	huchenxi
+F031	姓名地名		linshan	林珊	全拼	linshan
+F032	姓名地名		wangxiaoliang	王晓亮	全拼	wangxiaoliang
+F033	姓名地名		guosiyuan	郭思源	全拼	guosiyuan
+F034	姓名地名		qinkexin	秦可欣	全拼	qinkexin
+F036	姓名地名		gaozihan	高梓涵	全拼	gaozihan
+F037	姓名地名		suzian	苏子安	全拼	suzian
+F038	姓名地名		yexiaoyu	叶小雨	全拼	yexiaoyu
+F039	姓名地名		luyifan	陆一帆	全拼	luyifan
+F040	姓名地名		shenzhiyuan	沈知远	全拼	shenzhiyuan
+F041	姓名地名		beijingchaoyang	北京朝阳	全拼	beijingchaoyang
+F042	姓名地名		shanghaipudong	上海浦东	全拼	shanghaipudong
+F043	姓名地名		guangzhoutianhe	广州天河	全拼	guangzhoutianhe
+F044	姓名地名		shenzhennanshan	深圳南山	全拼	shenzhennanshan
+F045	姓名地名		hangzhouyuhang	杭州余杭	全拼	hangzhouyuhang
+F046	姓名地名		nanjinggulou	南京鼓楼	全拼	nanjinggulou
+F047	姓名地名		chengduwuhou	成都武侯	全拼	chengduwuhou
+F049	姓名地名		wuhanjianghan	武汉江汉	全拼	wuhanjianghan
+F050	姓名地名		xianyanta	西安雁塔	全拼	xianyanta
+F051	姓名地名		qingdaozhanqiao	青岛栈桥	全拼	qingdaozhanqiao
+F052	姓名地名		xiamengulangyu	厦门鼓浪屿	全拼	xiamengulangyu
+F053	姓名地名		suzhouyuanlin	苏州园林	全拼	suzhouyuanlin
+F054	姓名地名		xihuduanqiao	西湖断桥	全拼	xihuduanqiao
+F055	姓名地名		huangshanfengjingqu	黄山风景区	全拼	huangshanfengjingqu
+F056	姓名地名		zhangjiajieguojiasenlingongyuan	张家界国家森林公园	全拼	zhangjiajieguojiasenlingongyuan
+F058	姓名地名		haerbinzhongyangdajie	哈尔滨中央大街	全拼	haerbinzhongyangdajie
+F059	姓名地名		xishuangbanna	西双版纳	全拼	xishuangbanna
+F060	姓名地名		hulunbeier	呼伦贝尔	全拼	hulunbeier
+F061	姓名地名		nanjingchangjiangdaqiao	南京长江大桥	全拼	nanjingchangjiangdaqiao
+F062	姓名地名		shanghaihongqiaojichang	上海虹桥机场	全拼	shanghaihongqiaojichang
+F064	姓名地名		beijingshoudujichang	北京首都机场	全拼	beijingshoudujichang
+F065	姓名地名		chongqingjiangbeijichang	重庆江北机场	全拼	chongqingjiangbeijichang
+F066	姓名地名		xianxianyangjichang	西安咸阳机场	全拼	xianxianyangjichang
+F067	姓名地名		hangzhoudongzhan	杭州东站	全拼	hangzhoudongzhan
+F068	姓名地名		shenzhenbaoanjichang	深圳宝安机场	全拼	shenzhenbaoanjichang
+F069	姓名地名		kunmingnanzhan	昆明南站	全拼	kunmingnanzhan
+F070	姓名地名		wuhantianhejichang	武汉天河机场	全拼	wuhantianhejichang
+F073	姓名地名		jiefanglu	解放路	全拼	jiefanglu
+F074	姓名地名		jianshedadao	建设大道	全拼	jianshedadao
+F075	姓名地名		qingnianlu	青年路	全拼	qingnianlu
+F076	姓名地名		kejiyuan	科技园	全拼	kejiyuan
+F077	姓名地名		guojihuizhanzhongxin	国际会展中心	全拼	guojihuizhanzhongxin
+F079	姓名地名		tiyuzhongxin	体育中心	全拼	tiyuzhongxin
+F080	姓名地名		shidaiguangchang	时代广场	全拼	shidaiguangchang
+G001	专业词汇		fenbushijisuan	分布式计算	全拼	fenbushijisuan
+G002	专业词汇		fuzaijunheng	负载均衡	全拼	fuzaijunheng
+G003	专业词汇		fuwuqijiqun	服务器集群	全拼	fuwuqijiqun
+G004	专业词汇		chixujicheng	持续集成	全拼	chixujicheng
+G005	专业词汇		jiekouwendang	接口文档	全拼	jiekouwendang
+G006	专业词汇		bingfakongzhi	并发控制	全拼	bingfakongzhi
+G007	专业词汇		yilaizhuru	依赖注入	全拼	yilaizhuru
+G008	专业词汇		yiburenwu	异步任务	全拼	yiburenwu
+G009	专业词汇		shujujiegou	数据结构	全拼	shujujiegou
+G010	专业词汇		danyuanceshi	单元测试	全拼	danyuanceshi
+G011	专业词汇		daimachonggou	代码重构	全拼	daimachonggou
+G012	专业词汇		neicunxielou	内存泄漏	全拼	neicunxielou
+G013	专业词汇		xingnengpingjing	性能瓶颈	全拼	xingnengpingjing
+G014	专业词汇		shujukusuoyin	数据库索引	全拼	shujukusuoyin
+G015	专业词汇		caozuorizhi	操作日志	全拼	caozuorizhi
+G016	专业词汇		anquanshenji	安全审计	全拼	anquanshenji
+G017	专业词汇		fangwenquanxian	访问权限	全拼	fangwenquanxian
+G018	专业词汇		rongqijingxiang	容器镜像	全拼	rongqijingxiang
+G020	专业词汇		wangluoyanchi	网络延迟	全拼	wangluoyanchi
+G021	专业词汇		rengongzhineng	人工智能	全拼	rengongzhineng
+G022	专业词汇		jiqixuexi	机器学习	全拼	jiqixuexi
+G023	专业词汇		shenduxuexi	深度学习	全拼	shenduxuexi
+G024	专业词汇		shenjingwangluo	神经网络	全拼	shenjingwangluo
+G026	专业词汇		yuyinshibie	语音识别	全拼	yuyinshibie
+G027	专业词汇		tuxiangchuli	图像处理	全拼	tuxiangchuli
+G028	专业词汇		ziranyuyanchuli	自然语言处理	全拼	ziranyuyanchuli
+G029	专业词汇		moxingxunlian	模型训练	全拼	moxingxunlian
+G030	专业词汇		shujubiaozhu	数据标注	全拼	shujubiaozhu
+G031	专业词汇		xianjinliuliangbiao	现金流量表	全拼	xianjinliuliangbiao
+G032	专业词汇		zichanfuzhaibiao	资产负债表	全拼	zichanfuzhaibiao
+G033	专业词汇		jingyinglirun	经营利润	全拼	jingyinglirun
+G034	专业词汇		yingyeshouru	营业收入	全拼	yingyeshouru
+G035	专业词汇		touzihuibaolv	投资回报率	全拼	touzihuibaolv
+G036	专业词汇		fengxiankongzhi	风险控制	全拼	fengxiankongzhi
+G037	专业词汇		guquanjili	股权激励	全拼	guquanjili
+G039	专业词汇		yingshouzhangkuan	应收账款	全拼	yingshouzhangkuan
+G040	专业词汇		lirunfenpei	利润分配	全拼	lirunfenpei
+G041	专业词汇		rongzijihua	融资计划	全拼	rongzijihua
+G042	专业词汇		shangyemoshi	商业模式	全拼	shangyemoshi
+G043	专业词汇		shichangfene	市场份额	全拼	shichangfene
+G044	专业词汇		touhouguanli	投后管理	全拼	touhouguanli
+G045	专业词汇		jinzhidiaocha	尽职调查	全拼	jinzhidiaocha
+G046	专业词汇		rengouxieyi	认购协议	全拼	rengouxieyi
+G047	专业词汇		jijinjingli	基金经理	全拼	jijinjingli
+G048	专业词汇		fengxiantouzi	风险投资	全拼	fengxiantouzi
+G049	专业词汇		huilvbodong	汇率波动	全拼	huilvbodong
+G051	专业词汇		yuyueguahao	预约挂号	全拼	yuyueguahao
+G052	专业词汇		menzhenshijian	门诊时间	全拼	menzhenshijian
+G054	专业词汇		hecigongzhen	核磁共振	全拼	hecigongzhen
+G055	专业词汇		xindiantu	心电图	全拼	xindiantu
+G056	专业词汇		bingliziliao	病历资料	全拼	bingliziliao
+G059	专业词汇		tijianzhongxin	体检中心	全拼	tijianzhongxin
+G060	专业词汇		zhuyuanshouxu	住院手续	全拼	zhuyuanshouxu
+G061	专业词汇		zhishichanquan	知识产权	全拼	zhishichanquan
+G063	专业词汇		baomixieyi	保密协议	全拼	baomixieyi
+G067	专业词汇		hetongtiaokuan	合同条款	全拼	hetongtiaokuan
+G068	专业词汇		shouquanweituoshu	授权委托书	全拼	shouquanweituoshu
+G069	专业词汇		weiyuezeren	违约责任	全拼	weiyuezeren
+G070	专业词汇		zhengjucailiao	证据材料	全拼	zhengjucailiao
+G074	专业词汇		kucunzhouzhuan	库存周转	全拼	kucunzhouzhuan
+G077	专业词汇		shengchanjihua	生产计划	全拼	shengchanjihua
+G078	专业词汇		jiaofuzhouqi	交付周期	全拼	jiaofuzhouqi
+G079	专业词汇		chengbenhesuan	成本核算	全拼	chengbenhesuan
+G080	专业词汇		chanpinguige	产品规格	全拼	chanpinguige
+G083	专业词汇		zhaoshengjianzhang	招生简章	全拼	zhaoshengjianzhang
+G084	专业词汇		zigekaoshi	资格考试	全拼	zigekaoshi
+G085	专业词汇		yanjiushengyuan	研究生院	全拼	yanjiushengyuan
+G087	专业词汇		xueshulunwen	学术论文	全拼	xueshulunwen
+G088	专业词汇		biyedabian	毕业答辩	全拼	biyedabian
+G089	专业词汇		shiyanshuju	实验数据	全拼	shiyanshuju
+G090	专业词汇		diaochawenjuan	调查问卷	全拼	diaochawenjuan
+G091	专业词汇		jianzhusheji	建筑设计	全拼	jianzhusheji
+G092	专业词汇		shigongxianchang	施工现场	全拼	shigongxianchang
+G093	专业词汇		gongchengyanshou	工程验收	全拼	gongchengyanshou
+G094	专业词汇		tudishiyongquan	土地使用权	全拼	tudishiyongquan
+G096	专业词汇		gonggongjiaotong	公共交通	全拼	gonggongjiaotong
+G097	专业词汇		shejifangan	设计方案	全拼	shejifangan
+G098	专业词汇		jianzhumianji	建筑面积	全拼	jianzhumianji
+G099	专业词汇		xianchangkancha	现场勘查	全拼	xianchangkancha
+G100	专业词汇		anquanshengchan	安全生产	全拼	anquanshengchan
+H001	中英文混输		dakaiweixinapp	打开微信App	混输	dakaiweixinapp
+H002	中英文混输		yongiphonepaizhao	用iPhone拍照	混输	yongiphonepaizhao
+H003	中英文混输		macdiannao	Mac电脑	混输	macdiannao
+H004	中英文混输		androidxitong	Android系统	混输	androidxitong
+H005	中英文混输		iosgengxin	iOS更新	混输	iosgengxin
+H007	中英文混输		linuxfuwuqi	Linux服务器	混输	linuxfuwuqi
+H008	中英文混输		ipadpingmu	iPad屏幕	混输	ipadpingmu
+H009	中英文混输		macbookdianchi	MacBook电池	混输	macbookdianchi
+H010	中英文混输		applezhanghao	Apple账号	混输	applezhanghao
+H011	中英文混输		lianjiewifi	连接WiFi	混输	lianjiewifi
+H013	中英文混输		charuusb	插入USB	混输	charuusb
+H014	中英文混输		chakanip	查看IP	混输	chakanip
+H015	中英文混输		genggaidns	更改DNS	混输	genggaidns
+H016	中英文混输		jianchacpu	检查CPU	混输	jianchacpu
+H018	中英文混输		shoujisimka	手机SIM卡	混输	shoujisimka
+H019	中英文混输		saomaapp	扫码App	混输	saomaapp
+H020	中英文混输		lianjieairpods	连接AirPods	混输	lianjieairpods
+H021	中英文混输		fagepdf	发个PDF	混输	fagepdf
+H023	中英文混输		biaogezhuancsv	表格转CSV	混输	biaogezhuancsv
+H024	中英文混输		xinjianword	新建Word	混输	xinjianword
+H025	中英文混输		daochuppt	导出PPT	混输	daochuppt
+H027	中英文混输		baocunweipng	保存为PNG	混输	baocunweipng
+H028	中英文混输		tupianzhuanjpg	图片转JPG	混输	tupianzhuanjpg
+H029	中英文混输		zhichimarkdown	支持Markdown	混输	zhichimarkdown
+H030	中英文混输		geshihuajson	格式化JSON	混输	geshihuajson
+H031	中英文混输		yongpythonxie	用Python写	混输	yongpythonxie
+H033	中英文混输		xuexiswift	学习Swift	混输	xuexiswift
+H034	中英文混输		yunxingjavascript	运行JavaScript	混输	yunxingjavascript
+H035	中英文混输		chakanhtml	查看HTML	混输	chakanhtml
+H036	中英文混输		xiugaicss	修改CSS	混输	xiugaicss
+H037	中英文混输		diaoyongapi	调用API	混输	diaoyongapi
+H038	中英文混输		denglugithub	登录GitHub	混输	denglugithub
+H039	中英文混输		dakaixcode	打开Xcode	混输	dakaixcode
+H041	中英文混输		tijiaopr	提交PR	混输	tijiaopr
+H042	中英文混输		zhegebug	这个bug	混输	zhegebug
+H043	中英文混输		xiufubug	修复bug	混输	xiufubug
+H044	中英文混输		tianjiareadme	添加README	混输	tianjiareadme
+H045	中英文混输		anzhuangpython	安装Python	混输	anzhuangpython
+H046	中英文混输		gitfenzhi	Git分支	混输	gitfenzhi
+H047	中英文混输		fabudaogithub	发布到GitHub	混输	fabudaogithub
+H049	中英文混输		xiesql	写SQL	混输	xiesql
+H050	中英文混输		chakanlog	查看log	混输	chakanlog
+H051	中英文混输		yongaishengcheng	用AI生成	混输	yongaishengcheng
+H052	中英文混输		dakaichatgpt	打开ChatGPT	混输	dakaichatgpt
+H054	中英文混输		shishicodex	试试Codex	混输	shishicodex
+H055	中英文混输		qingyonggemini	请用Gemini	混输	qingyonggemini
+H056	中英文混输		bendillm	本地LLM	混输	bendillm
+H058	中英文混输		diaoyongdeepseek	调用DeepSeek	混输	diaoyongdeepseek
+H060	中英文混输		peizhimcp	配置MCP	混输	peizhimcp
+H061	中英文混输		fasongemail	发送Email	混输	fasongemail
+H062	中英文混输		fadaoslack	发到Slack	混输	fadaoslack
+H063	中英文混输		kaigezoomhuiyi	开个Zoom会议	混输	kaigezoomhuiyi
+H064	中英文混输		dakainotion	打开Notion	混输	dakainotion
+H065	中英文混输		zuogeppt	做个PPT	混输	zuogeppt
+H066	中英文混输		xiefenprd	写份PRD	混输	xiefenprd
+H067	中英文混输		fuzhiurl	复制URL	混输	fuzhiurl
+H069	中英文混输		youhuaux	优化UX	混输	youhuaux
+H072	中英文混输		huifuthanks	回复thanks	混输	huifuthanks
+H073	中英文混输		haodeok	好的OK	混输	haodeok
+H074	中英文混输		xinbanapp	新版App	混输	xinbanapp
+H075	中英文混输		zaixiankefuvip	在线客服VIP	混输	zaixiankefuvip
+H077	中英文混输		yongsafaridakai	用Safari打开	混输	yongsafaridakai
+H079	中英文混输		dakaiwechat	打开WeChat	混输	dakaiwechat
+H080	中英文混输		xuyaoyigeid	需要一个ID	混输	xuyaoyigeid
+I001	新词热词		dayuyanmoxing	大语言模型	全拼	dayuyanmoxing
+I002	新词热词		duomotaimoxing	多模态模型	全拼	duomotaimoxing
+I003	新词热词		tuilimoxing	推理模型	全拼	tuilimoxing
+I004	新词热词		zhinengti	智能体	全拼	zhinengti
+I005	新词热词		tishici	提示词	全拼	tishici
+I006	新词热词		shangxiawenchuangkou	上下文窗口	全拼	shangxiawenchuangkou
+I007	新词热词		moxingweitiao	模型微调	全拼	moxingweitiao
+I008	新词热词		zhishizhengliu	知识蒸馏	全拼	zhishizhengliu
+I009	新词热词		xiangliangshujuku	向量数据库	全拼	xiangliangshujuku
+I010	新词热词		jiansuozengqiangshengcheng	检索增强生成	全拼	jiansuozengqiangshengcheng
+I012	新词热词		kongjianjisuan	空间计算	全拼	kongjianjisuan
+I013	新词热词		duancetuili	端侧推理	全拼	duancetuili
+I014	新词热词		bendibushu	本地部署	全拼	bendibushu
+I015	新词热词		dikongjingji	低空经济	全拼	dikongjingji
+I016	新词热词		renxingjiqiren	人形机器人	全拼	renxingjiqiren
+I017	新词热词		zhinengjiashi	智能驾驶	全拼	zhinengjiashi
+I018	新词热词		xinnengyuanqiche	新能源汽车	全拼	xinnengyuanqiche
+I019	新词热词		gutaidianchi	固态电池	全拼	gutaidianchi
+I020	新词热词		xunidianchang	虚拟电厂	全拼	xunidianchang
+I022	新词热词		jishilingshou	即时零售	全拼	jishilingshou
+I023	新词热词		neirongchuangzuozhe	内容创作者	全拼	neirongchuangzuozhe
+I024	新词热词		duanshipinpingtai	短视频平台	全拼	duanshipinpingtai
+I025	新词热词		kuajingdianshang	跨境电商	全拼	kuajingdianshang
+I026	新词热词		shuziyoumin	数字游民	全拼	shuziyoumin
+I028	新词热词		linghuojiuye	灵活就业	全拼	linghuojiuye
+I029	新词热词		qingxujiazhi	情绪价值	全拼	qingxujiazhi
+I030	新词热词		songchigan	松弛感	全拼	songchigan
+I031	新词热词		fanxianglvyou	反向旅游	全拼	fanxianglvyou
+I034	新词热词		luyingzhuangbei	露营装备	全拼	luyingzhuangbei
+I035	新词热词		guochaopinpai	国潮品牌	全拼	guochaopinpai
+I036	新词热词		guzijingji	谷子经济	全拼	guzijingji
+I037	新词热词		dianzizhacai	电子榨菜	全拼	dianzizhacai
+I038	新词热词		dazi	搭子	全拼	dazi
+I039	新词热词		shejiaojuli	社交距离	全拼	shejiaojuli
+I040	新词热词		yunyangmao	云养猫	全拼	yunyangmao
+I041	新词热词		yijiuhuanxin	以旧换新	全拼	yijiuhuanxin
+I043	新词热词		yinfajingji	银发经济	全拼	yinfajingji
+I044	新词热词		xinzhishengchanli	新质生产力	全拼	xinzhishengchanli
+I047	新词热词		zhihuiyanglao	智慧养老	全拼	zhihuiyanglao
+I048	新词热词		lvsechuxing	绿色出行	全拼	lvsechuxing
+J001	个性化学习		linshu	林舒	全拼	linshu
+J002	个性化学习		zhouyuhang	周宇航	全拼	zhouyuhang
+J003	个性化学习		xuzhiyao	许之遥	全拼	xuzhiyao
+J004	个性化学习		fangqinghe	方青禾	全拼	fangqinghe
+J005	个性化学习		jiangnanxing	江南星	全拼	jiangnanxing
+J007	个性化学习		chenruochuan	陈若川	全拼	chenruochuan
+J008	个性化学习		liqingyuan	李清圆	全拼	liqingyuan
+J009	个性化学习		xiazhiqiu	夏知秋	全拼	xiazhiqiu
+J010	个性化学习		weishuning	魏书宁	全拼	weishuning
+J012	个性化学习		qinglanxiangmu	青岚项目	全拼	qinglanxiangmu
+J013	个性化学习		yuanfanxiaozu	远帆小组	全拼	yuanfanxiaozu
+J014	个性化学习		xinghegongfang	星河工坊	全拼	xinghegongfang
+J016	个性化学习		songfengshushe	松风书社	全拼	songfengshushe
+J017	个性化学习		beichenbiji	北辰笔记	全拼	beichenbiji
+J018	个性化学习		xiaoyuetuandui	晓月团队	全拼	xiaoyuetuandui
+J019	个性化学习		qiushuikongjian	秋水空间	全拼	qiushuikongjian
+J020	个性化学习		qingchuansheji	晴川设计	全拼	qingchuansheji
+J021	个性化学习		qinghechashi	青禾茶室	全拼	qinghechashi
+J022	个性化学习		haitangxiaoyuan	海棠小院	全拼	haitangxiaoyuan
+J023	个性化学习		muyunshudian	暮云书店	全拼	muyunshudian
+J024	个性化学习		beishangongyu	北山公寓	全拼	beishangongyu
+J025	个性化学习		nanfengyizhan	南风驿站	全拼	nanfengyizhan
+J027	个性化学习		feiniaokafei	飞鸟咖啡	全拼	feiniaokafei
+J028	个性化学习		xingyueguangchang	星月广场	全拼	xingyueguangchang
+J029	个性化学习		jiangwanxiaoqu	江湾小区	全拼	jiangwanxiaoqu
+J031	个性化学习		xiaoluqingdan	小鹿清单	全拼	xiaoluqingdan
+J032	个性化学习		yunduohuabu	云朵画布	全拼	yunduohuabu
+J033	个性化学习		yuxiangriji	雨巷日记	全拼	yuxiangriji
+J034	个性化学习		shangudiantai	山谷电台	全拼	shangudiantai
+J037	个性化学习		chengzishouce	橙子手册	全拼	chengzishouce
+J039	个性化学习		yinherili	银河日历	全拼	yinherili
+J040	个性化学习		bailutongxun	白鹭通讯	全拼	bailutongxun
+J041	个性化学习		qingxiyanbao	清溪研报	全拼	qingxiyanbao
+J043	个性化学习		xigufangan	溪谷方案	全拼	xigufangan
+J044	个性化学习		chenxingjianbao	晨星简报	全拼	chenxingjianbao
+J045	个性化学习		tianguangyusuan	天光预算	全拼	tianguangyusuan
+J046	个性化学习		caihongcaigou	彩虹采购	全拼	caihongcaigou
+J047	个性化学习		xinghuokanban	星火看板	全拼	xinghuokanban
+J049	个性化学习		yanshibiji	岩石笔记	全拼	yanshibiji
+J050	个性化学习		xiaomanyuebao	小满月报	全拼	xiaomanyuebao

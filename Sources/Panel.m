@@ -18,9 +18,12 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
 @implementation CandidateStrip {
     // NSView owns -layout. Do not synthesize a structure-returning getter for it.
     CandidateLayout _geometry;
+    BOOL _predicting;
     NSScrollView *_preview;
 }
 - (NSRect)prepare:(id<CandidateSource>)session inFrame:(NSRect)visible near:(NSRect)caret {
+    self.candidateMenu=nil;
+    _predicting=[session respondsToSelector:@selector(predicting)] && session.predicting;
     NSInteger start = session.pageStart;
     BOOL expanded = [session respondsToSelector:@selector(expanded)] && session.expanded;
     NSInteger count = MIN(expanded ? GridSize : PageSize, (NSInteger)session.items.count - start);
@@ -76,11 +79,17 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
 - (void)resetContents {
     self.labels=nil;
     self.click=nil;
+    self.candidateMenu=nil;
     self.syllableLabel=nil;
     [_preview removeFromSuperview];
     _preview=nil;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    if (!_candidateMenu) return nil;
+    NSInteger hit=choiceAtPoint(_geometry,[self convertPoint:event.locationInWindow fromView:nil]);
+    return hit>=0 && hit<_geometry.count ? _candidateMenu(hit) : nil;
+}
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     NSInteger hit = choiceAtPoint(_geometry, p);
@@ -144,7 +153,7 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
             [shape fill];
             if (contrast) { [accent setStroke]; [shape stroke]; }
         }
-        NSString *number = i/PageSize == _selected/PageSize ? [NSString stringWithFormat:@"%ld", (long)i%PageSize+1] : @"";
+        NSString *number = _predicting ? @"⇥" : i/PageSize == _selected/PageSize ? [NSString stringWithFormat:@"%ld", (long)i%PageSize+1] : @"";
         [number drawAtPoint:NSMakePoint(NSMinX(box)+8, NSMidY(box)-7) withAttributes:@{
             NSFontAttributeName:digitFont, NSForegroundColorAttributeName:active ? accent : secondary}];
         NSRect line = NSMakeRect(NSMinX(box)+20, NSMidY(box)-11, MAX(0,NSWidth(box)-28), 22);

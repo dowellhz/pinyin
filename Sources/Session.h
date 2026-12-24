@@ -7,6 +7,7 @@
 @property(nonatomic, readonly) NSInteger selection;
 @property(nonatomic, readonly) NSInteger pageStart;
 @optional
+@property(nonatomic, readonly) BOOL predicting;
 @property(nonatomic, readonly) BOOL expanded;
 @property(nonatomic, readonly) NSString *previewText;
 @property(nonatomic, readonly) NSString *syllableLabel;
@@ -26,7 +27,15 @@
 @property(nonatomic,strong) QuickText *quickText;
 @property(nonatomic,strong) SmartRanker *ranker;
 @property(nonatomic,readonly) NSString *context;
+@property(nonatomic,copy) NSString *application;
+@property(nonatomic) BOOL predictionsEnabled;
+@property(nonatomic,readonly) BOOL predicting;
+@property(nonatomic,readonly) NSRange preeditSelection;
+- (void)dismissPrediction;
+- (BOOL)canManage:(NSInteger)index;
+- (BOOL)manage:(NSInteger)index action:(WordPreference)action;
 - (void)resetContext;
+- (BOOL)needsCursorCheck;
 - (void)checkCursor:(NSUInteger)cursor;
 - (void)recordCommit:(NSString *)text at:(NSUInteger)location;
 - (void)breakPhrase;

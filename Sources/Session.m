@@ -59,6 +59,9 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     NSArray<NSString *> *_parts;
     NSArray<NSArray<Candidate *> *> *_lists;
     NSMutableArray<NSNumber *> *_picks;
+    NSMutableString *_revision;
+    NSUInteger _editing;
+    NSTimeInterval _predictionTime;
 }
 - (instancetype)initWithEngine:(Engine *)engine {
     if ((self = [super init])) {
@@ -67,17 +70,42 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     }
     return self;
 }
+- (void)setApplication:(NSString *)app {
+    if ([_application isEqual:app]) return;
+    _application=[app copy];
+    [self resetContext];
+    [self breakPhrase];
+}
+
+- (void)dismissPrediction {
+    if (!_predicting) return;
+    _predicting=NO;
+    _items=@[];
+    _selection=0;
+}
+
 - (void)resetContext {
+    [self dismissPrediction];
     _context=nil;
     _contextEnd=NSNotFound;
 }
 - (NSString *)context {
-    if (!_ranker.enabled || _ranker.generation!=_contextGeneration ||
-        NSProcessInfo.processInfo.systemUptime-_contextTime>15) [self resetContext];
+    if (_context.length && (!_ranker.enabled || _ranker.generation!=_contextGeneration ||
+        NSProcessInfo.processInfo.systemUptime-_contextTime>15)) [self resetContext];
     return _context ?: @"";
 }
+- (BOOL)needsCursorCheck {
+    return !_raw.length && (_predicting || _recent.count || self.context.length);
+}
 - (void)checkCursor:(NSUInteger)cursor {
-    if (cursor==NSNotFound || cursor!=_contextEnd) [self resetContext];
+    if (cursor==NSNotFound || cursor!=_contextEnd) {
+        _context=nil;
+        _contextEnd=NSNotFound;
+    }
+    if (cursor==NSNotFound || cursor!=_nextLocation || _generation!=_learning.generation) {
+        [self dismissPrediction];
+        _recent=nil;
+    }
 }
 - (void)recordCommit:(NSString *)text at:(NSUInteger)location {
     if (!_ranker.enabled || _shortcut || !text.length || location==NSNotFound ||
@@ -89,7 +117,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
             return;
         }
     }
-    [self checkCursor:location];
+    if (location!=_contextEnd) [self resetContext];
     NSString *combined=[self.context stringByAppendingString:text];
     _context=combined.length>64 ? [combined substringFromIndex:combined.length-64] : combined;
     _contextEnd=location+text.length;
@@ -133,20 +161,42 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
         word = [piece[1] stringByAppendingString:word];
         records[key] = word;
     }
-    [_learning record:records];
+    [_learning record:records code:_chosenKey application:_application previous:_recent.lastObject.lastObject];
     if (![_commit isEqual:_chosenWord]) { [self breakPhrase]; return; }
     if (!_recent) _recent = [NSMutableArray array];
     [_recent addObject:@[_chosenKey,_chosenWord]];
     if (_recent.count > 2) [_recent removeObjectAtIndex:0];
-    _nextLocation = location == NSNotFound ? NSNotFound : location+_chosenWord.length;
+    _nextLocation = location>=NSNotFound-_chosenWord.length ? NSNotFound : location+_chosenWord.length;
     _lastChoice = now;
     _generation = _learning.generation;
     _continued = _raw.length > 0;
+    if (_predictionsEnabled && !_continued && !_shortcut && _nextLocation!=NSNotFound && _chosenWord.length>=2) {
+        NSString *next=[_learning predictionAfter:_chosenWord application:_application];
+        if (!next) {
+            static NSDictionary *phrases;
+            static dispatch_once_t once;
+            dispatch_once(&once,^{
+                phrases=@{@"麻烦你":@"帮我看一下", @"请帮我":@"检查一下", @"收到":@"谢谢",
+                          @"辛苦":@"了", @"稍等":@"一下", @"感谢":@"您的支持",
+                          @"会议":@"纪要", @"有问题":@"随时联系", @"明天":@"上午",
+                          @"代码":@"审查", @"单元":@"测试", @"稍后":@"回复"};
+            });
+            next=phrases[_chosenWord];
+        }
+        if (next) {
+            Candidate *item=[Candidate new];
+            item.text=next;
+            _items=@[item];
+            _predicting=YES;
+            _predictionTime=now;
+        }
+    }
     _chosenKey = nil;
     _chosenWord = nil;
 }
 
 - (void)endCharacterMode {
+    _revision=nil;
     _parts = nil;
     _lists = nil;
     _picks = nil;
@@ -196,7 +246,63 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     }
     _items = [_engine lookup:raw];
     if (raw.length && _ranker.enabled) _items=[_ranker rank:_items input:raw context:self.context];
-    if (_learning) _items = [_learning rank:_items input:raw];
+    if (_learning) {
+        NSString *previous=_generation==_learning.generation &&
+            NSProcessInfo.processInfo.systemUptime-_lastChoice<=8 ? _recent.lastObject.lastObject : nil;
+        _items=[_learning rank:_items input:raw application:_application previous:previous];
+    }
+}
+
+- (BOOL)canManage:(NSInteger)index {
+    if (!_learning || _learning.paused || _parts || !_raw.length || [_raw hasPrefix:@";"] ||
+        index<0 || index>=(NSInteger)_items.count) return NO;
+    Candidate *c=_items[index];
+    if (c.consumed!=_raw.length || c.text.length>6 || ![_raw isEqual:_raw.lowercaseString]) return NO;
+    for (NSUInteger i=0;i<c.text.length;i++) {
+        unichar ch=[c.text characterAtIndex:i];
+        if (ch<0x4e00 || ch>0x9fff) return NO;
+    }
+    return YES;
+}
+- (BOOL)manage:(NSInteger)index action:(WordPreference)action {
+    if (![self canManage:index] ||
+        ![_learning setPreference:action code:_raw word:_items[index].text]) return NO;
+    [self breakPhrase];
+    [self update:_raw];
+    return YES;
+}
+
+- (BOOL)beginRevision {
+    if (_parts || !_items.count || [_raw hasPrefix:@";"]) return NO;
+    Candidate *source=_items[_selection];
+    if (source.consumed!=_raw.length) return NO;
+    NSArray *parts=[_engine syllables:_raw];
+    if (!parts.count || source.text.length!=parts.count) return NO;
+    if (![self startCharacterMode]) return NO;
+    for (NSUInteger i=0;i<_parts.count;i++) {
+        NSString *ch=[source.text substringWithRange:NSMakeRange(i,1)];
+        if (![[_lists[i] valueForKey:@"text"] containsObject:ch]) {
+            [self update:_raw];
+            return NO;
+        }
+    }
+    _revision=[source.text mutableCopy];
+    _editing=_parts.count-1;
+    _items=_lists[_editing];
+    return YES;
+}
+
+- (void)finishRevision:(NSString *)suffix {
+    Candidate *result=[Candidate new];
+    result.text=_revision;
+    result.consumed=_raw.length;
+    [self confirmChoice:result];
+    _commit=[result.text stringByAppendingString:suffix];
+    [self update:@""];
+}
+
+- (NSRange)preeditSelection {
+    return _revision ? NSMakeRange(_editing,1) : NSMakeRange(self.preedit.length,0);
 }
 
 - (BOOL)startCharacterMode {
@@ -227,6 +333,10 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 }
 
 - (NSString *)syllableLabel {
+    if (_predicting) return @"联想";
+    if (_revision) return [NSString stringWithFormat:@"改字 %@  %lu/%lu",
+        [_parts[_editing] stringByReplacingOccurrencesOfString:@"'" withString:@""],
+        (unsigned long)_editing+1,(unsigned long)_parts.count];
     if (!_parts) return [_raw hasPrefix:@";"] ? @"快捷" : nil;
     NSString *sound = [_parts[_picks.count] stringByReplacingOccurrencesOfString:@"'" withString:@""];
     return [NSString stringWithFormat:@"%@%@  %lu/%lu", [_raw hasPrefix:@";xm"] ? @"姓名 " : @"", sound,
@@ -246,6 +356,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 }
 
 - (NSString *)preedit {
+    if (_revision) return _revision.copy;
     if (!_picks.count) return [_raw hasPrefix:@";xm"] && _raw.length>3 ? [_raw substringFromIndex:3] : _raw;
     Candidate *prefix = self.pickedPrefix;
     return [prefix.text stringByAppendingString:[_raw substringFromIndex:prefix.consumed]];
@@ -256,6 +367,19 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     _shortcut=[_raw hasPrefix:@";"];
     if (index < 0 || index >= (NSInteger)_items.count) return NO;
     Candidate *item = _items[index];
+    if (_predicting) {
+        [self dismissPrediction];
+        if (!_predictionsEnabled || _learning.paused || _generation!=_learning.generation ||
+            NSProcessInfo.processInfo.systemUptime-_predictionTime>3) return NO;
+        _commit=item.text;
+        [self breakPhrase];
+        return YES;
+    }
+    if (_revision) {
+        [_revision replaceCharactersInRange:NSMakeRange(_editing,1) withString:item.text];
+        _selection=index;
+        return YES;
+    }
     if (!_parts && [_raw hasPrefix:@";"]) {
         if (_tip) return YES;
         if ([_raw isEqual:@";"] && index>0) {
@@ -294,11 +418,46 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 - (BOOL)key:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags {
     _commit = nil;
     _shortcut=[_raw hasPrefix:@";"];
+    if (_predicting) {
+        if (!(flags & NSEventModifierFlagDeviceIndependentFlagsMask) &&
+            key==kVK_Tab) return [self choose:0];
+        [self dismissPrediction];
+        if (key==kVK_Escape) return YES;
+    }
     BOOL numeric = _afterDigit;
     _afterDigit = NO;
     if (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
                  NSEventModifierFlagControl | NSEventModifierFlagCapsLock)) { [self breakPhrase]; return NO; }
     unichar c = characters.length == 1 ? [characters characterAtIndex:0] : 0;
+    if (key==kVK_Tab && (flags & NSEventModifierFlagShift) && _raw.length) {
+        if (_revision) [self update:_raw];
+        else if (![self beginRevision]) NSBeep();
+        return YES;
+    }
+    if (_revision) {
+        if (key==kVK_LeftArrow || key==kVK_RightArrow) {
+            if (key==kVK_LeftArrow && _editing) --_editing;
+            if (key==kVK_RightArrow && _editing+1<_parts.count) ++_editing;
+            _items=_lists[_editing];
+            _selection=0;
+            _expanded=NO;
+            return YES;
+        }
+        if (key==kVK_Escape || key==kVK_Delete || key==kVK_Tab) {
+            [self update:_raw];
+            return YES;
+        }
+        if (key==kVK_Return || key==kVK_ANSI_KeypadEnter || c==' ') {
+            [self finishRevision:@""];
+            return YES;
+        }
+        if (c>='a' && c<='z') {
+            [self finishRevision:@""];
+            [self update:characters];
+            return YES;
+        }
+        if (c=='\'' || (c>='A' && c<='Z')) return YES;
+    }
     if (!_raw.length) {
         if (c >= '0' && c <= '9') {
             [self breakPhrase];
@@ -406,6 +565,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     };
     NSString *mark = c ? punctuation[characters] : nil;
     if (mark) {
+        if (_revision) { [self finishRevision:mark]; return YES; }
         if (_parts) {
             if (_picks.count+1 == _parts.count) [self choose:_selection];
             else {

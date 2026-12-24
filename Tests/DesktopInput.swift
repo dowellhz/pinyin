@@ -18,6 +18,26 @@ func waitForInput(_ interval: TimeInterval) {
     }
 }
 
+// A hidden launch can leave IMK composition working while every strip is hidden.
+// Check window metadata only. Ignore the smaller Shift mode indicator.
+func waitForCandidatePanel(visible: Bool) -> Bool {
+    let pids = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).map(\.processIdentifier)
+    guard !pids.isEmpty else { return false }
+    for _ in 0..<12 {
+        guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
+            as? [[String: Any]] else { return false }
+        let found = windows.contains { row in
+            guard let pid = row[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid),
+                  let frame = row[kCGWindowBounds as String] as? [String: Double] else { return false }
+            return (frame["Width"] ?? 0) > 60 && (frame["Height"] ?? 0) > 30
+                && (row[kCGWindowAlpha as String] as? Double ?? 1) > 0
+        }
+        if found == visible { return true }
+        waitForInput(0.05)
+    }
+    return false
+}
+
 func test() -> Int32 {
     let app = NSApplication.shared
     guard let screen = NSScreen.main else { print("No visible screen"); return 77 }
@@ -42,7 +62,10 @@ func test() -> Int32 {
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(text)
     app.activate(ignoringOtherApps: true)
-    waitForInput(0.25)
+    for _ in 0..<20 {
+        waitForInput(0.1)
+        if app.isActive && window.isKeyWindow { break }
+    }
     defer {
         if let now = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), sourceID(now) == sourceID(pinyin) {
             print("Restored input source", TISSelectInputSource(original))
@@ -57,8 +80,12 @@ func test() -> Int32 {
     guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), sourceID(current) == sourceID(pinyin)
     else { print("Selection did not persist"); return 5 }
     print("Selected", sourceID(current))
-    let codes: [Character:UInt16] = ["n":45,"i":34,"h":4,"a":0,"o":31," ":49,"s":1,"j":38,"1":18,";":41,"=":24,"2":19]
-    for (keys, expected) in [("nihao ", "你好"), ("nhsj1", "你好你好世界")] {
+    let codes: [Character:UInt16] = ["f":3,"u":32,"c":8,"g":5,"\u{1b}":53,"n":45,"i":34,"h":4,"a":0,"o":31," ":49,"s":1,"j":38,"1":18,";":41,"=":24,"2":19]
+    let panelOnly = CommandLine.arguments.contains("--panel")
+    let cases = panelOnly ? [("nihao\u{1b}", ""), ("fuchuang\u{1b}", "")]
+                          : [("nihao ", "你好"), ("nhsj1", "你好你好世界")]
+    for (keys, expected) in cases {
+        var panelShown = false
         for key in keys {
             guard app.isActive, window.isKeyWindow, let code = codes[key] else {return 6}
             // A string-only NSEvent can bypass IMK. Give the input context a
@@ -66,14 +93,24 @@ func test() -> Int32 {
             guard let cg = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true) else {return 7}
             cg.flags = []
             guard let event = NSEvent(cgEvent:cg) else { return 7 }
+            if panelOnly && code == 53 { // Check before Esc cancels without learning.
+                panelShown = text.hasMarkedText() && waitForCandidatePanel(visible:true)
+            }
             _ = text.inputContext?.handleEvent(event)
             waitForInput(0.09)
         }
         waitForInput(0.25)
         let success = text.string == expected && !text.hasMarkedText()
+        if panelOnly {
+            let dismissed = success && waitForCandidatePanel(visible:false)
+            print(keys.dropLast(), "panel shown", panelShown, "dismissed", dismissed)
+            if !panelShown || !dismissed { return 21 }
+            continue
+        }
         print(keys, success ? "PASS " + expected : "FAIL", "length", text.string.utf16.count, "marked", text.hasMarkedText())
         if !success {return 8}
     }
+    if panelOnly { return 0 }
     for key in ";=2" {
         guard app.isActive, window.isKeyWindow, let code = codes[key],
               let cg = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true) else { return 9 }
@@ -146,8 +183,8 @@ func test() -> Int32 {
         }
         print("Smart ranking qingbangwo + jcyx PASS")
         // No intermediate commits. A single space must accept the entire sentence.
-        let letters = codes.merging(["b":11,"g":5,"d":2,"u":32,"f":3,"e":14,
-                                     "l":37,"y":16,"c":8,"m":46,"x":7]) { a, _ in a }
+        let letters = codes.merging(["b":11,"d":2,"e":14,
+                                     "l":37,"y":16,"m":46,"x":7]) { a, _ in a }
         for (keys, expected) in [("bingdufashenglebianyi ", "病毒发生了变异"),
                                  ("chachadaimayounaxiexuyaoyouhua ", "查查代码有哪些需要优化")] {
             text.string = ""

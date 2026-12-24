@@ -62,3 +62,8 @@
 简拼	-	znxc	智能选词
 简拼	-	znsrf	智能输入法
 简拼	-	jtyq	今天一起
+# 智能排序不应拆散动词搭配、句末语气或标题中的完整词。
+词组保护	-	chuanghuguanhaolema	窗户关好了吗
+词组保护	-	ruguochongxinanzhuanghaixuyaodengluzhanghaoma	如果重新安装还需要登录账号吗
+词组保护	-	yinherili	银河日历
+词组保护	-	xiaomanyuebao	小满月报

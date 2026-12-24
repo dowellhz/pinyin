@@ -149,6 +149,16 @@ int main(int argc, char **argv) {
         smart.waitForScores=YES;
         NSArray<Candidate *> *result=[smart rank:base input:@"bianyi" context:@"病毒发生了"];
         assert([result.firstObject.text isEqual:@"变异"] && result.count==base.count);
+        // A two-syllable reading can depend on the first character too.
+        NSArray<Candidate *> *lamps=[e lookup:@"diandeng"];
+        NSArray<NSString *> *texts=[lamps valueForKey:@"text"];
+        assert([texts containsObject:@"电灯"] && [texts containsObject:@"点灯"]);
+        for (Candidate *item in lamps) if ([item.text isEqual:@"巅峰"]) assert(item.corrected);
+        for (NSArray *pair in @[@[@"打开房间的",@"电灯"], @[@"古人天黑以后会",@"点灯"]]) {
+            NSArray<Candidate *> *chosen=[smart rank:lamps input:@"diandeng" context:pair[0]];
+            assert([chosen.firstObject.text isEqual:pair[1]]);
+            assert(!chosen.firstObject.corrected && chosen.firstObject.consumed==8);
+        }
         NSString *longKey=@"chachadaimayounaxiexuyaoyouhua";
         NSString *expected=@"查查代码有哪些需要优化";
         NSArray *readings=[e sentenceAlternatives:longKey];
@@ -157,9 +167,14 @@ int main(int argc, char **argv) {
         assert(![e sentenceAlternatives:@"jcyx"].count);
         assert(![e sentenceAlternatives:[@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0]].count);
         checkSentence(e,smart,longKey,expected,expected);
+        checkSentence(e,smart,@"chuanghuguanhaolema",@"窗户关好了吗",@"窗户关好了吗");
+        NSString *login=@"如果重新安装还需要登录账号吗";
+        checkSentence(e,smart,@"ruguochongxinanzhuanghaixuyaodengluzhanghaoma",login,login);
+        checkSentence(e,smart,@"yinherili",@"银河日历",@"银河日历");
+        checkSentence(e,smart,@"xiaomanyuebao",@"小满月报",@"小满月报");
         checkSentence(e,smart,@"xuyaoyoushijian",@"需要有时间",@"需要有时间");
-        checkSentence(e,smart,@"jcyx",@"轿车一下",@"检查一下");
-        checkSentence(e,smart,@"qbwjcyx",@"请帮我轿车一下",@"请帮我检查一下");
+        checkSentence(e,smart,@"jcyx",@"检查一下",@"检查一下");
+        checkSentence(e,smart,@"qbwjcyx",@"请帮我检查一下",@"请帮我检查一下");
         checkSentence(e,smart,@"kyxm",@"开源项目",@"开源项目");
         checkSentence(e,smart,@"bingdufashenglebianyi",@"病毒发生了编译",@"病毒发生了变异");
         checkSentence(e,smart,@"zhezhongbingdufashenglebianyi",@"这种病毒发生了编译",@"这种病毒发生了变异");

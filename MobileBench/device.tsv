@@ -1,0 +1,21 @@
+# 复制本表，每台设备、每款输入法各填一份。第二列为多次测量值，以空格分隔。未测保留 - 。
+# 设备、系统、输入法及版本、键盘布局、联网状态、握持、配置和日期写在注释中
+# 时间为毫秒，建议用慢动作视频或原生事件测量
+wake_ms	-
+candidate_ms	-
+commit_ms	-
+memory_mib	-
+battery_pct_30m	-
+learn_trials	-
+# 1 至 5 分
+comfort_5	-
+control_5	-
+# 以下各项每次通过填 1，失败填 0，未测保留 -
+no_lost_text	-
+no_crash	-
+no_stuck	-
+secret_safe	-
+erase_ok	-
+offline_ok	-
+readable	-
+accessible	-

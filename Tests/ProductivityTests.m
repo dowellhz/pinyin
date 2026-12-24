@@ -131,6 +131,9 @@ int main(int argc, const char **argv) {
            @"zhonguo":@"中国", @"zhongugo":@"中国", @"wojintianxiangqubeijing":@"我今天想去北京",
            @"beijing":@"北京", @"shanghai":@"上海", @"claude":@"Claude",@"github":@"GitHub",@"python":@"Python",@"hello":@"hello",
            @"wozaiyongclaude":@"我在用Claude",@"woyongcodex":@"我用Codex",
+           @"chakanip":@"查看IP", @"diaoyongapi":@"调用API", @"chakanlog":@"查看log",
+           @"peizhivpn":@"配置VPN", @"tijiaopr":@"提交PR", @"chakanpng":@"查看PNG",
+           @"shoujisimka":@"手机SIM卡", @"yongwomen":@"用我们", @"cdbao":@"充电宝",
            @"wozaibeijing":@"我在北京",@"women":@"我们",@"woaini":@"我爱你",
            @"nihaoshijie":@"你好世界",@"wozaiyongClaude":@"我在用Claude"};
         for (NSString *key in examples) {
@@ -143,6 +146,7 @@ int main(int argc, const char **argv) {
         assert([[[e lookup:@"women"] valueForKey:@"text"] containsObject:@"women"]);
         e.disableEnglish=YES;
         assert(![[[e lookup:@"github"] valueForKey:@"text"] containsObject:@"GitHub"]);
+        assert(![[[e lookup:@"chakanip"] valueForKey:@"text"] containsObject:@"查看IP"]);
         e.disableEnglish=NO;
         Session *s=[[Session alloc] initWithEngine:e];
         NSURL *file=[NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];

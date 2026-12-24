@@ -1,5 +1,9 @@
 #import "Engine.h"
 
+typedef NS_ENUM(NSInteger, WordPreference) {
+    WordLower = -1, WordDefault = 0, WordPin = 1, WordForget = 2
+};
+
 // One bounded, local store per process. Only Session supplies confirmed choices.
 @interface LearnedWords : NSObject
 @property(nonatomic) BOOL paused;
@@ -9,5 +13,11 @@
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input;
 - (void)record:(NSDictionary<NSString *,NSString *> *)entries;
 - (NSArray<NSString *> *)frequentPhrases;
+- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input
+                   application:(NSString *)app previous:(NSString *)previous;
+- (void)record:(NSDictionary<NSString *,NSString *> *)entries code:(NSString *)code
+   application:(NSString *)app previous:(NSString *)previous;
+- (NSString *)predictionAfter:(NSString *)word application:(NSString *)app;
+- (BOOL)setPreference:(WordPreference)action code:(NSString *)code word:(NSString *)word;
 - (BOOL)erase;
 @end

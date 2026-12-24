@@ -12,6 +12,13 @@ static SmartRanker *smart;
 static LearnedWords *learning;
 static InputModes *modes;
 static QuickText *shortcuts;
+static BOOL predictions;
+
+static NSURL *vocabularyFile(void) {
+    NSURL *dir=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                  inDomains:NSUserDomainMask].firstObject;
+    return [dir URLByAppendingPathComponent:@"QingPin/vocabulary.tsv"];
+}
 
 static NSRect caretFor(id<IMKTextInput> client) {
     NSRect caret=NSZeroRect;
@@ -80,8 +87,11 @@ static __weak QingInputController *owner;
 - (void)activateServer:(id)sender {
     [super activateServer:sender];
     [_session resetContext];
+    [_session breakPhrase];
     [_shift cancel];
-    [modes enter:NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier];
+    _session.application=NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
+    _session.predictionsEnabled=predictions;
+    [modes enter:_session.application];
 }
 - (void)addOption:(NSString *)title menu:(NSMenu *)menu action:(SEL)action checked:(BOOL)value {
     NSMenuItem *item=[menu addItemWithTitle:title action:action keyEquivalent:@""];
@@ -104,6 +114,36 @@ static __weak QingInputController *owner;
 - (void)toggleApps:(id)sender { modes.remember=!modes.remember; }
 - (void)resetApps:(id)sender { [modes forget]; }
 - (void)editPhrases:(id)sender { if (![shortcuts edit]) NSBeep(); }
+- (void)togglePredictions:(id)sender {
+    predictions=!predictions;
+    [NSUserDefaults.standardUserDefaults setBool:predictions forKey:@"PredictNext"];
+    _session.predictionsEnabled=predictions;
+    if (_session.predicting) [self hidePalettes];
+}
+- (void)editVocabulary:(id)sender {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *file=vocabularyFile();
+    if (![fm fileExistsAtPath:file.path]) {
+        NSString *example=@"# 每行写词语、制表符和逐字拼音。去掉示例开头的 # 即可启用。保存后在轻拼菜单中点重新加载。\n#轻拼助手\tqing pin zhu shou\n";
+        if (![fm createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES
+                            attributes:@{NSFilePosixPermissions:@0700} error:nil] ||
+            ![[example dataUsingEncoding:NSUTF8StringEncoding] writeToURL:file
+                        options:NSDataWritingWithoutOverwriting error:nil]) { NSBeep(); return; }
+    }
+    NSURL *editor=[NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.TextEdit"];
+    if (!editor) { NSBeep(); return; }
+    [NSWorkspace.sharedWorkspace openURLs:@[file] withApplicationAtURL:editor
+         configuration:NSWorkspaceOpenConfiguration.configuration completionHandler:nil];
+}
+- (void)reloadVocabulary:(id)sender {
+    NSError *error=nil;
+    if (![engine loadVocabulary:vocabularyFile() error:&error]) {
+        NSAlert *alert=[NSAlert new];
+        alert.messageText=@"未更新扩展词库";
+        alert.informativeText=error.localizedDescription ?: @"请先编辑扩展词库。";
+        [alert runModal];
+    }
+}
 - (void)toggleHistory:(id)sender {
     shortcuts.historyEnabled=!shortcuts.historyEnabled;
     [NSUserDefaults.standardUserDefaults setBool:shortcuts.historyEnabled forKey:@"ClipboardHistory"];
@@ -125,6 +165,11 @@ static __weak QingInputController *owner;
     [self addOption:@"剪贴板历史（内存中最近 12 条）" menu:menu action:@selector(toggleHistory:) checked:shortcuts.historyEnabled];
     if (shortcuts.historyEnabled) [menu addItemWithTitle:@"清空剪贴板历史" action:@selector(clearHistory:) keyEquivalent:@""].target=self;
     [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"编辑扩展词库…" action:@selector(editVocabulary:) keyEquivalent:@""].target=self;
+    NSString *reload=[NSString stringWithFormat:@"重新加载扩展词库（%lu 条）",(unsigned long)engine.vocabularyCount];
+    [menu addItemWithTitle:reload action:@selector(reloadVocabulary:) keyEquivalent:@""].target=self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [self addOption:@"下一词联想（Tab 接受）" menu:menu action:@selector(togglePredictions:) checked:predictions];
     if (smart) [self addOption:@"智能选词" menu:menu action:@selector(toggleSmart:) checked:smart.enabled];
     NSMenuItem *corrections = [menu addItemWithTitle:@"拼音纠错" action:@selector(toggleCorrections:) keyEquivalent:@""];
     corrections.target = self;
@@ -139,6 +184,7 @@ static __weak QingInputController *owner;
     return menu;
 }
 - (void)toggleSmart:(id)sender {
+    if (_session.predicting) [self hidePalettes];
     smart.enabled=!smart.enabled;
     [_session resetContext];
     [NSUserDefaults.standardUserDefaults setBool:!smart.enabled forKey:@"DisableSmartRanking"];
@@ -149,18 +195,21 @@ static __weak QingInputController *owner;
 }
 - (void)toggleLearning:(id)sender {
     if (!learning) { NSBeep(); return; }
+    if (_session.predicting) [self hidePalettes];
     learning.paused = !learning.paused;
     [NSUserDefaults.standardUserDefaults setBool:learning.paused forKey:@"PauseLearning"];
     [_session resetContext];
     [_session breakPhrase];
 }
 - (void)resetLearning:(id)sender {
+    if (_session.predicting) [self hidePalettes];
     if (![learning erase]) NSBeep();
     [_session resetContext];
     [_session breakPhrase];
 }
 - (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown | NSEventMaskFlagsChanged; }
 - (void)hidePalettes {
+    [_session dismissPrediction];
     [_assistant cancel];
     _assistant = nil;
     if (owner == self) {
@@ -198,6 +247,27 @@ static __weak QingInputController *owner;
     }
     if (_assistant == bar) [self showCandidates:client];
 }
+- (void)manageWord:(NSMenuItem *)sender {
+    if (owner!=self || _assistant || IsSecureEventInputEnabled()) return;
+    NSUInteger index=[_session.items indexOfObjectIdenticalTo:sender.representedObject];
+    if (index==NSNotFound || ![_session manage:index action:sender.tag]) { NSBeep(); return; }
+    [self showCandidates:self.client];
+}
+
+- (NSMenu *)wordMenu:(NSInteger)index {
+    if (_assistant || owner!=self || IsSecureEventInputEnabled() || ![_session canManage:index]) return nil;
+    NSMenu *menu=[NSMenu new];
+    NSArray *titles=@[@"置顶", @"降低排序", @"恢复默认排序", @"删除这条学习记录"];
+    WordPreference actions[]={WordPin,WordLower,WordDefault,WordForget};
+    for (NSUInteger i=0;i<titles.count;i++) {
+        NSMenuItem *entry=[menu addItemWithTitle:titles[i] action:@selector(manageWord:) keyEquivalent:@""];
+        entry.target=self;
+        entry.tag=actions[i];
+        entry.representedObject=_session.items[index];
+    }
+    return menu;
+}
+
 - (void)showCandidates:(id<IMKTextInput>)client {
     id<CandidateSource> source = _assistant ? (id<CandidateSource>)_assistant : _session;
     if (!source.items.count || !client) {
@@ -217,6 +287,11 @@ static __weak QingInputController *owner;
             return;
         }
         Session *s = controller->_session;
+        if (IsSecureEventInputEnabled()) { [controller hidePalettes]; return; }
+        if (s.predicting) {
+            [s prepareContextIn:controller.client];
+            if (!s.predicting) { [controller hidePalettes]; return; }
+        }
         if (index == PreviousPage || index == NextPage) {
             [s turnPage:index == PreviousPage ? -1 : 1];
         } else if (![s choose:s.pageStart + index]) {
@@ -226,6 +301,20 @@ static __weak QingInputController *owner;
         }
         [controller showCandidates:controller.client];
     }];
+    if (_session.predicting && !_assistant) {
+        Candidate *hint=_session.items.firstObject;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+            QingInputController *controller=weakSelf;
+            if (controller && owner==controller && controller->_session.items.firstObject==hint)
+                [controller hidePalettes];
+        });
+    } else if (!_assistant) {
+        CandidateStrip *strip=(CandidateStrip *)panel.contentView;
+        strip.candidateMenu=^NSMenu *(NSInteger index) {
+            QingInputController *controller=weakSelf;
+            return controller ? [controller wordMenu:controller->_session.pageStart+index] : nil;
+        };
+    }
 }
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
@@ -234,7 +323,7 @@ static __weak QingInputController *owner;
         [_shift cancel];
         [_session resetContext];
         [_session breakPhrase];
-        if (_assistant || _session.raw.length) { [_session clear]; [self hidePalettes]; }
+        if (owner==self || _assistant || _session.raw.length) { [_session clear]; [self hidePalettes]; }
         return NO;
     }
     if (event.type==NSEventTypeFlagsChanged) {
@@ -290,8 +379,11 @@ static __weak QingInputController *owner;
     }
     // Outside the explicit AI shortcut, English mode leaves all keys to the client.
     if (modes.useEnglish) return NO;
+    BOOL hadPrediction=_session.predicting;
+    _session.predictionsEnabled=predictions;
     [_session prepareContextIn:sender];
     if (![_session key:key characters:event.characters flags:flags]) {
+        if (hadPrediction) [self hidePalettes];
         [_session resetContext];
         return NO;
     }
@@ -353,14 +445,20 @@ int main(int argc, const char **argv) {
             engine.disableCorrections = [NSUserDefaults.standardUserDefaults boolForKey:@"DisableCorrections"];
             smart=[[SmartRanker alloc] initWithContents:[bundle.bundlePath stringByAppendingPathComponent:@"Contents"]];
             smart.enabled=![NSUserDefaults.standardUserDefaults boolForKey:@"DisableSmartRanking"];
+            predictions=[NSUserDefaults.standardUserDefaults boolForKey:@"PredictNext"];
+            if ([NSFileManager.defaultManager fileExistsAtPath:vocabularyFile().path])
+                [engine loadVocabulary:vocabularyFile() error:nil];
             learning = [LearnedWords localStore];
             learning.paused = [NSUserDefaults.standardUserDefaults boolForKey:@"PauseLearning"];
         }
         [NSApplication sharedApplication];
+        // The legacy IMK backend also derives a connection name from the bundle ID.
+        NSString *identifier=check ? [bundle.bundleIdentifier stringByAppendingString:@".check"] : bundle.bundleIdentifier;
         __attribute__((objc_precise_lifetime)) IMKServer *server =
-            [[IMKServer alloc] initWithName:name bundleIdentifier:bundle.bundleIdentifier];
+            [[IMKServer alloc] initWithName:name bundleIdentifier:identifier];
         if (!server) return 2;
         if (check) {
+            [NSApp finishLaunching];
             measure("server");
             if (!NSScreen.mainScreen) return 77;
             @autoreleasepool {
@@ -374,7 +472,22 @@ int main(int argc, const char **argv) {
                 panel = [Panel new];
                 [panel show:s near:NSMakeRect(100,200,1,20) onClick:nil];
                 [panel display];
+                BOOL visible=NO;
+                for (int attempt=0; attempt<20 && !visible; ++attempt) {
+                    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
+                    [NSApp updateWindows];
+                    NSArray<NSDictionary *> *info=CFBridgingRelease(CGWindowListCopyWindowInfo(
+                        kCGWindowListOptionOnScreenOnly,kCGNullWindowID));
+                    for (NSDictionary *window in info) {
+                        if ([window[(__bridge NSString *)kCGWindowNumber] integerValue]==panel.windowNumber) {
+                            visible=YES;
+                            break;
+                        }
+                    }
+                }
                 [panel orderOut:nil];
+                if (!visible) { fputs("Candidate window hidden\n",stderr); return 4; }
+                puts("Candidate window visible");
             }
             measure("after panel");
             return 0;

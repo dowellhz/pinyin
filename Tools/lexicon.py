@@ -137,6 +137,10 @@ def aliases(parts):
     else:
         yield ''.join(p[0] for p in parts)
         yield parts[0][0] + ''.join(parts[1:])
+        if len(parts) >= 3:
+            # Both ends can be fully spelled, e.g. shujk and sjku.
+            yield parts[0] + ''.join(p[0] for p in parts[1:])
+            yield ''.join(p[0] for p in parts[:-1]) + parts[-1]
         for i in range(1, len(parts[-1])):
             yield ''.join(parts[:-1]) + parts[-1][:i]
 
@@ -168,11 +172,57 @@ def build(output, local, imports):
     for word, parts, freq in base + list(read_tsv(ROOT / 'Data/phrases.tsv')):
         known[word] = parts
         add(word, parts, freq, True)
+    # Productive verb + 一下 collocations also work in longer requests.
+    # Index the aliases up front so no extra search runs on the typing path.
+    for verb in ('检查 确认 修改 测试 保存 查看 试用 关注 更新 安装 部署 解释 优化 '
+                 '整理 翻译 处理 修复 审查 分析 研究 验证 同步 调整 看 改 查 发 试').split():
+        parts = known.get(verb)
+        if parts:
+            add(verb + '一下', parts + ('yi', 'xia'), 155000, True)
+    for word, parts, weight in read_tsv(ROOT / 'Data/places.tsv'):
+        known[word] = parts
+        add(word, parts, weight, True)
+
+    # Store only the three short forms of productive combinations. In
+    # particular, don't change segmentation or weights of full sentences.
+    def combine(left, right):
+        for a in left.split():
+            for b in right.split():
+                parts = sound_for(a, known) + sound_for(b, known)
+                initials = ''.join(s[0] for s in parts)
+                for alias in (initials, parts[0] + initials[1:], initials[:-1] + parts[-1]):
+                    choices = short[alias]
+                    choices[a+b] = min(choices.get(a+b, 65535), 780)
+
+    combine('我 你 他 她 我们 你们 大家', '到家了 出发了 知道了 在哪里 在干嘛 在干什么 先走了 马上就到 还在路上')
+    combine('你 你们 大家', '吃饭了吗 下班了吗 到了吗 有空吗 有时间吗')
+    combine('今天 明天 后天 周末 上午 下午 晚上 下周 明天上午 明天下午',
+            '去哪里 几点见 几点出发 一起吃饭 有时间吗 有安排吗 可以吗 再聊 再约')
+    combine('现在 晚点 这样 明天 今天 下次', '可以吗 方便吗 怎么办 有空吗')
+    combine('可以 能不能', '帮我吗 帮忙吗')
+    combine('可以 能不能 麻烦 请 帮忙', '查一下 看一下 试一下 确认一下 检查一下 发一下')
+    combine('重新 再次 确认 取消', '发送 提交 安装 下载 登录 支付 预约')
+    combine('确认 已经 尚未 是否', '收到 完成 提交 发货 付款')
+    combine('什么时候 几点', '出发 到达 上班 下班 开始 结束 回来 回家')
+    combine('这个 那个', '多少钱 怎么用 怎么办')
+    combine('一共 总共', '多少钱 多少人 多少次')
+    combine('我想 我们想 大家想', '请个假 出去玩 喝咖啡 休息一下 去旅行')
+    for day in '一二三四五六日':
+        combine('上周 这周 下周', day+'上午 '+day+'下午')
+    combine('软件 系统 应用 版本', '更新 升级 设置 信息 管理 测试')
+    combine('查看 自动 关闭 手动 立即', '更新 同步 下载 备份')
+    combine('检查', '更新 版本 网络 连接')
+
     # Domain entries are full-spelling only. Keep them out of the short
     # candidate lists and use their verified readings before guessing locally.
     for word, parts, freq in read_tsv(ROOT / 'Data/domains.tsv'):
         known.setdefault(word, parts)
         add(word, parts, freq)
+    # Keep the second tier out of the abbreviation and one-edit indexes.
+    # A small prior lets the local model recover homophones without giving
+    # these words the same standing as a high-frequency spelling.
+    for word, parts, freq in read_tsv(ROOT / 'Data/common.tsv'):
+        add(word, parts, min(600, freq // 50))
     print('基础字词', len(rows), flush=True)
     if local:
         for name in ('sys.dic', 'supplement.dic'):
@@ -206,6 +256,11 @@ def build(output, local, imports):
     for alias, words in short.items():
         for word, cost in sorted(words.items(), key=lambda x: x[1])[:16]:
             rows[('~'+alias, word)] = (cost, 0)
+    # Two private key namespaces, unreachable from parse(). Store only the
+    # components, never the Cartesian product. Third column is preference order.
+    for marker, source in (('{', 'surnames'), ('|', 'given')):
+        for word, parts, order in read_tsv(ROOT / ('Data/' + source + '.tsv')):
+            rows[(marker + ''.join(parts), word)] = (order, 0)
     ordered = sorted((key, cost, word, mask) for (key, word), (cost, mask) in rows.items())
     with output.open('wb') as f:
         f.write(struct.pack('<4sI', b'QPY1', len(ordered)))
