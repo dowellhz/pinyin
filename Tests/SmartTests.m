@@ -57,6 +57,30 @@ static void load(SmartRanker *smart) {
     assert(smart.ready);
 }
 
+static void checkSentence(Engine *engine, SmartRanker *smart, NSString *key,
+                          NSString *original, NSString *expected) {
+    NSArray<Candidate *> *base=[engine lookup:key];
+    assert([base.firstObject.text isEqual:original]);
+    Session *s=[[Session alloc] initWithEngine:engine];
+    s.ranker=smart;
+    Editor *doc=[Editor new];
+    type(s,doc,key);
+    // On a deadline fallback, retype only the final letter.
+    for (int i=0; i<2 && ![original isEqual:expected] &&
+         [s.items.firstObject.text isEqual:original]; ++i) {
+        [NSThread sleepForTimeInterval:0.02];
+        assert([s key:kVK_Delete characters:@"" flags:0]);
+        [s deliverTo:(id<IMKTextInput>)doc];
+        type(s,doc,[key substringFromIndex:key.length-1]);
+    }
+    assert(!s.context.length && [s.items.firstObject.text isEqual:expected]);
+    assert(s.items.firstObject.consumed==key.length && s.items.count==base.count);
+    assert([[s.items valueForKey:@"text"] containsObject:original]);
+    type(s,doc,@" ");
+    assert([s.commit isEqual:expected] && !s.raw.length && !doc.marked);
+    assert([s.context isEqual:expected]);
+}
+
 // Optional local evaluation from a TSV of group, preceding text, input, expected.
 static void compare(Engine *e, SmartRanker *smart, NSString *file) {
     NSString *rows=[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
@@ -112,6 +136,9 @@ int main(int argc, char **argv) {
         }
         assert([result.firstObject.text isEqual:@"变异"] && result.count==base.count);
         checkDeadline(smart,base);
+        checkSentence(e,smart,@"bingdufashenglebianyi",@"病毒发生了编译",@"病毒发生了变异");
+        checkSentence(e,smart,@"zhezhongbingdufashenglebianyi",@"这种病毒发生了编译",@"这种病毒发生了变异");
+        checkSentence(e,smart,@"daimabianyi",@"代码编译",@"代码编译");
         assert([smart rank:base input:@"bianyi" context:@""]==base);
         assert([smart rank:base input:@"BianYi" context:@"病毒发生了"]==base);
         assert([smart rank:base input:@"bi'anyi" context:@"病毒发生了"]==base);
@@ -156,6 +183,8 @@ int main(int argc, char **argv) {
         assert(!s.context.length);
         [s recordCommit:@"中文" at:0];
         smart.enabled=NO;
+        NSArray *sentence=[e lookup:@"bingdufashenglebianyi"];
+        assert([smart rank:sentence input:@"bingdufashenglebianyi" context:@""]==sentence);
         assert([smart rank:base input:@"bianyi" context:@"病毒发生了"]==base);
         load(smart);
         assert(!s.context.length);

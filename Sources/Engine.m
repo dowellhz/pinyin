@@ -72,15 +72,16 @@ static NSString *word(const Row *row) {
                                   length:row->textSize encoding:NSUTF8StringEncoding];
 }
 
-static void append(NSMutableArray<Candidate *> *list, NSString *text, NSUInteger used) {
-    if (!text.length) return;
+static Candidate *append(NSMutableArray<Candidate *> *list, NSString *text, NSUInteger used) {
+    if (!text.length) return nil;
     for (Candidate *c in list) {
-        if ([c.text isEqualToString:text]) return;
+        if ([c.text isEqualToString:text]) return nil;
     }
     Candidate *c = [Candidate new];
     c.text = text;
     c.consumed = used;
     [list addObject:c];
+    return c;
 }
 
 - (void)collect:(Matches)range used:(int)used into:(NSMutableArray *)out limit:(NSUInteger)limit {
@@ -422,7 +423,7 @@ static const Rule rules[] = {
         }
     }
     NSMutableArray *out = [NSMutableArray array];
-    if (path.best[n]) append(out, sentence(&path, n), rawEnd[n]);
+    Candidate *best = path.best[n] ? append(out, sentence(&path, n), rawEnd[n]) : nil;
     [self collect:path.heads[n] used:rawEnd[n] into:out limit:256];
     if (path.best[n] && out.count < PageSize) {
         NSString *prefix = sentence(&path, path.prev[n]);
@@ -432,7 +433,12 @@ static const Rule rules[] = {
             const Row *r = [self row:i];
             if (!r || (r->breaks & tail.required) != tail.required) continue;
             NSString *part = word(r);
-            if (part) append(out, [prefix stringByAppendingString:part], rawEnd[n]);
+            if (!part) continue;
+            Candidate *alternative = append(out, [prefix stringByAppendingString:part], rawEnd[n]);
+            if (full && prefix.length && alternative) {
+                best.sentencePrefixLength = prefix.length;
+                alternative.sentencePrefixLength = prefix.length;
+            }
         }
     }
     // The best word already knows its syllable boundaries. Put cuts there

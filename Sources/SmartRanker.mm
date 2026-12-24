@@ -158,8 +158,45 @@ static NSArray *complete(NSArray<Candidate *> *list, NSUInteger length, NSUInteg
     return a;
 }
 
+static NSUInteger bestIndex(NSArray<NSNumber *> *scores) {
+    NSUInteger best=0;
+    for (NSUInteger i=1; i<scores.count; ++i)
+        if (scores[i].floatValue>scores[best].floatValue) best=i;
+    return best;
+}
+
+// Use the decoder's word boundary, not the longest common string: e.g. two
+// homophones might also share the first character of the ambiguous word.
+static NSArray<Candidate *> *rankTails(LocalRank *model, NSString *context,
+                                       NSArray<Candidate *> *list) {
+    Candidate *first=list.firstObject;
+    NSUInteger cut=first.sentencePrefixLength;
+    if (cut>=first.text.length) return list;
+    NSString *prefix=[first.text substringToIndex:cut];
+    NSMutableArray<Candidate *> *choices=[NSMutableArray array];
+    NSMutableArray<NSString *> *tails=[NSMutableArray array];
+    for (Candidate *item in list) {
+        if (item.sentencePrefixLength!=cut || item.consumed!=first.consumed ||
+            ![item.text hasPrefix:prefix] || item.text.length!=first.text.length) continue;
+        NSString *tail=[item.text substringFromIndex:cut];
+        if (!han(tail)) continue;
+        [choices addObject:item];
+        [tails addObject:tail];
+    }
+    if (choices.count<2 || choices.firstObject!=first) return list;
+    NSArray<NSNumber *> *scores=[model scores:tails context:[context stringByAppendingString:prefix]];
+    if (scores.count!=choices.count) return list;
+    NSUInteger best=bestIndex(scores);
+    if (!best || scores[best].doubleValue-scores[0].doubleValue<0.2) return list;
+    NSMutableArray *ranked=[list mutableCopy];
+    [ranked removeObjectIdenticalTo:choices[best]];
+    [ranked insertObject:choices[best] atIndex:0];
+    return ranked;
+}
+
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
                                     NSString *key, NSArray<Candidate *> *list) {
+    if (list.firstObject.sentencePrefixLength) return rankTails(model,context,list);
     NSString *first=list.firstObject.text;
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithArray:complete(list,key.length,16,NO)];
     if (pool.count<2 || ![pool.firstObject isEqual:first]) return list;
@@ -196,9 +233,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     if (!context.length && !sameHead) return list;
     NSArray<NSNumber *> *scores=[model scores:pool.array context:context];
     if (scores.count!=pool.count) return list;
-    NSUInteger best=0;
-    for (NSUInteger i=1; i<scores.count; i++)
-        if (scores[i].floatValue>scores[best].floatValue) best=i;
+    NSUInteger best=bestIndex(scores);
     if (!best) return list;
 
     // A new abbreviation without context can enter at #2 only. Never change
@@ -294,8 +329,10 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     if (!_enabled || !key.length) return items;
     if (_started) [self resetIdleTimer];
     else [self warmUp];
-    if (!self.ready || items.count<2 || key.length>24 ||
-        (!context.length && (key.length<4 || key.length>8)) ||
+    if (!items.firstObject.sentencePrefixLength) {
+        if (key.length>24 || (!context.length && (key.length<4 || key.length>8))) return items;
+    }
+    if (!self.ready || items.count<2 || key.length>MaxInput ||
         items.firstObject.consumed!=key.length || !han(items.firstObject.text) ||
         [key rangeOfCharacterFromSet:NSCharacterSet.lowercaseLetterCharacterSet.invertedSet].location!=NSNotFound)
         return items;

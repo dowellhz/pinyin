@@ -145,6 +145,19 @@ func test() -> Int32 {
             return 18
         }
         print("Smart ranking qingbangwo + jcyx PASS")
+        text.string = ""
+        // No intermediate commits. A single space must accept the entire sentence.
+        let letters = codes.merging(["b":11,"g":5,"d":2,"u":32,"f":3,"e":14,"l":37,"y":16]) { a, _ in a }
+        for key in "bingdufashenglebianyi " {
+            guard app.isActive, window.isKeyWindow, let code = letters[key],
+                  let cg = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true) else { return 19 }
+            cg.flags = []
+            guard let event = NSEvent(cgEvent:cg) else { return 19 }
+            text.keyDown(with:event)
+            waitForInput(0.08)
+        }
+        print("Smart ranking bingdufashenglebianyi", text.string)
+        guard text.string == "病毒发生了变异", !text.hasMarkedText() else { return 20 }
     }
     return 0
 }

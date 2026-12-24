@@ -5,6 +5,8 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 @interface Candidate : NSObject
 @property(nonatomic, copy) NSString *text;
 @property(nonatomic) NSUInteger consumed;
+// UTF-16 length of the decoded prefix shared by exact full-pinyin tail alternatives.
+@property(nonatomic) NSUInteger sentencePrefixLength;
 @end
 
 @interface Engine : NSObject
