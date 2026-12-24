@@ -8,6 +8,7 @@
 
 static Engine *engine;
 static Panel *panel;
+static SmartRanker *smart;
 static LearnedWords *learning;
 static InputModes *modes;
 static QuickText *shortcuts;
@@ -71,12 +72,14 @@ static __weak QingInputController *owner;
     if ((self = [super initWithServer:server delegate:delegate client:client]))
         _session = [[Session alloc] initWithEngine:engine];
     _session.learning = learning;
+    _session.ranker = smart;
     _session.quickText = shortcuts;
     _shift=[ShiftTap new];
     return self;
 }
 - (void)activateServer:(id)sender {
     [super activateServer:sender];
+    [_session resetContext];
     [_shift cancel];
     [modes enter:NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier];
 }
@@ -87,6 +90,7 @@ static __weak QingInputController *owner;
 }
 - (void)changeLanguage:(id)sender {
     if (_session.raw.length) [_session finishIn:self.client];
+    [_session resetContext];
     [_session breakPhrase];
     [self hidePalettes];
     modes.useEnglish=!modes.useEnglish;
@@ -121,6 +125,7 @@ static __weak QingInputController *owner;
     [self addOption:@"剪贴板历史（内存中最近 12 条）" menu:menu action:@selector(toggleHistory:) checked:shortcuts.historyEnabled];
     if (shortcuts.historyEnabled) [menu addItemWithTitle:@"清空剪贴板历史" action:@selector(clearHistory:) keyEquivalent:@""].target=self;
     [menu addItem:NSMenuItem.separatorItem];
+    if (smart) [self addOption:@"智能选词" menu:menu action:@selector(toggleSmart:) checked:smart.enabled];
     NSMenuItem *corrections = [menu addItemWithTitle:@"拼音纠错" action:@selector(toggleCorrections:) keyEquivalent:@""];
     corrections.target = self;
     corrections.state = engine.disableCorrections ? NSControlStateValueOff : NSControlStateValueOn;
@@ -133,6 +138,11 @@ static __weak QingInputController *owner;
     reset.submenu = confirmation;
     return menu;
 }
+- (void)toggleSmart:(id)sender {
+    smart.enabled=!smart.enabled;
+    [_session resetContext];
+    [NSUserDefaults.standardUserDefaults setBool:!smart.enabled forKey:@"DisableSmartRanking"];
+}
 - (void)toggleCorrections:(id)sender {
     engine.disableCorrections = !engine.disableCorrections;
     [NSUserDefaults.standardUserDefaults setBool:engine.disableCorrections forKey:@"DisableCorrections"];
@@ -141,10 +151,12 @@ static __weak QingInputController *owner;
     if (!learning) { NSBeep(); return; }
     learning.paused = !learning.paused;
     [NSUserDefaults.standardUserDefaults setBool:learning.paused forKey:@"PauseLearning"];
+    [_session resetContext];
     [_session breakPhrase];
 }
 - (void)resetLearning:(id)sender {
     if (![learning erase]) NSBeep();
+    [_session resetContext];
     [_session breakPhrase];
 }
 - (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown | NSEventMaskFlagsChanged; }
@@ -220,6 +232,8 @@ static __weak QingInputController *owner;
     if (!sender) return NO;
     if (IsSecureEventInputEnabled()) {
         [_shift cancel];
+        [_session resetContext];
+        [_session breakPhrase];
         if (_assistant || _session.raw.length) { [_session clear]; [self hidePalettes]; }
         return NO;
     }
@@ -236,6 +250,7 @@ static __weak QingInputController *owner;
         NSEventModifierFlagControl | NSEventModifierFlagOption);
     if (modes.useEnglish && _session.raw.length) [self commitComposition:sender];
     if (!_session.raw.length && key == kVK_ANSI_Semicolon && modifiers == NSEventModifierFlagControl) {
+        [_session resetContext];
         [_session breakPhrase];
         if (_assistant) [self hidePalettes];
         else {
@@ -275,7 +290,11 @@ static __weak QingInputController *owner;
     }
     // Outside the explicit AI shortcut, English mode leaves all keys to the client.
     if (modes.useEnglish) return NO;
-    if (![_session key:key characters:event.characters flags:flags]) return NO;
+    [_session prepareContextIn:sender];
+    if (![_session key:key characters:event.characters flags:flags]) {
+        [_session resetContext];
+        return NO;
+    }
     [_session deliverTo:sender];
     [self showCandidates:sender];
     return YES;
@@ -332,6 +351,8 @@ int main(int argc, const char **argv) {
         if (!check) {
             engine.disableEnglish=[NSUserDefaults.standardUserDefaults boolForKey:@"DisableEnglish"];
             engine.disableCorrections = [NSUserDefaults.standardUserDefaults boolForKey:@"DisableCorrections"];
+            smart=[[SmartRanker alloc] initWithContents:[bundle.bundlePath stringByAppendingPathComponent:@"Contents"]];
+            smart.enabled=![NSUserDefaults.standardUserDefaults boolForKey:@"DisableSmartRanking"];
             learning = [LearnedWords localStore];
             learning.paused = [NSUserDefaults.standardUserDefaults boolForKey:@"PauseLearning"];
         }

@@ -1,0 +1,151 @@
+#import "Client.h"
+#import <mach/mach.h>
+
+@interface Editor : NSObject
+@property(nonatomic) NSUInteger cursor;
+@property(nonatomic) NSUInteger marked;
+@property(nonatomic) BOOL selection;
+@end
+@implementation Editor
+- (NSRange)markedRange { return NSMakeRange(self.cursor,self.marked); }
+- (NSRange)selectedRange { return NSMakeRange(self.cursor,self.selection ? 1 : 0); }
+- (void)insertText:(NSString *)text replacementRange:(NSRange)range {
+    assert(range.location==NSNotFound);
+    self.cursor+=text.length;
+    self.marked=0;
+}
+- (void)setMarkedText:(NSString *)text selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+    assert(selection.location==text.length && range.location==NSNotFound);
+    self.marked=text.length;
+}
+@end
+
+static void type(Session *s, Editor *editor, NSString *keys) {
+    for (NSUInteger i=0; i<keys.length; ++i) {
+        [s prepareContextIn:(id<IMKTextInput>)editor];
+        assert([s key:0 characters:[keys substringWithRange:NSMakeRange(i,1)] flags:0]);
+        [s deliverTo:(id<IMKTextInput>)editor];
+    }
+}
+
+// Hold the worker to force a real timeout and a second, busy lookup.
+static void checkDeadline(SmartRanker *smart, NSArray *base) {
+    dispatch_queue_t queue=[smart valueForKey:@"queue"];
+    dispatch_semaphore_t resume=dispatch_semaphore_create(0);
+    dispatch_async(queue,^{
+        dispatch_semaphore_wait(resume,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
+    });
+    for (int i=0; i<2; i++) assert([smart rank:base input:@"bianyi" context:@"病毒发生了"]==base);
+    dispatch_semaphore_signal(resume);
+    dispatch_sync(queue,^{});
+    assert([[[base firstObject] text] isEqual:@"编译"]);
+}
+
+static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
+static double footprint(void) {
+    struct task_vm_info info;
+    mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
+    assert(task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&info,&count)==KERN_SUCCESS);
+    return info.phys_footprint/1048576.;
+}
+static void load(SmartRanker *smart) {
+    smart.enabled=YES;
+    [smart warmUp];
+    double end=now()+5;
+    while (!smart.ready && now()<end) [NSThread sleepForTimeInterval:0.002];
+    assert(smart.ready);
+}
+
+// Optional local evaluation from a TSV of group, preceding text, input, expected.
+static void compare(Engine *e, SmartRanker *smart, NSString *file) {
+    NSString *rows=[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
+    assert(rows);
+    int base=0, ranked=0, total=0;
+    NSMutableArray *elapsed=[NSMutableArray array];
+    for (NSString *line in [rows componentsSeparatedByString:@"\n"]) @autoreleasepool {
+        if (!line.length || [line hasPrefix:@"#"]) continue;
+        NSArray *fields=[line componentsSeparatedByString:@"\t"];
+        assert(fields.count==4);
+        NSString *context=[fields[1] isEqual:@"-"] ? @"" : fields[1];
+        NSString *input=fields[2];
+        for (NSUInteger n=1;n<=input.length;n++) {
+            NSString *key=[input substringToIndex:n];
+            NSArray<Candidate *> *items=[e lookup:key];
+            double start=now();
+            NSArray<Candidate *> *result=[smart rank:items input:key context:context];
+            [elapsed addObject:@((now()-start)*1000)];
+            if (n==input.length) {
+                total++;
+                base+=[items.firstObject.text isEqual:fields[3]];
+                ranked+=[result.firstObject.text isEqual:fields[3]];
+            }
+        }
+    }
+    [elapsed sortUsingSelector:@selector(compare:)];
+    printf("Top 1 %d -> %d of %d, %lu keys, ranking p95 %.2f ms\n",
+           base,ranked,total,(unsigned long)elapsed.count,[elapsed[elapsed.count*95/100] doubleValue]);
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        assert(argc>=2);
+        NSString *contents=@(argv[1]);
+        Engine *e=[[Engine alloc] initWithPath:[contents stringByAppendingPathComponent:@"Resources/words.bin"]];
+        assert(e);
+        SmartRanker *smart=[[SmartRanker alloc] initWithContents:contents];
+        if (@available(macOS 13.4,*)) { assert(smart); }
+        else { assert(!smart); return 0; }
+        assert(![[SmartRanker alloc] initWithContents:@"/nonexistent"]);
+        NSArray<Candidate *> *base=[e lookup:@"bianyi"];
+        assert([base.firstObject.text isEqual:@"编译"]);
+        assert([smart rank:base input:@"bianyi" context:@"病毒发生了"]==base && !smart.ready);
+        double before=footprint();
+        load(smart);
+        for (int i=2;i<argc;i++) compare(e,smart,@(argv[i]));
+        NSArray<Candidate *> *result=[smart rank:base input:@"bianyi" context:@"病毒发生了"];
+        assert([result.firstObject.text isEqual:@"变异"] && result.count==base.count);
+        checkDeadline(smart,base);
+        assert([smart rank:base input:@"bianyi" context:@""]==base);
+        assert([smart rank:base input:@"BianYi" context:@"病毒发生了"]==base);
+        assert([smart rank:base input:@"bi'anyi" context:@"病毒发生了"]==base);
+        Session *s=[[Session alloc] initWithEngine:e];
+        s.ranker=smart;
+        Editor *doc=[Editor new];
+        type(s,doc,@"qingbangwo ");
+        assert([s.context isEqual:@"请帮我"]);
+        type(s,doc,@"jcyx");
+        assert([s.items.firstObject.text isEqual:@"检查一下"] && s.items.firstObject.consumed==4);
+        assert([[s.items valueForKey:@"text"] containsObject:@"轿车一下"]);
+        type(s,doc,@" ");
+        assert(!s.raw.length && [s.context isEqual:@"请帮我检查一下"]);
+        doc.cursor=0;
+        [s prepareContextIn:(id<IMKTextInput>)doc];
+        assert(!s.context.length);
+        type(s,doc,@"bingdu ");
+        doc.selection=YES;
+        [s prepareContextIn:(id<IMKTextInput>)doc];
+        assert(!s.context.length);
+        doc.selection=NO;
+        s.learning=[[LearnedWords alloc] initWithPath:@":memory:"];
+        for (int i=0; i<2; i++) [s.learning record:@{@"bianyi":@"编译"}];
+        [s recordCommit:@"病毒发生了" at:0];
+        doc.cursor=5;
+        type(s,doc,@"bianyi");
+        assert([s.items.firstObject.text isEqual:@"编译"]);
+        [s clear];
+        assert(!s.context.length);
+        [s recordCommit:@"中文" at:NSNotFound];
+        assert(!s.context.length);
+        [s recordCommit:[@"" stringByPaddingToLength:80 withString:@"词" startingAtIndex:0] at:0];
+        assert(s.context.length==64);
+        [s recordCommit:@"GitHub" at:80];
+        assert(!s.context.length);
+        [s recordCommit:@"中文" at:0];
+        smart.enabled=NO;
+        assert([smart rank:base input:@"bianyi" context:@"病毒发生了"]==base);
+        load(smart);
+        assert(!s.context.length);
+        printf("Smart ranking, client isolation and personalization OK, footprint delta %.2f MiB\n",footprint()-before);
+    }
+    return 0;
+}

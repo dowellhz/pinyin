@@ -128,6 +128,24 @@ func test() -> Int32 {
     }
     guard text.string == literal + "GitHub", !text.hasMarkedText() else { return 16 }
     print("Shift back to Chinese, English candidate GitHub PASS")
+    if CommandLine.arguments.contains("--smart") {
+        text.string = ""
+        // Type qingbangwo and jcyx as two adjacent compositions.
+        for code: UInt16 in [12,34,45,5,11,0,45,5,13,31,49,38,8,16,7,49] {
+            guard app.isActive, window.isKeyWindow,
+                  let cg = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
+            else { return 17 }
+            cg.flags = []
+            guard let event = NSEvent(cgEvent: cg) else { return 17 }
+            text.keyDown(with: event)
+            waitForInput(0.08)
+        }
+        guard text.string == "请帮我检查一下", !text.hasMarkedText() else {
+            print("Smart ranking failed", text.string)
+            return 18
+        }
+        print("Smart ranking qingbangwo + jcyx PASS")
+    }
     return 0
 }
 exit(test())

@@ -13,3 +13,11 @@ https://github.com/thunlp/THUOCL/tree/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/d
 https://github.com/iDvel/rime-ice/tree/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9/cn_dicts
 
 phrases.tsv 中部分办公、投资和开发词组的读音也参考了上述雾凇拼音词表，权重另行设置。
+
+智能选词使用水杉 pinyin-ime-keystroke-reranker-8M（Apache-2.0）。
+安装包在 Resources/Smart 中保留原始图、model.json 中的语料署名、LICENSE 和 NOTICE。
+https://huggingface.co/msime/pinyin-ime-keystroke-reranker-8M/tree/ea91fcbc94ab8d801faab250ee02d78ed0de5b77
+
+推理使用 Microsoft ONNX Runtime 1.23.2（MIT）。许可、隐私声明和第三方声明分别见同目录的
+ORT-LICENSE、ORT-Privacy.md 和 ORT-ThirdPartyNotices.txt。
+https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2

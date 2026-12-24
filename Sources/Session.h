@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import "QuickText.h"
+#import "SmartRanker.h"
 
 @protocol CandidateSource <NSObject>
 @property(nonatomic, readonly) NSArray<Candidate *> *items;
@@ -23,6 +24,11 @@
 @property(nonatomic, readonly) NSString *commit;
 @property(nonatomic,strong) LearnedWords *learning;
 @property(nonatomic,strong) QuickText *quickText;
+@property(nonatomic,strong) SmartRanker *ranker;
+@property(nonatomic,readonly) NSString *context;
+- (void)resetContext;
+- (void)checkCursor:(NSUInteger)cursor;
+- (void)recordCommit:(NSString *)text at:(NSUInteger)location;
 - (void)breakPhrase;
 - (void)confirmedAt:(NSUInteger)location;
 - (instancetype)initWithEngine:(Engine *)engine;

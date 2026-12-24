@@ -51,7 +51,10 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     NSMutableArray<NSArray<NSString *> *> *_recent;
     NSUInteger _nextLocation, _generation;
     NSTimeInterval _lastChoice;
-    BOOL _continued;
+    BOOL _continued, _shortcut;
+    NSString *_context;
+    NSUInteger _contextEnd, _contextGeneration;
+    NSTimeInterval _contextTime;
     // In character mode the original input stays intact until the final pick.
     NSArray<NSString *> *_parts;
     NSArray<NSArray<Candidate *> *> *_lists;
@@ -64,6 +67,36 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     }
     return self;
 }
+- (void)resetContext {
+    _context=nil;
+    _contextEnd=NSNotFound;
+}
+- (NSString *)context {
+    if (!_ranker.enabled || _ranker.generation!=_contextGeneration ||
+        NSProcessInfo.processInfo.systemUptime-_contextTime>15) [self resetContext];
+    return _context ?: @"";
+}
+- (void)checkCursor:(NSUInteger)cursor {
+    if (cursor==NSNotFound || cursor!=_contextEnd) [self resetContext];
+}
+- (void)recordCommit:(NSString *)text at:(NSUInteger)location {
+    if (!_ranker.enabled || _shortcut || !text.length || location==NSNotFound ||
+        location>NSUIntegerMax-text.length) { [self resetContext]; return; }
+    for (NSUInteger i=0; i<text.length; ++i) {
+        unichar c=[text characterAtIndex:i];
+        if ((c<0x4e00 || c>0x9fff) && [@"，。？！：；、" rangeOfString:[text substringWithRange:NSMakeRange(i,1)]].location==NSNotFound) {
+            [self resetContext];
+            return;
+        }
+    }
+    [self checkCursor:location];
+    NSString *combined=[self.context stringByAppendingString:text];
+    _context=combined.length>64 ? [combined substringFromIndex:combined.length-64] : combined;
+    _contextEnd=location+text.length;
+    _contextTime=NSProcessInfo.processInfo.systemUptime;
+    _contextGeneration=_ranker.generation;
+}
+
 - (void)breakPhrase {
     _chosenKey = nil;
     _chosenWord = nil;
@@ -120,6 +153,8 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 }
 
 - (void)clear {
+    [self resetContext];
+    _shortcut=NO;
     [self endCharacterMode];
     [self breakPhrase];
     _afterDigit = NO;
@@ -160,6 +195,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
         return;
     }
     _items = [_engine lookup:raw];
+    if (raw.length && _ranker.enabled) _items=[_ranker rank:_items input:raw context:self.context];
     if (_learning) _items = [_learning rank:_items input:raw];
 }
 
@@ -217,6 +253,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 
 - (BOOL)choose:(NSInteger)index {
     _commit = nil;
+    _shortcut=[_raw hasPrefix:@";"];
     if (index < 0 || index >= (NSInteger)_items.count) return NO;
     Candidate *item = _items[index];
     if (!_parts && [_raw hasPrefix:@";"]) {
@@ -256,6 +293,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 
 - (BOOL)key:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags {
     _commit = nil;
+    _shortcut=[_raw hasPrefix:@";"];
     BOOL numeric = _afterDigit;
     _afterDigit = NO;
     if (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
@@ -271,6 +309,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     }
     if (c == ';' && !_raw.length && _quickText) {
         [self breakPhrase];
+        [self resetContext];
         [self update:@";"];
         return YES;
     }

@@ -12,8 +12,10 @@ for lang in zh-Hans en; do
     mkdir -p "$res/$lang.lproj"
     cp Resources/InfoPlist.strings "$res/$lang.lproj/"
 done
+python3 Tools/smart.py
+codesign --force --sign - --timestamp=none "$app/Frameworks/libonnxruntime.dylib"
 clang -Os -fobjc-arc -Wall -Wextra -Wno-unused-parameter -framework Cocoa -framework InputMethodKit -framework Security -framework Carbon -lsqlite3 \
-    Sources/*.m -o "$app/MacOS/QingPin"
+    Sources/*.m build/SmartRanker.o -lc++ -o "$app/MacOS/QingPin"
 clang -Os -fobjc-arc -framework CoreGraphics -framework ImageIO -framework Foundation Tools/icon.m -o build/icon
 mkdir -p build/QingPin.iconset
 build/icon "$res/Menu.pdf" build/QingPin.iconset
@@ -24,5 +26,5 @@ cp Data/NOTICE.md "$res/NOTICE.md"
 python3 Tools/lexicon.py build/words.next "$@"
 mv build/words.next "$res/words.bin"
 codesign --force --sign - --timestamp=none build/QingPin.app
-codesign --verify --strict build/QingPin.app
+codesign --verify --deep --strict build/QingPin.app
 du -sh build/QingPin.app

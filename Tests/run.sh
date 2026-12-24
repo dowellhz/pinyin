@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 python3 -m unittest discover -s Tests
 db=build/QingPin.app/Contents/Resources/words.bin
-if [[ ! -s "$db" ]]; then ./build.sh; fi
+if [[ ! -s "$db" || ! -f build/SmartRanker.o ]]; then ./build.sh; fi
 flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon)
 ./installer.sh
 clang "${flags[@]}" -framework Security Sources/{Install,Registration}.m Tests/InstallTests.m -o build/install-tests
@@ -20,6 +20,8 @@ clang -fobjc-arc -Wall -Wextra -Werror -ISources -framework Foundation Sources/W
 build/writing-tests
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/LearningTests.m -o build/learning-tests
 build/learning-tests "$db"
+clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/SmartTests.m build/SmartRanker.o -lc++ -o build/smart-tests
+build/smart-tests build/QingPin.app/Contents
 clang "${flags[@]}" Sources/{Engine,Session,InputModes}.m Tests/ProductivityTests.m -o build/productivity-tests
 build/productivity-tests "$db"
 build/session-tests "$db"
