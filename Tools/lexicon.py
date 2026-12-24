@@ -168,6 +168,11 @@ def build(output, local, imports):
     for word, parts, freq in base + list(read_tsv(ROOT / 'Data/phrases.tsv')):
         known[word] = parts
         add(word, parts, freq, True)
+    # Domain entries are full-spelling only. Keep them out of the short
+    # candidate lists and use their verified readings before guessing locally.
+    for word, parts, freq in read_tsv(ROOT / 'Data/domains.tsv'):
+        known.setdefault(word, parts)
+        add(word, parts, freq)
     print('基础字词', len(rows), flush=True)
     if local:
         for name in ('sys.dic', 'supplement.dic'):

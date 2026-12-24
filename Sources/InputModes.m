@@ -3,22 +3,31 @@
 
 @implementation ShiftTap {
     NSUInteger _key;
+    BOOL _held, _eligible;
     NSTimeInterval _time;
 }
-- (void)cancel { _key=0; }
+- (void)cancel { _held=NO; _eligible=NO; }
 - (BOOL)flags:(NSEventModifierFlags)flags key:(NSUInteger)code at:(NSTimeInterval)time {
-    if ((code!=kVK_Shift && code!=kVK_RightShift) ||
-        (flags & (NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption|
-                  NSEventModifierFlagCapsLock|NSEventModifierFlagFunction))) {
-        [self cancel];
-        return NO;
-    }
+    // Only flagsChanged events reach us. A zero key code here can mean
+    // the sender preserved the modifier mask but omitted the physical key.
+    BOOL clean=(code==0 || code==kVK_Shift || code==kVK_RightShift) &&
+        !(flags & (NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption|
+                   NSEventModifierFlagCapsLock|NSEventModifierFlagFunction));
     if (flags & NSEventModifierFlagShift) {
-        _key=_key ? NSUIntegerMax : code;
-        _time=time;
+        if (!_held) {
+            _held=YES;
+            _eligible=clean;
+            _key=code;
+            _time=time;
+        } else {
+            // Repeated reports do not restart the timer or rearm a chord.
+            if (!clean || (_key && code && _key!=code)) _eligible=NO;
+            if (!_key) _key=code;
+        }
         return NO;
     }
-    BOOL tap=code==_key && time>=_time && time-_time<=0.32;
+    BOOL tap=_eligible && clean && (!_key || !code || code==_key) &&
+             time>=_time && time-_time<=0.50;
     [self cancel];
     return tap;
 }

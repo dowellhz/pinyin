@@ -55,7 +55,19 @@
      "compare communication connection community excellent exciting experience explain expression expect "
      "extra existing exactly inside instead interview invitation thinking things thing thought though "
      "their them than tested tester technical technology tell type typing try true turn projects progress "
-     "provide professional";
+     "provide professional "
+     "Anthropic Perplexity Qwen Kimi Grok Mistral Llama Midjourney Runway DALL-E NotebookLM Sora "
+     "LangChain LangGraph LlamaIndex ComfyUI Dify vLLM Transformers Embeddings Whisper Agentic "
+     "OpenRouter OpenCode DeepMind ChatGLM MiniMax Doubao Zhipu Windsurf Replit Lovable Manus "
+     "Vercel Supabase Firebase Netlify Expo Flutter Dart Vue Nuxt Svelte Vite NextJS Next.js Node.js "
+     "TailwindCSS Bootstrap Webpack Gradle Maven SpringBoot Django FastAPI Flask Laravel GraphQL gRPC "
+     "MongoDB DynamoDB ClickHouse Elasticsearch Kafka RabbitMQ Prometheus Grafana Terraform Ansible "
+     "Jenkins Postman JetBrains IntelliJ PyCharm WebStorm Vim Neovim Emacs Sublime TestFlight "
+     "UIKit Metal CloudKit CoreData SwiftPM CocoaPods Rosetta xcodebuild Fastlane "
+     "Brew Conda pnpm Yarn Bun Deno Golang NumPy Pandas Jupyter SciPy Matplotlib CUDA "
+     "GitOps DevOps DevSecOps CI CD CLI TLS JWT REST JSONL TOML SVG WebAssembly WASM "
+     "VC PE LP GP IPO ESOP SAFE IRR MOIC DPI TVPI NAV CAGR ARR MRR EBITDA SaaS PaaS IaaS "
+     "KPI OKR DAU MAU CAC LTV NDA CFO COO CMO PPT DOCX XLSX ETA FYI TBD RSVP";
     NSMutableDictionary *preferred = [NSMutableDictionary dictionary], *buckets = [NSMutableDictionary dictionary];
     for (NSString *word in [words componentsSeparatedByString:@" "]) {
         NSString *key = word.lowercaseString;

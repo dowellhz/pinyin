@@ -19,7 +19,7 @@ mkdir -p build/QingPin.iconset
 build/icon "$res/Menu.pdf" build/QingPin.iconset
 python3 Tools/icns.py build/QingPin.iconset "$res/QingPin.icns"
 clang -Os -fobjc-arc -framework Foundation -framework Carbon -ISources Sources/Registration.m Tools/register.m -o build/register
-cp Data/COPYING "$res/COPYING"
+cp Data/COPYING Data/THUOCL-LICENSE "$res/"
 cp Data/NOTICE.md "$res/NOTICE.md"
 python3 Tools/lexicon.py build/words.next "$@"
 mv build/words.next "$res/words.bin"

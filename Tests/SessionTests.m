@@ -80,6 +80,14 @@ int main(int argc, char **argv) {
             @"woshizhongguoren":@"我是中国人", @"nh":@"你好", @"nhao":@"你好", @"shuruf":@"输入法",
             @"zg":@"中国", @"xi'an":@"西安", @"xian":@"先", @"nver":@"女儿",
             @"chongqing":@"重庆", @"yinhang":@"银行", @"lvse":@"绿色", @"pinyinshurufa":@"拼音输入法",
+            @"chonggou":@"重构", @"chong'gou":@"重构", @"chonggoudaima":@"重构代码",
+            @"daimachonggou":@"代码重构", @"qingbangwochonggoudaima":@"请帮我重构代码",
+            @"cg":@"成功", @"chongzhi":@"充值", @"danyuanceshi":@"单元测试",
+            @"yilaizhuru":@"依赖注入", @"tishici":@"提示词", @"zhinengti":@"智能体",
+            @"dengdaishijian":@"等待时间", @"yonghukongjian":@"用户空间",
+            @"jindiao":@"尽调", @"touhouguanli":@"投后管理", @"xianjinliu":@"现金流",
+            @"huiyijiyao":@"会议纪要", @"qingchashou":@"请查收", @"shoudaoxiexie":@"收到谢谢",
+            @"moxingweitiao":@"模型微调", @"bianchengyuyan":@"编程语言", @"yijuliangde":@"一举两得",
             @"jintiantianqihenhao":@"今天天气很好", @"woxiangqubeijing":@"我想去北京"
         };
         for (NSString *input in samples) {
@@ -89,6 +97,8 @@ int main(int argc, char **argv) {
                 return 1;
             }
         }
+        assert([[[engine lookup:@"cg"] valueForKey:@"text"] indexOfObject:@"重构"]<PageSize);
+        assert([[[engine lookup:@"chongzhi"] valueForKey:@"text"] indexOfObject:@"重置"]<PageSize);
         assert(![engine lookup:@""].count);
         assert(![engine lookup:@"'"].count);
         assert(![engine lookup:@"你"].count);

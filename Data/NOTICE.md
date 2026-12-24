@@ -5,3 +5,11 @@ https://github.com/iDvel/rime-ice 的 cn_dicts/8105.dict.yaml 和 cn_dicts/base.
 
 使用 --local 时还会读取本机 macOS 简体词表和搜狗标准 SCEL 文件。这些本机数据不随源码提供，
 其权利归各自权利人。请将含本机数据的构建产物留在本机使用。
+
+扩展词表 domains.tsv 取自清华大学开放中文词库 THUOCL 的 IT、财经和成语词表，
+文档频次截断至 490，少数同音词按常用顺序调整权重，去重后匹配雾凇拼音 base、ext 中读音唯一的词组。组合词表按
+GPL-3.0 提供，见 COPYING。THUOCL 的 MIT 许可及版权声明见 THUOCL-LICENSE。
+https://github.com/thunlp/THUOCL/tree/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data
+https://github.com/iDvel/rime-ice/tree/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9/cn_dicts
+
+phrases.tsv 中部分办公、投资和开发词组的读音也参考了上述雾凇拼音词表，权重另行设置。

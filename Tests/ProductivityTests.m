@@ -46,6 +46,13 @@ static void checkEnglish(Engine *engine) {
     assert([s englishKey:kVK_Delete characters:@"" flags:0]);
     assert([s.items.firstObject.text isEqual:@"GitHub"]);
     assert([s englishKey:kVK_Tab characters:@"\t" flags:0] && [s.commit isEqual:@"GitHub"]);
+    NSDictionary *words=@{@"anthro":@"Anthropic", @"langch":@"LangChain",
+                          @"pych":@"PyCharm", @"ebit":@"EBITDA"};
+    for (NSString *prefix in words) {
+        typeEnglish(s,prefix);
+        assert([s.items.firstObject.text isEqual:words[prefix]]);
+        [s clear];
+    }
     typeEnglish(s,@"women");
     assert([s.items.firstObject.text isEqual:@"women"]);
     for (Candidate *item in s.items) assert([item.text.lowercaseString hasPrefix:@"women"]);
@@ -79,6 +86,27 @@ static void checkModes(void) {
     [shift flags:NSEventModifierFlagShift key:kVK_Shift at:4];
     [shift flags:NSEventModifierFlagShift|NSEventModifierFlagCommand key:kVK_Command at:4.1];
     assert(![shift flags:0 key:kVK_Shift at:4.18]);
+    // Duplicate notifications and missing key codes can occur independently.
+    for (NSNumber *side in @[@(kVK_Shift),@(kVK_RightShift),@0]) {
+        NSUInteger code=side.unsignedIntegerValue;
+        assert(![shift flags:NSEventModifierFlagShift key:code at:5]);
+        assert(![shift flags:NSEventModifierFlagShift key:code at:5.1]);
+        assert([shift flags:0 key:0 at:5.41]);
+        assert(![shift flags:0 key:code at:5.42]);
+        [shift flags:NSEventModifierFlagShift key:0 at:6];
+        assert([shift flags:0 key:code at:6.1]);
+        [shift flags:NSEventModifierFlagShift key:code at:7];
+        [shift flags:NSEventModifierFlagShift key:code at:7.49];
+        assert(![shift flags:0 key:code at:7.6]);
+    }
+    [shift flags:NSEventModifierFlagShift key:kVK_Shift at:8];
+    [shift flags:NSEventModifierFlagShift key:kVK_RightShift at:8.02];
+    assert(![shift flags:0 key:kVK_Shift at:8.1]);
+    [shift flags:NSEventModifierFlagShift key:kVK_Shift at:9];
+    [shift flags:NSEventModifierFlagShift|NSEventModifierFlagCommand key:0 at:9.01];
+    [shift flags:NSEventModifierFlagShift key:0 at:9.02];
+    assert(![shift flags:0 key:0 at:9.1]);
+    assert(![shift flags:0 key:0 at:10]);
     NSString *name=NSUUID.UUID.UUIDString;
     NSUserDefaults *prefs=[[NSUserDefaults alloc] initWithSuiteName:name];
     InputModes *m=[[InputModes alloc] initWithDefaults:prefs];
@@ -191,6 +219,10 @@ int main(int argc, const char **argv) {
         assert([s.items.firstObject.text isEqual:@"晓"]);
         type(s,@"11");
         assert([s.commit isEqual:@"张晓明"] && !s.raw.length);
+        type(s,@";xmouyangzihao1111");
+        assert([s.commit isEqual:@"欧阳子豪"] && !s.raw.length);
+        type(s,@";xmwangyutong111");
+        assert([s.commit isEqual:@"王雨桐"] && !s.raw.length);
         type(s,@"shi");
         NSString *eighth=s.items[7].text;
         type(s,@"8");

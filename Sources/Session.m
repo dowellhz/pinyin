@@ -1,6 +1,49 @@
 #import "Session.h"
 #import <Carbon/Carbon.h>
 
+// A match changes only the ordering of single characters in ;xm mode.
+// Never put generated full names in the normal pinyin dictionary.
+static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
+    static NSDictionary *surnames, *given;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        surnames=@{@"ouyang":@"欧阳", @"sima":@"司马", @"shangguan":@"上官",
+                   @"zhuge":@"诸葛", @"huangfu":@"皇甫", @"murong":@"慕容",
+                   @"situ":@"司徒", @"xiahou":@"夏侯",
+                   @"dongfang":@"东方", @"linghu":@"令狐", @"nangong":@"南宫",
+                   @"yuchi":@"尉迟", @"gongsun":@"公孙", @"zhangsun":@"长孙",
+                   @"duanmu":@"端木", @"wenren":@"闻人"};
+        given=@{@"xiaoming":@"晓明", @"zihao":@"子豪", @"zihan":@"子涵",
+                @"ziyi":@"子怡", @"zixuan":@"梓轩", @"yuxuan":@"宇轩",
+                @"yuchen":@"宇辰", @"yutong":@"雨桐", @"haoyu":@"浩宇",
+                @"haoran":@"浩然", @"yiran":@"依然", @"yinuo":@"一诺",
+                @"siyuan":@"思源", @"sihan":@"思涵", @"xinyi":@"欣怡",
+                @"xinyue":@"欣悦", @"jiayi":@"佳怡", @"jiahao":@"嘉豪",
+                @"junjie":@"俊杰", @"junhao":@"俊豪", @"ruoxi":@"若曦",
+                @"mingyuan":@"明远", @"zhiyuan":@"志远", @"wenbo":@"文博",
+                @"wenjing":@"文静", @"xiaoyu":@"小雨", @"yiming":@"一鸣",
+                @"yihan":@"艺涵", @"yifan":@"一凡", @"mengyao":@"梦瑶",
+                @"yuxin":@"雨欣", @"ziyang":@"子阳", @"jingyi":@"静怡"};
+    });
+    NSString *compound=nil, *pair=nil;
+    if (parts.count>=2) {
+        NSString *key=[parts[0] stringByAppendingString:parts[1]];
+        compound=surnames[[key stringByReplacingOccurrencesOfString:@"'" withString:@""]];
+    }
+    NSUInteger family=compound ? 2 : 1;
+    NSString *priority=index<family ?
+        @"王李张刘陈杨黄赵吴周徐孙马朱胡郭何林高罗郑梁谢宋唐许韩冯邓曹彭曾肖田董潘袁蔡蒋余于杜叶程魏苏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦傅方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严武戴莫孔向汤常温康施文牛欧阳单解查仇区曲翟覃阮易赖洪包居骆兰齐邢俞安倪庄章鲁殷庞葛伍梅尤柴关苗凌裴季游柳焦左项祝聂童霍盛翁司费甘阎祁路房桂蒲辛缪景蓝连闵席成时吉简宁池应沙穆涂谷邝詹丘劳冷毕卓车利柯邰颜舒屈鲍饶靳隋申滕荣惠华谈乐虞茅诸杭仝符冉古闻印荆厉储边牧岑商容松谌裘栾" :
+        @"一子文明晓宇辰泽涵雨嘉欣妍梓轩浩然婷彤萱睿熙琳珊馨思雅雪菲佳伟芳娜敏静丽强磊洋杰涛华军平鹏博俊龙凯晨阳宁安瑞林鑫辉健瑶清云峰琪楠铭媛怡豪桐昊凡依源奕艺悦瑜谦航昱翊言心昕璟恒芷滢朗诺宸诗颖若彬菡婉松荣倩璐茜妤彦逸潇锋萍蓉达亮东志斌丹红燕玲娟慧洁超勇波刚乐远萌小";
+    if (index>=family && parts.count==family+2) {
+        NSString *key=[parts[family] stringByAppendingString:parts[family+1]];
+        pair=given[[key stringByReplacingOccurrencesOfString:@"'" withString:@""]];
+    }
+    NSString *preferred=index<family ? compound : pair;
+    if (preferred) return [[preferred substringWithRange:NSMakeRange(index<family ? index : index-family,1)]
+                            stringByAppendingString:priority];
+    return priority;
+}
+
 @implementation Session {
     Engine *_engine;
     BOOL _afterDigit, _tip;
@@ -131,9 +174,7 @@
         NSArray *characters = [_engine characters:sound];
         if (!characters.count) return NO;
         if (name) {
-            NSString *priority=lists.count ?
-              @"一子文明晓宇辰泽涵雨嘉欣妍梓轩浩然婷彤萱睿熙琳珊馨思雅雪菲佳伟芳娜敏静丽强磊洋杰涛华军平鹏博俊龙凯晨阳宁安瑞林鑫辉健瑶清云峰琪楠铭轩媛" :
-              @"王李张刘陈杨黄赵吴周徐孙马朱胡郭何林高罗郑梁谢宋唐许韩冯邓曹彭曾肖田董潘袁蔡蒋余于杜叶程魏苏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦傅方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严武戴莫孔向汤常温康施文牛欧阳";
+            NSString *priority=namePriorities(parts, lists.count);
             characters=[characters sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(Candidate *a,Candidate *b) {
                 NSUInteger x=[priority rangeOfString:a.text].location, y=[priority rangeOfString:b.text].location;
                 return x<y ? NSOrderedAscending : x>y ? NSOrderedDescending : NSOrderedSame;

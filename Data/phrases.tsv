@@ -104,3 +104,371 @@
 上海	shang hai	1130000
 北京大学	bei jing da xue	730000
 语音输入	yu yin shu ru	300000
+# 开发和调试，明确多音字读法
+重构	chong gou	275000
+代码重构	dai ma chong gou	46000
+重构代码	chong gou dai ma	46000
+重试	chong shi	105000
+重载	chong zai	62000
+重载	zhong zai	18000
+重置	chong zhi	86000
+重绘	chong hui	46000
+重写	chong xie	100000
+重定向	chong ding xiang	65000
+重命名	chong ming ming	95000
+重连	chong lian	45000
+重做	chong zuo	52000
+重排	chong pai	21000
+重新加载	chong xin jia zai	52000
+回滚	hui gun	98000
+回退	hui tui	48000
+重新编译	chong xin bian yi	32000
+正则表达式	zheng ze biao da shi	36000
+依赖注入	yi lai zhu ru	22000
+代码审查	dai ma shen cha	38000
+代码评审	dai ma ping shen	32000
+单元测试	dan yuan ce shi	68000
+集成测试	ji cheng ce shi	38000
+回归测试	hui gui ce shi	54000
+自动化测试	zi dong hua ce shi	33000
+生产环境	sheng chan huan jing	51000
+测试环境	ce shi huan jing	53000
+开发环境	kai fa huan jing	64000
+私有仓库	si you cang ku	28000
+代码仓库	dai ma cang ku	54000
+版本控制	ban ben kong zhi	43000
+合并分支	he bing fen zhi	28000
+拉取请求	la qu qing qiu	19000
+提交记录	ti jiao ji lu	23000
+合并请求	he bing qing qiu	26000
+断点	duan dian	42000
+类名	lei ming	35000
+堆栈	dui zhan	36000
+方法调用	fang fa diao yong	22000
+微服务	wei fu wu	52000
+异步	yi bu	73000
+内存占用	nei cun zhan yong	58000
+后台进程	hou tai jin cheng	46000
+安装包	an zhuang bao	92000
+# 输入法
+输入源	shu ru yuan	35000
+候选词	hou xuan ci	35000
+多音字	duo yin zi	42000
+中英文切换	zhong ying wen qie huan	22000
+英文补全	ying wen bu quan	19000
+补全	bu quan	48000
+混输	hun shu	23000
+纠错	jiu cuo	47000
+选词	xuan ci	23000
+组词	zu ci	33000
+词频	ci pin	24000
+# 人工智能
+提示词	ti shi ci	82000
+上下文	shang xia wen	95000
+智能体	zhi neng ti	82000
+大语言模型	da yu yan mo xing	68000
+模型推理	mo xing tui li	31000
+本地模型	ben di mo xing	47000
+向量数据库	xiang liang shu ju ku	19000
+知识库	zhi shi ku	76000
+代码补全	dai ma bu quan	35000
+代码生成	dai ma sheng cheng	29000
+检索增强生成	jian suo zeng qiang sheng cheng	14000
+深度学习	shen du xue xi	59000
+机器学习	ji qi xue xi	68000
+神经网络	shen jing wang luo	55000
+推理模型	tui li mo xing	28000
+多模态	duo mo tai	38000
+工具调用	gong ju diao yong	25000
+训练数据	xun lian shu ju	34000
+# 投资与财务
+尽调	jin diao	8000
+投后管理	tou hou guan li	24000
+现金流	xian jin liu	24000
+尽职调查	jin zhi diao cha	24000
+股权融资	gu quan rong zi	24000
+风险投资	feng xian tou zi	24000
+私募股权	si mu gu quan	24000
+天使轮	tian shi lun	24000
+种子轮	zhong zi lun	24000
+融资轮次	rong zi lun ci	24000
+估值模型	gu zhi mo xing	24000
+投前估值	tou qian gu zhi	24000
+投后估值	tou hou gu zhi	24000
+投资机构	tou zi ji gou	24000
+投资经理	tou zi jing li	24000
+投资人	tou zi ren	24000
+基金管理人	ji jin guan li ren	24000
+基金规模	ji jin gui mo	24000
+募资	mu zi	8000
+退出机制	tui chu ji zhi	24000
+投资回报率	tou zi hui bao lv	24000
+内部收益率	nei bu shou yi lv	24000
+年化收益率	nian hua shou yi lv	24000
+现金流量表	xian jin liu liang biao	24000
+资产负债表	zi chan fu zhai biao	24000
+利润表	li run biao	24000
+毛利率	mao li lv	24000
+净利率	jing li lv	24000
+营业收入	ying ye shou ru	24000
+收入增长	shou ru zeng zhang	24000
+商业模式	shang ye mo shi	24000
+商业计划书	shang ye ji hua shu	24000
+融资计划	rong zi ji hua	24000
+财务模型	cai wu mo xing	24000
+财务数据	cai wu shu ju	24000
+投资决策	tou zi jue ce	24000
+投资委员会	tou zi wei yuan hui	24000
+投委会	tou wei hui	24000
+股权结构	gu quan jie gou	24000
+期权池	qi quan chi	24000
+股权激励	gu quan ji li	24000
+战略投资	zhan lve tou zi	24000
+上市公司	shang shi gong si	24000
+二级市场	er ji shi chang	24000
+一级市场	yi ji shi chang	24000
+市场规模	shi chang gui mo	24000
+行业研究	hang ye yan jiu	24000
+竞争格局	jing zheng ge ju	24000
+核心竞争力	he xin jing zheng li	24000
+可转债	ke zhuan zhai	24000
+认购协议	ren gou xie yi	24000
+股东协议	gu dong xie yi	24000
+保密协议	bao mi xie yi	24000
+投资协议	tou zi xie yi	24000
+投资组合	tou zi zu he	24000
+资金用途	zi jin yong tu	24000
+领投	ling tou	8000
+跟投	gen tou	8000
+项目退出	xiang mu tui chu	24000
+项目进展	xiang mu jin zhan	24000
+项目简介	xiang mu jian jie	24000
+创始团队	chuang shi tuan dui	24000
+管理团队	guan li tuan dui	24000
+创始人	chuang shi ren	24000
+联合创始人	lian he chuang shi ren	24000
+股权稀释	gu quan xi shi	24000
+回购条款	hui gou tiao kuan	24000
+增资协议	zeng zi xie yi	24000
+回款	hui kuan	8000
+应收账款	ying shou zhang kuan	24000
+应付账款	ying fu zhang kuan	24000
+投资亮点	tou zi liang dian	24000
+投资逻辑	tou zi luo ji	24000
+投资风险	tou zi feng xian	24000
+退出路径	tui chu lu jing	24000
+管理费	guan li fei	24000
+账面价值	zhang mian jia zhi	24000
+企业价值	qi ye jia zhi	24000
+净资产	jing zi chan	24000
+市盈率	shi ying lv	24000
+市销率	shi xiao lv	24000
+市净率	shi jing lv	24000
+# 办公及日常沟通
+会议纪要	hui yi ji yao	24000
+会议记录	hui yi ji lu	24000
+会议安排	hui yi an pai	24000
+会议时间	hui yi shi jian	24000
+会议链接	hui yi lian jie	24000
+会议邀请	hui yi yao qing	24000
+会议室	hui yi shi	24000
+视频会议	shi pin hui yi	24000
+电话会议	dian hua hui yi	24000
+在线会议	zai xian hui yi	24000
+线上会议	xian shang hui yi	24000
+会议资料	hui yi zi liao	24000
+参会人员	can hui ren yuan	24000
+工作计划	gong zuo ji hua	24000
+工作总结	gong zuo zong jie	24000
+工作进展	gong zuo jin zhan	24000
+任务清单	ren wu qing dan	24000
+待办事项	dai ban shi xiang	24000
+优先级	you xian ji	24000
+截止日期	jie zhi ri qi	24000
+截止时间	jie zhi shi jian	24000
+时间安排	shi jian an pai	24000
+时间节点	shi jian jie dian	24000
+项目计划	xiang mu ji hua	24000
+项目管理	xiang mu guan li	24000
+项目负责人	xiang mu fu ze ren	24000
+项目进度	xiang mu jin du	24000
+需求文档	xu qiu wen dang	24000
+需求分析	xu qiu fen xi	24000
+需求评审	xu qiu ping shen	24000
+产品经理	chan pin jing li	24000
+技术方案	ji shu fang an	24000
+解决方案	jie jue fang an	24000
+后续安排	hou xu an pai	24000
+邮件附件	you jian fu jian	24000
+收件人	shou jian ren	24000
+发件人	fa jian ren	24000
+邮箱地址	you xiang di zhi	24000
+联系方式	lian xi fang shi	24000
+联系电话	lian xi dian hua	24000
+电子邮件	dian zi you jian	24000
+电子签名	dian zi qian ming	24000
+合同编号	he tong bian hao	24000
+开票信息	kai piao xin xi	24000
+报销流程	bao xiao liu cheng	24000
+请假申请	qing jia shen qing	24000
+审批流程	shen pi liu cheng	24000
+合同审核	he tong shen he	24000
+付款申请	fu kuan shen qing	24000
+付款方式	fu kuan fang shi	24000
+银行账户	yin hang zhang hu	24000
+共享文档	gong xiang wen dang	24000
+在线文档	zai xian wen dang	24000
+日程安排	ri cheng an pai	24000
+周报	zhou bao	8000
+月报	yue bao	8000
+汇报材料	hui bao cai liao	24000
+周例会	zhou li hui	24000
+下周一	xia zhou yi	24000
+明天上午	ming tian shang wu	24000
+今天下午	jin tian xia wu	24000
+明天下午	ming tian xia wu	24000
+收到谢谢	shou dao xie xie	24000
+好的谢谢	hao de xie xie	24000
+辛苦了	xin ku le	24000
+麻烦你了	ma fan ni le	24000
+回头联系	hui tou lian xi	24000
+稍后回复	shao hou hui fu	24000
+我看一下	wo kan yi xia	24000
+我确认一下	wo que ren yi xia	24000
+我处理一下	wo chu li yi xia	24000
+我来安排	wo lai an pai	24000
+我在开会	wo zai kai hui	24000
+可以的	ke yi de	24000
+方便吗	fang bian ma	24000
+有时间吗	you shi jian ma	24000
+什么时候方便	shen me shi hou fang bian	24000
+稍等一下	shao deng yi xia	24000
+请稍等	qing shao deng	24000
+请查收	qing cha shou	24000
+请查阅	qing cha yue	24000
+请确认	qing que ren	24000
+请回复	qing hui fu	24000
+请尽快	qing jin kuai	24000
+请看附件	qing kan fu jian	24000
+详见附件	xiang jian fu jian	24000
+附件请查收	fu jian qing cha shou	24000
+请帮忙确认	qing bang mang que ren	24000
+麻烦确认一下	ma fan que ren yi xia	24000
+麻烦发我一下	ma fan fa wo yi xia	24000
+已收到	yi shou dao	24000
+已发送	yi fa song	24000
+已更新	yi geng xin	24000
+已完成	yi wan cheng	24000
+保持联系	bao chi lian xi	24000
+随时联系	sui shi lian xi	24000
+期待回复	qi dai hui fu	24000
+期待合作	qi dai he zuo	24000
+合作愉快	he zuo yu kuai	24000
+有问题随时联系	you wen ti sui shi lian xi	24000
+感谢支持	gan xie zhi chi	24000
+感谢您的支持	gan xie nin de zhi chi	24000
+非常感谢	fei chang gan xie	24000
+待会见	dai hui jian	24000
+再联系	zai lian xi	24000
+# 人工智能和研发
+生成式人工智能	sheng cheng shi ren gong zhi neng	24000
+语言模型	yu yan mo xing	24000
+基础模型	ji chu mo xing	24000
+开源模型	kai yuan mo xing	24000
+推理能力	tui li neng li	24000
+推理服务	tui li fu wu	24000
+本地部署	ben di bu shu	24000
+私有化部署	si you hua bu shu	24000
+模型训练	mo xing xun lian	24000
+模型微调	mo xing wei tiao	24000
+上下文窗口	shang xia wen chuang kou	24000
+系统提示词	xi tong ti shi ci	24000
+提示词工程	ti shi ci gong cheng	24000
+提示词模板	ti shi ci mu ban	24000
+智能助手	zhi neng zhu shou	24000
+编程助手	bian cheng zhu shou	24000
+智能体开发	zhi neng ti kai fa	24000
+多智能体	duo zhi neng ti	24000
+工作流	gong zuo liu	24000
+自动补全	zi dong bu quan	24000
+代码生成器	dai ma sheng cheng qi	24000
+代码优化	dai ma you hua	24000
+代码片段	dai ma pian duan	24000
+自然语言处理	zi ran yu yan chu li	24000
+向量检索	xiang liang jian suo	24000
+语义搜索	yu yi sou suo	24000
+嵌入模型	qian ru mo xing	24000
+图像生成	tu xiang sheng cheng	24000
+语音识别	yu yin shi bie	24000
+机器翻译	ji qi fan yi	24000
+分词器	fen ci qi	24000
+注意力机制	zhu yi li ji zhi	24000
+参数量	can shu liang	24000
+算力	suan li	8000
+深度求索	shen du qiu suo	24000
+通义千问	tong yi qian wen	24000
+文心一言	wen xin yi yan	24000
+豆包	dou bao	8000
+智谱	zhi pu	8000
+清华大学	qing hua da xue	24000
+前端开发	qian duan kai fa	24000
+后端开发	hou duan kai fa	24000
+全栈开发	quan zhan kai fa	24000
+开发工具	kai fa gong ju	24000
+开发者	kai fa zhe	24000
+命令行	ming ling hang	24000
+命令行工具	ming ling hang gong ju	24000
+模拟器	mo ni qi	24000
+虚拟环境	xu ni huan jing	24000
+虚拟机	xu ni ji	24000
+包管理器	bao guan li qi	24000
+编译器	bian yi qi	24000
+调试器	tiao shi qi	24000
+源代码	yuan dai ma	24000
+开源软件	kai yuan ruan jian	24000
+依赖管理	yi lai guan li	24000
+本地仓库	ben di cang ku	24000
+远程仓库	yuan cheng cang ku	24000
+代码提交	dai ma ti jiao	24000
+版本号	ban ben hao	24000
+发布版本	fa bu ban ben	24000
+更新日志	geng xin ri zhi	24000
+发行说明	fa xing shuo ming	24000
+自动更新	zi dong geng xin	24000
+应用程序	ying yong cheng xu	24000
+可执行文件	ke zhi xing wen jian	24000
+配置文件	pei zhi wen jian	24000
+环境变量	huan jing bian liang	24000
+系统设置	xi tong she zhi	24000
+菜单栏	cai dan lan	24000
+快捷键	kuai jie jian	24000
+剪贴板	jian tie ban	24000
+数据库索引	shu ju ku suo yin	24000
+数据迁移	shu ju qian yi	24000
+序列化	xu lie hua	24000
+反序列化	fan xu lie hua	24000
+异步任务	yi bu ren wu	24000
+多线程	duo xian cheng	24000
+内存泄漏	nei cun xie lou	24000
+性能优化	xing neng you hua	24000
+接口文档	jie kou wen dang	24000
+接口调用	jie kou diao yong	24000
+请求参数	qing qiu can shu	24000
+返回值	fan hui zhi	24000
+错误信息	cuo wu xin xi	24000
+日志文件	ri zhi wen jian	24000
+测试用例	ce shi yong li	24000
+持续集成	chi xu ji cheng	24000
+持续交付	chi xu jiao fu	24000
+持续部署	chi xu bu shu	24000
+容器化	rong qi hua	24000
+负载均衡	fu zai jun heng	24000
+分布式系统	fen bu shi xi tong	24000
+高可用	gao ke yong	24000
+跨平台	kua ping tai	24000
+运行时	yun xing shi	24000
+兼容性	jian rong xing	24000
+编程语言	bian cheng yu yan	24000
+调试器	diao shi qi	4000
+调试	tiao shi	24000
+调试	diao shi	4000
