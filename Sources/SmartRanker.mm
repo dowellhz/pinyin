@@ -209,6 +209,7 @@ struct ExtraReading {
 
 #ifdef QP_NATIVE_ONLY
 #include "ReadingSearch.hpp"
+#include "VariantRanker.hpp"
 #endif
 
 static NSArray<NSNumber *> *scoreReadings(Engine *engine, LocalRank *model, NSString *context,
@@ -373,7 +374,7 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
 }
 
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
-                                    NSString *key, NSArray<Candidate *> *list) {
+                                    NSString *key, NSArray<Candidate *> *list, BOOL *strongContext) {
     if (list.firstObject.customWord || list.firstObject.modelName) return list;
     // Use only the same recent, contiguous context as the local model.
     // Never generate a name from initials, a repair, or a partial match.
@@ -390,6 +391,15 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
             NSString *place=[engine placeForInput:key];
             if (place) return placeCandidate(list,place,key.length,0);
             break;
+        }
+    }
+    if (context.length && !list.firstObject.personalName) {
+        // A continuation from a known phrase must still have a
+        // complete literal match in the current composition.
+        NSString *continuation=[engine continuationForInput:key context:context];
+        if (continuation) for (Candidate *item in list) {
+            if (!item.corrected && item.consumed==key.length && [item.text isEqual:continuation])
+                return placeCandidate(list,continuation,key.length,0);
         }
     }
     if (!context.length && list.firstObject.personalName && list.firstObject.text.length>=3) return list;
@@ -435,6 +445,16 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,list.firstObject,pool.array,extra);
     if (scores.count!=pool.count) return list;
     NSUInteger best=bestIndex(scores);
+    // Only protect a clear choice among comparable whole words. The normal
+    // promotion threshold is much lower and still allows frequency to win.
+    if (context.length && scores.count>1 && !extra.promote && first.length>=2 && first.length<=6) {
+        double gap=INFINITY;
+        for (NSUInteger i=0; i<scores.count; ++i) {
+            if (pool[i].length!=first.length) { gap=0; break; }
+            if (i!=best) gap=MIN(gap,scores[best].doubleValue-scores[i].doubleValue);
+        }
+        *strongContext=gap>=1.0;
+    }
     if (!best) return extra.apply(list,key.length);
 
     double lead=scores[best].doubleValue-scores[0].doubleValue;
@@ -443,19 +463,36 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     return extra.apply(placeCandidate(list,pool[best],key.length,target),key.length);
 }
 
-@interface QPRankState : NSObject {
+@interface QPRankState () {
 @public
 #ifdef QP_NATIVE_ONLY
     qp_native::Prefix prefix;
+    std::atomic_uint64_t request;
+    std::unique_ptr<qp_variant::SearchState> search;
     __weak LocalRank *owner;
 #endif
 }
+@property(nonatomic,readwrite) BOOL strongContext;
 @end
 @implementation QPRankState
+- (instancetype)init {
+    if (!(self=[super init])) return nil;
+#ifdef QP_NATIVE_ONLY
+    std::atomic_init(&request,uint64_t(0));
+#endif
+    return self;
+}
+- (void)cancelPending {
+#ifdef QP_NATIVE_ONLY
+    ++request;
+    prefix.abandoned.store(true,std::memory_order_relaxed);
+#endif
+}
 @end
 
 @interface SmartRanker ()
 @property(atomic, readwrite) BOOL ready;
+@property(atomic, readwrite) BOOL supportsVariants;
 @end
 
 @implementation SmartRanker {
@@ -467,6 +504,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     // Worker queue only, including teardown.
     LocalRank *_model;
     Engine *_fragments;
+#ifdef QP_NATIVE_ONLY
+    std::unique_ptr<qp_variant::Channel> _channel;
+#endif
 }
 - (instancetype)initWithContents:(NSString *)contents {
     if (!(self=[super init])) return nil;
@@ -495,11 +535,16 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     if (!_started) return;
     _started=NO;
     self.ready=NO;
+    self.supportsVariants=NO;
     dispatch_source_cancel(_idle);
     _idle=nil;
     dispatch_async(_queue,^{
+#ifdef QP_NATIVE_ONLY
+        self->_channel.reset();
+#endif
         self->_model=nil;
         self->_fragments=nil;
+        self.supportsVariants=NO;
         self.ready=NO;
     });
 }
@@ -531,6 +576,10 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         self->_fragments=[[Engine alloc] initWithPath:[self->_resources stringByAppendingPathComponent:@"words.bin"]];
         self->_fragments.disableEnglish=YES;
         self->_fragments.disableCorrections=YES;
+#ifdef QP_NATIVE_ONLY
+        self->_channel=qp_variant::load(folder,*self->_model.network);
+        self.supportsVariants=self->_channel!=nullptr && self->_fragments!=nil;
+#endif
         self.ready=YES;
     }});
 }
@@ -545,54 +594,101 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
 }
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)key
                        context:(NSString *)context state:(QPRankState *)state {
+    [state cancelPending];
+    state.strongContext=NO;
     if (!_enabled || !key.length || items.firstObject.modelName || items.firstObject.customWord) return items;
     if (_started) [self resetIdleTimer];
     else [self warmUp];
+    BOOL ordinary=items.count>=2 && items.firstObject.consumed==key.length && han(items.firstObject.text);
     if (!items.firstObject.sentencePrefixLength) {
         // With no context, only equal-length initial sequences can reach
         // the scorer below. A full direct word already has its lexical rank.
         if (key.length>24 || (!context.length &&
             (key.length<4 || key.length>8 || items.firstObject.text.length!=key.length ||
-             items.firstObject.personalName))) return items;
+             items.firstObject.personalName))) ordinary=NO;
     }
-    if (!self.ready || items.count<2 || key.length>MaxInput ||
-        items.firstObject.consumed!=key.length || !han(items.firstObject.text) ||
+    BOOL variants=self.supportsVariants && key.length>=3 && key.length<=40 &&
+        !items.firstObject.personalName && (items.firstObject.consumed!=key.length ||
+        items.firstObject.rawLetters || (items.firstObject.text.length<=10 && han(items.firstObject.text)));
+    if (!self.ready || (!ordinary && !variants) || key.length>MaxInput ||
         [key rangeOfCharacterFromSet:NSCharacterSet.lowercaseLetterCharacterSet.invertedSet].location!=NSNotFound)
         return items;
-    // Only one outstanding lookup, even when an earlier one missed its deadline.
-    if (dispatch_semaphore_wait(_gate,DISPATCH_TIME_NOW)) return items;
+    // One synchronous waiter. The live panel may request the latest spelling
+    // behind a cancelled lookup. All work still runs on a single serial queue.
+    BOOL acquired=!dispatch_semaphore_wait(_gate,DISPATCH_TIME_NOW);
+    BOOL late=variants && state.lateRanking!=nil;
+    if (!acquired && !late) return items;
     dispatch_time_t deadline=[self rankingDeadline];
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block NSArray *result=nil;
+    __block BOOL strongContext=NO;
 #ifdef QP_NATIVE_ONLY
-    if (state) state->prefix.abandoned.store(false,std::memory_order_relaxed);
+    BOOL allowEdits=!state.disableCorrections;
+    auto publish=state.lateRanking;
+    const uint64_t ticket=state ? state->request.load() : 0;
+    const auto expires=qp_native::Decode::Clock::now()+std::chrono::milliseconds(60);
+    dispatch_semaphore_t ranked=ordinary && variants ? dispatch_semaphore_create(0) : nullptr;
+    __block NSArray *baseline=nil;
 #endif
     dispatch_async(_queue,^{ @autoreleasepool {
+        BOOL run=ordinary;
 #ifdef QP_NATIVE_ONLY
         auto net=self->_model.network;
         if (net && state) {
+            state->prefix.abandoned.store(false,std::memory_order_relaxed);
+            if (ticket!=state->request.load() || (late && qp_native::Decode::Clock::now()>expires)) {
+                if (acquired) dispatch_semaphore_signal(self->_gate);
+                dispatch_semaphore_signal(done);
+                return;
+            }
             if (state->owner!=self->_model) {
                 state->owner=self->_model;
                 state->prefix.count=0;
+                state->search.reset();
             }
             net->prefix=&state->prefix;
-            if (!state->prefix.abandoned.load(std::memory_order_relaxed))
-                result=rerank(self->_fragments,self->_model,context,key,items);
-            net->prefix=nullptr;
-        } else
-#endif
-        {
-            result=rerank(self->_fragments,self->_model,context,key,items);
+            if (state->prefix.abandoned.load(std::memory_order_relaxed)) run=NO;
         }
-        dispatch_semaphore_signal(self->_gate);
+#endif
+        result=run ? rerank(self->_fragments,self->_model,context,key,items,&strongContext) : items;
+#ifdef QP_NATIVE_ONLY
+        if (ranked) {
+            baseline=result;
+            dispatch_semaphore_signal(ranked);
+        }
+        // Contextual promotions and the spelling switch retain priority.
+        if (net && variants && self->_channel && !strongContext &&
+            (!context.length || result.firstObject==items.firstObject)) {
+            try {
+                result=qp_variant::rank(*self->_channel,*net,self->_fragments,key,items,result,
+                                        allowEdits,state ? &state->search : nullptr);
+            } catch (const std::exception &) { /* Keep the completed lexical ranking. */ }
+        }
+        if (net) net->prefix=nullptr;
+        if (late && result!=items && ticket==state->request.load()) {
+            dispatch_async(dispatch_get_main_queue(),^{
+                // The main thread invalidates ticket on a synchronous success,
+                // a new key, selection, cancellation, or client change.
+                if (ticket==state->request.load() && qp_native::Decode::Clock::now()<=expires)
+                    publish(result,strongContext);
+            });
+        }
+#endif
+        if (acquired) dispatch_semaphore_signal(self->_gate);
         dispatch_semaphore_signal(done);
     }});
-    if (dispatch_semaphore_wait(done,deadline)) {
+    if (!acquired || dispatch_semaphore_wait(done,deadline)) {
 #ifdef QP_NATIVE_ONLY
-        if (state) state->prefix.abandoned.store(true,std::memory_order_relaxed);
+        if (!late) [state cancelPending];
+        if (ranked && !dispatch_semaphore_wait(ranked,DISPATCH_TIME_NOW)) {
+            state.strongContext=strongContext;
+            return baseline ?: items;
+        }
 #endif
         return items;
     }
+    if (late) [state cancelPending];
+    state.strongContext=strongContext;
     return result ?: items;
 }
 @end

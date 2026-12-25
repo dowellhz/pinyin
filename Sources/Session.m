@@ -1,4 +1,5 @@
 #import "Session.h"
+#import "InputModes.h"
 #import <Carbon/Carbon.h>
 
 // A match changes only the ordering of single characters in ;xm mode.
@@ -55,6 +56,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     NSTimeInterval _lastChoice;
     BOOL _continued, _shortcut;
     NSString *_context;
+    const void *_terminalClient; // Identity only. Never retain or message a client.
     NSUInteger _contextEnd, _contextGeneration;
     NSTimeInterval _contextTime;
     // In character mode the original input stays intact until the final pick.
@@ -75,6 +77,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 - (void)setApplication:(NSString *)app {
     if ([_application isEqual:app]) return;
     _application=[app copy];
+    _terminal=QPIsTerminal(app);
     [self resetContext];
     [self breakPhrase];
 }
@@ -86,46 +89,62 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     _selection=0;
 }
 
-- (void)resetContext {
+- (void)forgetOutput {
+    [self cancelRanking];
     _rankState=nil;
-    [self dismissPrediction];
     _context=nil;
+    _terminalClient=NULL;
     _contextEnd=NSNotFound;
+}
+- (void)resetContext {
+    [self forgetOutput];
+    [self dismissPrediction];
 }
 - (NSString *)context {
     if (_context.length && (!_ranker.enabled || _ranker.generation!=_contextGeneration ||
         NSProcessInfo.processInfo.systemUptime-_contextTime>15)) [self resetContext];
     return _context ?: @"";
 }
-- (BOOL)needsCursorCheck {
-    return !_raw.length && (_predicting || _recent.count || self.context.length);
+- (BOOL)needsCursorCheckIn:(id)client {
+    if (_raw.length) return NO;
+    if (_terminalClient && _terminalClient!=(__bridge const void *)client) {
+        [self resetContext];
+        [self breakPhrase];
+    }
+    return _predicting || _recent.count || self.context.length;
 }
 - (void)checkCursor:(NSUInteger)cursor {
-    if (cursor==NSNotFound || cursor!=_contextEnd) {
-        _rankState=nil;
-        _context=nil;
-        _contextEnd=NSNotFound;
-    }
+    BOOL unknown=cursor==NSNotFound || _contextEnd==NSNotFound;
+    if (unknown ? !_terminal : cursor!=_contextEnd) [self forgetOutput];
     if (cursor==NSNotFound || cursor!=_nextLocation || _generation!=_learning.generation) {
         [self dismissPrediction];
         _recent=nil;
     }
 }
 - (void)recordCommit:(NSString *)text at:(NSUInteger)location {
-    _rankState=nil;
-    if (!_ranker.enabled || _shortcut || !text.length || location==NSNotFound ||
-        location>NSUIntegerMax-text.length) { [self resetContext]; return; }
+    if (location>=NSNotFound-text.length) { [self resetContext]; return; }
+    if (location!=_contextEnd) [self resetContext];
+    [self recordOutput:text endingAt:location+text.length client:nil];
+}
+
+static NSString *appendingOutput(NSString *context, NSString *text) {
+    if (!text.length) return nil;
     for (NSUInteger i=0; i<text.length; ++i) {
         unichar c=[text characterAtIndex:i];
-        if ((c<0x4e00 || c>0x9fff) && [@"，。？！：；、" rangeOfString:[text substringWithRange:NSMakeRange(i,1)]].location==NSNotFound) {
-            [self resetContext];
-            return;
-        }
+        if ((c<0x4e00 || c>0x9fff) && ![@"，。？！：；、" containsString:[text substringWithRange:NSMakeRange(i,1)]]) return nil;
     }
-    if (location!=_contextEnd) [self resetContext];
-    NSString *combined=[self.context stringByAppendingString:text];
-    _context=combined.length>64 ? [combined substringFromIndex:combined.length-64] : combined;
-    _contextEnd=location+text.length;
+    NSString *combined=[context stringByAppendingString:text];
+    return combined.length>64 ? [combined substringFromIndex:combined.length-64] : combined;
+}
+
+- (void)recordOutput:(NSString *)text endingAt:(NSUInteger)cursor client:(id)client {
+    _rankState=nil;
+    if (!_ranker.enabled || _shortcut || (!_terminal && cursor==NSNotFound)) { [self resetContext]; return; }
+    NSString *next=appendingOutput(self.context,text);
+    if (!next) { [self resetContext]; return; }
+    _context=next;
+    _terminalClient=_terminal ? (__bridge const void *)client : NULL;
+    _contextEnd=cursor;
     _contextTime=NSProcessInfo.processInfo.systemUptime;
     _contextGeneration=_ranker.generation;
 }
@@ -223,8 +242,17 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 - (NSInteger)pageStart { NSInteger size = _expanded ? GridSize : PageSize; return _selection / size * size; }
 
 - (void)update:(NSString *)raw {
+    [self update:raw committing:nil];
+}
+
+- (void)cancelRanking {
+    [_rankState cancelPending];
+}
+
+- (void)update:(NSString *)raw committing:(NSString *)prefix {
+    [self cancelRanking];
     [self endCharacterMode];
-    if (!raw.length || [raw hasPrefix:@";"] || !_ranker.enabled) _rankState=nil;
+    if (prefix.length || !raw.length || [raw hasPrefix:@";"] || !_ranker.enabled) _rankState=nil;
     _raw = raw;
     _expanded = NO;
     _selection = 0;
@@ -251,19 +279,50 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
         return;
     }
     _items = [_engine lookup:raw];
+    NSString *previous=nil;
+    if (_learning) {
+        previous=_generation==_learning.generation &&
+            NSProcessInfo.processInfo.systemUptime-_lastChoice<=8 ? _recent.lastObject.lastObject : nil;
+        if (prefix.length) previous=_shortcut ? nil : _chosenWord;
+    }
     if (raw.length && _ranker.enabled) {
         NSString *context=self.context; // May clear expired context and its state.
+        // A partial pick ranks its remainder before deliverTo: inserts the
+        // prefix. Use that prefix here, but append to history only on delivery.
+        if (prefix.length) context=_shortcut ? @"" : (appendingOutput(context,prefix) ?: @"");
         if (!_rankState || _rankGeneration!=_ranker.generation) {
             _rankState=[_ranker newCompositionState];
             _rankGeneration=_ranker.generation;
         }
+        _rankState.disableCorrections=_engine.disableCorrections;
+        if (_refreshCandidates && _ranker.supportsVariants) {
+            __weak Session *weakSelf=self;
+            __weak QPRankState *state=_rankState;
+            NSUInteger generation=_learning.generation;
+            _rankState.lateRanking=^(NSArray<Candidate *> *ranked,BOOL strong) {
+                Session *s=weakSelf;
+                if (!s || !state || state!=s->_rankState || !s->_refreshCandidates ||
+                    !s->_ranker.enabled || s->_rankGeneration!=s->_ranker.generation ||
+                    generation!=s->_learning.generation || state.disableCorrections!=s->_engine.disableCorrections ||
+                    s->_selection || s->_expanded || s->_parts || s->_predicting ||
+                    ![s->_raw isEqual:raw]) return;
+                NSArray<Candidate *> *next=ranked;
+                if (s->_learning)
+                    next=[s->_learning rank:next input:raw application:s->_application previous:previous
+                              strongContext:strong];
+                Candidate *first=next.firstObject,*old=s->_items.firstObject;
+                if (!first || ([first.text isEqual:old.text] && first.consumed==old.consumed)) return;
+                s->_refreshCandidates(^{ s->_items=QPCandidatesForDisplay(next,raw.length); });
+            };
+        }
         _items=[_ranker rank:_items input:raw context:context state:_rankState];
+        _rankState.lateRanking=nil;
     }
     if (_learning) {
-        NSString *previous=_generation==_learning.generation &&
-            NSProcessInfo.processInfo.systemUptime-_lastChoice<=8 ? _recent.lastObject.lastObject : nil;
-        _items=[_learning rank:_items input:raw application:_application previous:previous];
+        _items=[_learning rank:_items input:raw application:_application previous:previous
+                 strongContext:_rankState.strongContext];
     }
+    _items = QPCandidatesForDisplay(_items, raw.length);
 }
 
 - (BOOL)canManage:(NSInteger)index {
@@ -376,6 +435,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 }
 
 - (BOOL)choose:(NSInteger)index {
+    [self cancelRanking];
     _commit = nil;
     _shortcut=[_raw hasPrefix:@";"];
     if (index < 0 || index >= (NSInteger)_items.count) return NO;
@@ -416,11 +476,12 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     }
     [self confirmChoice:item];
     _commit = item.text;
-    [self update:[_raw substringFromIndex:item.consumed]];
+    [self update:[_raw substringFromIndex:item.consumed] committing:_commit];
     return YES;
 }
 
 - (BOOL)turnPage:(NSInteger)direction {
+    [self cancelRanking];
     _commit = nil;
     NSInteger size = _expanded ? GridSize : PageSize;
     NSInteger next = self.pageStart + (direction > 0 ? size : -size);
@@ -429,6 +490,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 }
 
 - (BOOL)key:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags {
+    [self cancelRanking];
     _commit = nil;
     _shortcut=[_raw hasPrefix:@";"];
     if (_predicting) {
@@ -466,7 +528,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
         }
         if (c>='a' && c<='z') {
             [self finishRevision:@""];
-            [self update:characters];
+            [self update:characters committing:_commit];
             return YES;
         }
         if (c=='\'' || (c>='A' && c<='Z')) return YES;
@@ -487,20 +549,23 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     }
     if (c == ';' && [_raw isEqual:@";"]) return [self choose:0];
     if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z' && _raw.length && !_engine.disableEnglish && ![_raw hasPrefix:@";"]) || (c == '\'' && _raw.length)) {
+        NSString *rest=_raw;
         if (_picks.count) {
             // Continue typing after an explicit prefix without losing it.
             Candidate *prefix = self.pickedPrefix;
             [self confirmChoice:prefix];
             _commit = prefix.text;
-            [self update:[_raw substringFromIndex:prefix.consumed]];
+            rest=[_raw substringFromIndex:prefix.consumed];
         }
-        if (_raw.length == MaxInput) {
+        if (rest.length == MaxInput) {
             // Do not silently discard keystrokes on long input.
             Candidate *item = _items.firstObject;
             _commit = [_raw hasPrefix:@";"] ? self.preedit : item.consumed == _raw.length ? item.text : _raw;
-            [self update:c == '\'' ? @"" : characters];
-        } else if (!(c == '\'' && [_raw hasSuffix:@"'"])) {
-            [self update:[_raw stringByAppendingString:characters]];
+            [self update:c == '\'' ? @"" : characters committing:_commit];
+        } else if (!(c == '\'' && [rest hasSuffix:@"'"])) {
+            [self update:[rest stringByAppendingString:characters] committing:_commit];
+        } else if (_commit.length) {
+            [self update:rest committing:_commit];
         }
         return YES;
     }

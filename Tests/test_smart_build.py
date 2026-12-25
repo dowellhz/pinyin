@@ -90,6 +90,19 @@ class IndependentBuildTests(unittest.TestCase):
         self.assertEqual(meta["parameters"], 7905280)
         self.assertEqual(meta["graph_bytes"], 8132640)
         self.assertEqual(meta["quantization"], "int8-weights-fp16-matmul")
+        self.assertEqual(meta["parameters"] + meta["variants_parameters"], 7972032)
+        channel = self.contents / "Resources/Smart/variants.qpv"
+        blob = channel.read_bytes()
+        self.assertEqual(blob[:8], b"QPVAR001")
+        self.assertEqual(blob[8:72].hex(), meta["graph"] + meta["vocabulary"])
+        self.assertEqual(hashlib.sha256(blob).hexdigest(), meta["variants"])
+        channel.write_bytes(blob[:-1] + bytes([blob[-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "spelling model"):
+            verify_bundle(self.contents.parent)
+        channel.unlink()
+        with self.assertRaisesRegex(ValueError, "spelling model"):
+            verify_bundle(self.contents.parent)
+        channel.write_bytes(blob)
         with self.assertRaises(ValueError):
             default_files(self.model)
         smart = self.contents / "Resources/Smart"

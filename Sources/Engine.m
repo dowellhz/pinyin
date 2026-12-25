@@ -1,10 +1,39 @@
 #import "Engine.h"
 #import "English.h"
-#import "ShortWords.h"
+#import "ShortEdits.h"
 #include <math.h>
 
 @implementation Candidate
 @end
+
+NSArray<Candidate *> *QPCandidatesForDisplay(NSArray<Candidate *> *ranked, NSUInteger inputLength) {
+    Candidate *first = ranked.firstObject;
+    if (ranked.count < 2 || first.consumed != inputLength || first.text.length < 5 ||
+        first.customWord || first.personalName) return ranked;
+    for (NSUInteger i = 0; i < first.text.length; ++i) {
+        unichar ch = [first.text characterAtIndex:i];
+        if (ch < 0x4e00 || ch > 0x9fff) return ranked;
+    }
+
+    // Show the best sentence once. Make its own opening words and character
+    // easy to accept, then offer other readings of the start of the input.
+    // Only move real decoder cuts. In particular, never infer a pinyin offset
+    // from a character count or split an apostrophe-delimited syllable here.
+    NSMutableArray<Candidate *> *prefixes = [NSMutableArray arrayWithCapacity:PageSize - 1];
+    for (int pass = 0; pass < 2 && prefixes.count < PageSize - 1; ++pass) {
+        for (Candidate *item in ranked) {
+            if (!item.consumed || item.consumed >= inputLength) continue;
+            if ([first.text hasPrefix:item.text] != (pass == 0)) continue;
+            [prefixes addObject:item];
+            if (prefixes.count == PageSize - 1) break;
+        }
+    }
+    if (!prefixes.count) return ranked;
+    NSMutableArray<Candidate *> *result = [ranked mutableCopy];
+    [result removeObjectsInArray:prefixes];
+    [result insertObjects:prefixes atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(1, prefixes.count)]];
+    return result;
+}
 
 // See Tools/lexicon.py. Both macOS architectures are little-endian.
 // Unaligned fields are read from packed records in the mapped file.
@@ -430,7 +459,9 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, 
             if (width<=0) continue;
             Matches range=suffix.heads[end-start];
             int found=0;
-            for (uint32_t i=range.start; i<range.end && found<7; i++) {
+            // Retain the previous seven readings when 都 joins the du beam.
+            int limit=end-start==2 && key[start]=='d' && key[start+1]=='u' ? 8 : 7;
+            for (uint32_t i=range.start; i<range.end && found<limit; i++) {
                 const Row *r=[self row:i];
                 if (!r || r->textSize!=3*width || __builtin_popcountll(r->breaks)!=width-1 ||
                     (r->breaks & ~(allowed>>start))) continue;
@@ -593,12 +624,8 @@ static const Rule rules[] = {
 
 // A repair still has homophones. Offer one close alternative on the first
 // page, without replacing a literal choice or duplicating a prefix.
-- (void)addHomophone:(uint32_t)index used:(int)used into:(NSMutableArray<Candidate *> *)out {
-    if (index+1>=_count) return;
-    const Row *a=[self row:index], *b=[self row:index+1];
-    if (!a || !b || a->keySize!=b->keySize || b->cost>a->cost+80 ||
-        a->breaks!=b->breaks || memcmp(a->data,b->data,a->keySize)) return;
-    Candidate *alt=append(out,word(b),used);
+static void addRepairReading(NSMutableArray<Candidate *> *out, NSString *text, int used) {
+    Candidate *alt=append(out,text,used);
     alt.corrected=YES;
     if (alt && out.count>PageSize) {
         [out removeLastObject];
@@ -606,17 +633,43 @@ static const Rule rules[] = {
     }
 }
 
-// Compare the unedited pair to the dictionary's proposed correction
-// only when that correction would displace it. Keep the literal when it
-// is at least as frequent as the strongest reading of the repaired key.
-static BOOL keepLiteral(const ShortIndex *db, int score, const Row *repair) {
-    if (score < PairFloor || !repair || repair->textSize != 6 || repair->keySize > 12 ||
+- (void)addHomophone:(uint32_t)index used:(int)used into:(NSMutableArray<Candidate *> *)out {
+    if (index+1>=_count) return;
+    const Row *a=[self row:index], *b=[self row:index+1];
+    if (!a || !b || a->keySize!=b->keySize || b->cost>a->cost+80 ||
+        a->breaks!=b->breaks || memcmp(a->data,b->data,a->keySize)) return;
+    addRepairReading(out,word(b),used);
+}
+
+// Compare leading repairs with the same prior as unedited words. Treat a
+// familiar sound confusion as more plausible than a keyboard slip. Both
+// costs use sixteenths of a natural log unit. Return YES to retain the
+// literal. Otherwise the repair may receive a better-supported reading.
+enum { PhoneticPenalty = 12, KeyboardPenalty = 64 };
+static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Row *repair,
+                          Candidate *choice, NSArray<Candidate *> *out) {
+    if (!db->words || !repair || repair->textSize != 6 || repair->keySize > 12 ||
         repair->keySize < 2 || repair->breaks >= (1u << repair->keySize) ||
         __builtin_popcountll(repair->breaks) != 1) return NO;
     ShortList list = {0};
     shortWalk(db, &list, repair->data, repair->keySize, 0,
               repair->breaks | (1u << repair->keySize), 0, 0, 0);
-    return list.count && score >= list.scores[0];
+    if (!list.count) return NO;
+    if (score >= PairFloor && score + penalty >= list.scores[0]) return YES;
+    // Change the reading only when both are indexed and one dominates.
+    // The caller keeps the original reading selectable on the same page.
+    if (list.scores[0] >= PairFloor && list.count >= 2 && list.scores[0] >= list.scores[1]+32) {
+        NSString *top = shortText(list.items[0]);
+        if ([top isEqual:choice.text]) return NO;
+        for (Candidate *item in out) if ([top isEqual:item.text]) return NO;
+        for (int i = 1; i < list.count; ++i) {
+            if ([shortText(list.items[i]) isEqual:choice.text]) {
+                choice.text = top;
+                break;
+            }
+        }
+    }
+    return NO;
 }
 
 - (void)addCorrection:(NSMutableArray<Candidate *> *)out key:(const char *)key length:(int)n
@@ -668,14 +721,16 @@ static BOOL keepLiteral(const ShortIndex *db, int score, const Row *repair) {
     BOOL promote = !abbreviation && best.wholeWord &&
                    (weakReading(path,n,best.score) ||
                     (best.score<1000 && path->costs[n]>=950 && best.score+275<=path->costs[n]));
-    if (promote && literal >= PairFloor &&
-        keepLiteral(&_short, literal, [self row:best.homophoneIndex])) promote = NO;
+    if (!breaks && (promote || (!path->best[n] && best.wholeWord)) &&
+        preferLiteral(&_short, literal, PhoneticPenalty, [self row:best.homophoneIndex], choice, out))
+        promote = NO;
     if (path->best[n] && !promote) {
         slot = !best.single && best.score <= path->costs[n]+100 ? 1 : PageSize-1;
         while (slot > 1 && (slot > out.count || out[slot-1].consumed != (NSUInteger)used)) --slot;
     }
     [out insertObject:choice atIndex:MIN(slot,out.count)];
-    if (best.wholeWord && slot<=1)
+    if (![choice.text isEqual:best.text]) addRepairReading(out,best.text,used);
+    else if (best.wholeWord && slot<=1)
         [self addHomophone:best.homophoneIndex used:used into:out];
 }
 
@@ -714,9 +769,6 @@ static BOOL keepLiteral(const ShortIndex *db, int score, const Row *repair) {
 - (void)typingCorrection:(NSMutableArray<Candidate *> *)out key:(const char *)key
                   length:(int)n path:(const Path *)path full:(BOOL)full literal:(int)literal {
     if (n<4 || n>22 || (full && path->costs[n]<(path->prev[n] ? 850 : 700))) return;
-    static const char *adjacent[] = {"qwsz","vghn","xdfv","serfcx","wrsd","drtgvc",
-        "ftyhbv","gyujnb","uojk","huikmn","jiolm","kop","njk","bhjm","ipkl","ol",
-        "wa","etdf","awedxz","ryfg","yihj","cfgb","qeas","zsdc","tugh","asx"};
     int best=INT_MAX, bestStart=0, bestEnd=0, budget=1400;
     const Row *winner=NULL;
     // Include short exact fragments on either side of the corrected word.
@@ -772,25 +824,89 @@ static BOOL keepLiteral(const ShortIndex *db, int score, const Row *repair) {
     BOOL whole=!bestStart && bestEnd==n;
     BOOL promote=whole && (full ? weakReading(path,n,best) :
                   best<925 && (!path->best[n] || path->prev[n] || path->costs[n]>=2200));
-    if (promote && keepLiteral(&_short, literal, winner)) promote = NO;
+    if (whole && (promote || !out.count) &&
+        preferLiteral(&_short, literal, KeyboardPenalty, winner, choice, out)) promote = NO;
     // Keep a good literal or abbreviation, and any strong phonetic fix.
     NSUInteger slot=promote && out.count && ![self frequentWord:key length:n] ? 0 : 1;
     [out insertObject:choice atIndex:MIN(slot,out.count)];
-    if (whole) [self addHomophone:[self firstIndex:winner->data length:winner->keySize] used:n into:out];
+    if (![choice.text isEqual:text]) addRepairReading(out,text,n);
+    else if (whole) [self addHomophone:[self firstIndex:winner->data length:winner->keySize] used:n into:out];
 }
 
-// Surnames and given names live in separate, small ranges of the mapped
-// lexicon. Probe only valid syllable boundaries; no name cache or contacts.
-- (Matches)namePart:(const char *)key length:(int)n marker:(char)marker {
+// A one-edit spelling can be absent from the main dictionary, or its
+// best reading can already be further down the page. Only the fallback
+// path of unrelated fragments may yield first place to this search.
+- (void)shortAlternatives:(NSMutableArray<Candidate *> *)out key:(const char *)key length:(int)n
+                     path:(const Path *)path full:(BOOL)full literal:(int)literal {
+    if (!_short.words || !strpbrk(key,"aeiouv")) return;
+    Candidate *first = out.firstObject;
+    BOOL complete = first.consumed == (NSUInteger)n;
+    BOOL correction = complete && first.corrected;
+    if (!full && !correction && path->best[n] && !path->prev[n]) return;
+    if ((full || correction) && out.count >= PageSize && out[PageSize-1].consumed == (NSUInteger)n) return;
+    BOOL strong = full && (literal >= PairFloor || (!path->prev[n] && path->costs[n] < DirectPairCost));
+    if (strong && path->costs[n] < 700) return;
+
+    ShortChoices found = {0};
+    shortRepairs(&_short,key,n,&found);
+    int added = 0;
+    for (int i = 0; i < found.count && added < (strong ? 1 : 2); ++i) {
+        if (strong && found.scores[i] < MAX(144,literal+12)) break;
+        BOOL promote = !i && !full && !correction && found.scores[i] >= PairFloor;
+        if (added && (full || correction) && out.count >= PageSize &&
+            out[PageSize-1].consumed == (NSUInteger)n) break;
+        NSString *text = shortText(found.items[i]);
+        Candidate *match = nil;
+        for (Candidate *item in out) if ([item.text isEqual:text]) { match = item; break; }
+        if (match) {
+            if (match == first && complete) continue;
+            // Consume a repeated last key together with the word. Keep
+            // other partial matches available for stepwise selection.
+            BOOL repeat = key[n-1] == key[n-2] && match.consumed+1 == (NSUInteger)n;
+            if (!promote || (!match.corrected && !repeat)) continue;
+            [out removeObjectIdenticalTo:match];
+        } else {
+            match = [Candidate new];
+            match.text = text;
+        }
+        match.corrected = YES;
+        match.consumed = n;
+        NSUInteger slot = promote ? 0 : MIN((NSUInteger)(5+added),out.count);
+        [out insertObject:match atIndex:slot];
+        ++added;
+    }
+}
+
+// Context and name indexes live in small reserved ranges of the mapped lexicon.
+- (Matches)tagged:(const char *)key length:(int)n marker:(char)marker limit:(int)limit {
     char tagged[MaxInput+1]={marker};
     memcpy(tagged+1,key,n);
     uint32_t start=[self firstIndex:tagged length:n+1], end=start;
-    while (end<_count && end<start+3) {
+    while (end<_count && end<start+limit) {
         const Row *r=[self row:end];
         if (!r || r->keySize!=n+1 || memcmp(r->data,tagged,n+1)) break;
         end++;
     }
     return (Matches){start,end,0};
+}
+
+- (NSString *)continuationForInput:(NSString *)input context:(NSString *)context {
+    char key[MaxInput+1]={0};
+    int rawEnd[MaxInput+1]={0};
+    uint64_t breaks=0;
+    int n=parse(input,key,rawEnd,&breaks);
+    if (!context.length || !n || breaks) return nil;
+    Matches matches=[self tagged:key length:n marker:'^' limit:16];
+    // Longest matching context first. A row stores the complete collocation
+    // and the number of characters already committed.
+    for (uint32_t i=matches.end; i>matches.start; --i) {
+        const Row *r=[self row:i-1];
+        if (!r || !r->cost || r->cost>context.length) continue;
+        NSString *text=word(r);
+        if (r->cost<text.length && [context hasSuffix:[text substringToIndex:r->cost]])
+            return [text substringFromIndex:r->cost];
+    }
+    return nil;
 }
 
 - (NSString *)placeForInput:(NSString *)input {
@@ -799,7 +915,7 @@ static BOOL keepLiteral(const ShortIndex *db, int score, const Row *repair) {
     uint64_t breaks=0;
     int n=parse(input,key,rawEnd,&breaks);
     if (!n || breaks) return nil;
-    Matches places=[self namePart:key length:n marker:'}'];
+    Matches places=[self tagged:key length:n marker:'}' limit:3];
     return places.start<places.end ? word([self row:places.start]) : nil;
 }
 
@@ -810,9 +926,9 @@ static BOOL keepLiteral(const ShortIndex *db, int score, const Row *repair) {
     NSUInteger slots=0;
     for (int i=MIN(12,n-1); i>=1 && slots<4; --i) {
         if (n-i>12 || !(cuts & (1ULL<<i))) continue;
-        Matches family=[self namePart:key length:i marker:'{'];
+        Matches family=[self tagged:key length:i marker:'{' limit:3];
         if (family.start==family.end) continue;
-        Matches given=[self namePart:key+i length:n-i marker:'|'];
+        Matches given=[self tagged:key+i length:n-i marker:'|' limit:3];
         for (uint32_t j=family.start; j<family.end && slots<4; ++j) {
             for (uint32_t k=given.start; k<given.end && slots<4; ++k) {
                 NSString *surname=word([self row:j]), *name=word([self row:k]);
@@ -974,6 +1090,10 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
     // before ambiguous shorter prefixes (ni + hao before niha + o).
     uint64_t cuts = path.best[n] ? boundaries(&path, n) : 0;
     int literal = breaks ? 0 : [self shortWords:out key:key length:n path:&path ends:full ? (cuts & ~1ULL) : 0];
+    // A mixed spelling found in the short index replaces the fallback
+    // object. Check before any partial matches or repairs are appended.
+    BOOL tryPair = !breaks && n >= 4 && n <= 13 &&
+                   (full ? out.firstObject.text.length == 2 : out.firstObject == best);
     for (int pass = 0; pass < 2; ++pass) {
         for (int i = n-1; i && out.count < 80; --i) {
             BOOL preferred = (cuts & (1ULL << i)) != 0;
@@ -988,6 +1108,7 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
         // Only an actual phonetic repair should suppress a keyboard repair.
         if (!breaks && (before==out.count || (full && path.prev[n] && !out.firstObject.corrected)))
             [self typingCorrection:out key:key length:n path:&path full:full literal:literal];
+        if (tryPair) [self shortAlternatives:out key:key length:n path:&path full:full literal:literal];
     }
     if (full && !breaks) [self addNames:out key:key length:n path:&path];
     if (!_disableEnglish && n>=2) {

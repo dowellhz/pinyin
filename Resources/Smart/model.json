@@ -8,5 +8,8 @@
   "graph_bytes": 8132640,
   "quantization": "int8-weights-fp16-matmul",
   "source": "a74db8487e6a1297dcf1dfb9b422715b65ec3de12ee03179efc8db8bc550a84e",
-  "version": 1
+  "version": 1,
+  "variants": "7abf89bd32192b105c4fc2bbe0ca571ca5a37dd0331e6c73f8ab83d4cc3060ee",
+  "variants_source": "a09a3ed18fc183c08251680514d375157c32bc6b66675e25ec52610362bfbe3f",
+  "variants_parameters": 66752
 }

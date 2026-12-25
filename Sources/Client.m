@@ -3,15 +3,17 @@
 
 static const NSRange current = {NSNotFound, 0};
 
+static NSRange selection(id<IMKTextInput> client) {
+    @try { return client.selectedRange; }
+    @catch (NSException *exception) { return current; }
+}
+
 @implementation Session (Client)
 - (void)prepareContextIn:(id<IMKTextInput>)client {
-    if (![self needsCursorCheck]) return;
-    @try {
-        NSRange cursor=client.selectedRange;
-        [self checkCursor:cursor.length ? NSNotFound : cursor.location];
-    } @catch (NSException *exception) {
-        [self checkCursor:NSNotFound];
-    }
+    if (![self needsCursorCheckIn:client]) return;
+    NSRange cursor=selection(client);
+    if (cursor.length) [self resetContext];
+    [self checkCursor:cursor.length ? NSNotFound : cursor.location];
 }
 - (void)deliverTo:(id<IMKTextInput>)client {
     NSString *commit = self.commit;
@@ -21,11 +23,11 @@ static const NSRange current = {NSNotFound, 0};
         BOOL learn = self.learning && !self.learning.paused && !secure;
         BOOL smart = self.ranker.enabled && !secure;
         NSUInteger location = NSNotFound;
-        if (learn || smart) {
+        if (learn || (smart && !self.terminal)) {
             @try {
                 NSRange marked = client.markedRange;
                 if (marked.length) location = marked.location;
-                else if (smart && commit.length==1 && [@"，。？！：；、" containsString:commit]) {
+                else if (smart && !self.terminal && commit.length==1 && [@"，。？！：；、" containsString:commit]) {
                     NSRange cursor=client.selectedRange;
                     if (!cursor.length) location=cursor.location;
                 }
@@ -34,8 +36,19 @@ static const NSRange current = {NSNotFound, 0};
             }
         }
         [client insertText:commit replacementRange:current];
-        if (smart) [self recordCommit:commit at:location];
-        else [self resetContext];
+        if (!smart) [self resetContext];
+        else if (self.terminal || location==NSNotFound) {
+            // A terminal may count display cells, always return zero, or omit
+            // ranges. Compare its own post-insertion position on the next key.
+            NSRange cursor=selection(client);
+            if (cursor.length) [self resetContext];
+            else if (self.terminal) [self recordOutput:commit endingAt:cursor.location client:client];
+            // Editors without markedRange can still provide a real UTF-16
+            // end position. Do not infer adjacency for persistent learning.
+            else if (cursor.location<NSNotFound && cursor.location>=commit.length)
+                [self recordCommit:commit at:cursor.location-commit.length];
+            else [self resetContext];
+        } else [self recordCommit:commit at:location];
         if (learn) [self confirmedAt:location];
         else [self breakPhrase];
     }

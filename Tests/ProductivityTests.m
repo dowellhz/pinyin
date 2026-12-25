@@ -148,6 +148,18 @@ int main(int argc, const char **argv) {
         assert(![[[e lookup:@"github"] valueForKey:@"text"] containsObject:@"GitHub"]);
         assert(![[[e lookup:@"chakanip"] valueForKey:@"text"] containsObject:@"查看IP"]);
         e.disableEnglish=NO;
+        // A lower-case acronym colliding with a likely typo stays selectable.
+        // Explicit case and a technical verb still indicate English intent.
+        NSString *shortIndex = [@(argv[1]).stringByDeletingLastPathComponent
+                                stringByAppendingPathComponent:@"short.qps"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:shortIndex]) {
+            NSArray<Candidate *> *rows = [e lookup:@"woui"];
+            assert([rows.firstObject.text isEqual:@"我会"] && rows.firstObject.corrected);
+            assert([[rows valueForKey:@"text"] indexOfObject:@"我UI"] == 1);
+            assert([[e lookup:@"woUI"].firstObject.text isEqual:@"我UI"]);
+            assert([[e lookup:@"peizhiui"].firstObject.text isEqual:@"配置UI"]);
+            assert([[e lookup:@"chakanid"].firstObject.text isEqual:@"查看ID"]);
+        }
         Session *s=[[Session alloc] initWithEngine:e];
         NSURL *file=[NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
         assert([@"# comment\nhf 你好，稍后联系\nhf 收到，谢谢" writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);

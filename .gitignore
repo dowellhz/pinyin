@@ -11,7 +11,7 @@ __pycache__/
 .env
 .env.*
 
-# Training material is local by default. Publish only the reviewed model pair.
+# Training material is local by default. Allow only the reviewed weights.
 *.pt
 *.pth
 *.ckpt
@@ -19,10 +19,13 @@ __pycache__/
 *.ort
 *.qpc
 !/Resources/Smart/lm.qpc
+*.qpv
+!/Resources/Smart/variants.qpv
 *.qpl
 !/Resources/pairs.qpl
 *.safetensors
 !/Training/weights/qingpin-8m.safetensors
+!/Training/weights/qingpin-channel.safetensors
 *.npy
 *.npy.gz
 *.npz

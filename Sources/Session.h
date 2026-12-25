@@ -26,8 +26,12 @@
 @property(nonatomic,strong) LearnedWords *learning;
 @property(nonatomic,strong) QuickText *quickText;
 @property(nonatomic,strong) SmartRanker *ranker;
+// The visible, focused panel decides whether it is safe to apply a late result.
+@property(nonatomic,copy) void (^refreshCandidates)(dispatch_block_t apply);
+- (void)cancelRanking;
 @property(nonatomic,readonly) NSString *context;
 @property(nonatomic,copy) NSString *application;
+@property(nonatomic,readonly) BOOL terminal;
 @property(nonatomic) BOOL predictionsEnabled;
 @property(nonatomic,readonly) BOOL predicting;
 @property(nonatomic,readonly) NSRange preeditSelection;
@@ -35,9 +39,10 @@
 - (BOOL)canManage:(NSInteger)index;
 - (BOOL)manage:(NSInteger)index action:(WordPreference)action;
 - (void)resetContext;
-- (BOOL)needsCursorCheck;
+- (BOOL)needsCursorCheckIn:(id)client;
 - (void)checkCursor:(NSUInteger)cursor;
 - (void)recordCommit:(NSString *)text at:(NSUInteger)location;
+- (void)recordOutput:(NSString *)text endingAt:(NSUInteger)cursor client:(id)client;
 - (void)breakPhrase;
 - (void)confirmedAt:(NSUInteger)location;
 - (instancetype)initWithEngine:(Engine *)engine;

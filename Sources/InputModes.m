@@ -66,9 +66,8 @@
     _application=identifier.copy;
     if (!_remember) return;
     NSNumber *saved=_saved[identifier];
-    _useEnglish=saved ? saved.boolValue :
-        [@[@"com.apple.Terminal",@"com.googlecode.iterm2",@"dev.warp.Warp-Stable",
-           @"com.microsoft.VSCode",@"com.apple.dt.Xcode",@"com.mitchellh.ghostty"] containsObject:identifier];
+    _useEnglish=saved ? saved.boolValue : QPIsTerminal(identifier) ||
+        [identifier isEqual:@"com.microsoft.VSCode"] || [identifier isEqual:@"com.apple.dt.Xcode"];
 }
 - (void)setUseEnglish:(BOOL)value {
     _useEnglish=value;

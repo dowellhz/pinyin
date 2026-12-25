@@ -1,5 +1,10 @@
 #import <Cocoa/Cocoa.h>
 
+static inline BOOL QPIsTerminal(NSString *identifier) {
+    return [identifier isEqual:@"com.apple.Terminal"] || [identifier isEqual:@"com.googlecode.iterm2"] ||
+           [identifier isEqual:@"dev.warp.Warp-Stable"] || [identifier isEqual:@"com.mitchellh.ghostty"];
+}
+
 // Language preferences belong to QingPin and are shared across input sessions.
 @interface InputModes : NSObject
 @property(nonatomic) BOOL remember;

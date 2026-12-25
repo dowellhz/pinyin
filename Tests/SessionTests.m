@@ -8,6 +8,64 @@ static void type(Session *s, NSString *text) {
     }
 }
 
+static Candidate *choice(NSString *text, NSUInteger used) {
+    Candidate *c = [Candidate new];
+    c.text = text;
+    c.consumed = used;
+    return c;
+}
+
+static void checkSentencePage(Engine *engine) {
+    Candidate *best = choice(@"今天去北京", 15);
+    Candidate *other = choice(@"今天去背景", 15);
+    Candidate *word = choice(@"今天", 7);
+    Candidate *letter = choice(@"今", 3);
+    NSArray *ranked = @[best, other, choice(@"金田", 7), word, choice(@"金", 3),
+                        choice(@"尽", 3), choice(@"进", 3), choice(@"近", 3), letter, choice(@"仅", 3)];
+    NSArray<Candidate *> *page = QPCandidatesForDisplay(ranked, 15);
+    assert(page.firstObject == best && page[1] == word && page[2] == letter);
+    assert(page[PageSize] == other && ranked[1] == other);
+    assert(page.count == ranked.count && [[NSSet setWithArray:page] isEqual:[NSSet setWithArray:ranked]]);
+    assert([QPCandidatesForDisplay(page, 15) isEqual:page]);
+    assert(QPCandidatesForDisplay(ranked, 16) == ranked);
+    for (NSString *text in @[@"今天北京", @"今天用Mac"]) {
+        best.text = text;
+        assert(QPCandidatesForDisplay(ranked, 15) == ranked);
+    }
+    best.text = @"今天去北京";
+    best.customWord = YES;
+    assert(QPCandidatesForDisplay(ranked, 15) == ranked);
+    best.customWord = NO;
+    NSArray *few = @[best, other, word];
+    assert(([QPCandidatesForDisplay(few, 15) isEqual:@[best, word, other]]));
+
+    Session *s = [[Session alloc] initWithEngine:engine];
+    NSString *keys = @"bingdufashenglebianyi";
+    NSArray<Candidate *> *raw = [engine lookup:keys];
+    type(s, keys);
+    assert([s.items.firstObject.text isEqual:raw.firstObject.text]);
+    assert(s.items.count == raw.count && s.items.count > PageSize);
+    for (NSUInteger i = 1; i < PageSize; ++i)
+        assert(s.items[i].consumed > 0 && s.items[i].consumed < keys.length);
+    assert([s.items[1].text isEqual:@"病毒"]);
+    type(s, @"2");
+    assert([s.commit isEqual:@"病毒"] && [s.raw isEqual:@"fashenglebianyi"]);
+    assert([s.preedit isEqual:s.raw]);
+    [s clear];
+    type(s, keys);
+    type(s, @" ");
+    assert([s.commit isEqual:raw.firstObject.text] && !s.raw.length);
+    type(s, keys);
+    Candidate *next = s.items[PageSize];
+    assert(next.consumed == keys.length && [next.text isEqual:raw[1].text]);
+    type(s, @"=1");
+    assert([s.commit isEqual:next.text] && !s.raw.length);
+    type(s, @"jin'tian'wan'shang'chi'shen'me");
+    NSUInteger i = [[s.items valueForKey:@"text"] indexOfObject:@"今天"];
+    assert(i < PageSize && [s choose:i]);
+    assert([s.commit isEqual:@"今天"] && [s.raw isEqual:@"wan'shang'chi'shen'me"]);
+}
+
 static void checkCorrections(Engine *engine) {
     NSDictionary *pairs = @{
         @"si":@"是", @"sijie":@"世界", @"si'jie":@"世界", @"zongguo":@"中国",
@@ -61,7 +119,49 @@ static void checkExpandedCandidates(Engine *engine) {
     engine.disableCorrections=NO;
 }
 
+static void checkEverydayWords(Engine *engine) {
+    NSDictionary *literals=@{@"dachang":@"大厂", @"hulianwangdachang":@"互联网大厂",
+        @"duchang":@"赌场", @"dachangganjun":@"大肠杆菌", @"zuidachangdu":@"最大长度",
+        @"dou":@"都", @"du":@"度", @"dushi":@"都市", @"dushu":@"读书",
+        @"zhanlue":@"战略", @"zhanlve":@"战略", @"nuexin":@"虐心", @"nvexin":@"虐心"};
+    for (NSString *key in literals) {
+        Candidate *c=[engine lookup:key].firstObject;
+        assert(c.consumed==key.length && [c.text isEqual:literals[key]] && !c.corrected);
+    }
+    assert([[[engine lookup:@"du"] valueForKey:@"text"] indexOfObject:@"都"]<PageSize);
+    assert([[[engine lookup:@"duchang"] valueForKey:@"text"] indexOfObject:@"独唱"]<PageSize);
+    assert([[engine continuationForInput:@"dachang" context:@"互联网"] isEqual:@"大厂"]);
+    assert([[engine continuationForInput:@"dachang" context:@"猪"] isEqual:@"大肠"]);
+    assert(![engine continuationForInput:@"dachang" context:@"无关"]);
+    assert(![engine continuationForInput:@"da'chang" context:@"互联网"]);
+    assert(![engine continuationForInput:@"dc" context:@"互联网"]);
+}
+
 static void checkShortWords(Engine *engine) {
+    // A repair found by more than one search is moved, not duplicated.
+    // The extra key belongs to the repaired word, including at the end.
+    NSDictionary *repairs = @{@"fnazao":@"烦躁", @"wanbii":@"完毕",
+                              @"duoxiangg":@"多想", @"laiidao":@"来到"};
+    for (NSString *key in repairs) {
+        NSArray<Candidate *> *choices = [engine lookup:key];
+        Candidate *top = choices.firstObject;
+        assert([top.text isEqual:repairs[key]] && top.corrected && top.consumed == key.length);
+        assert([NSSet setWithArray:[choices valueForKey:@"text"]].count == choices.count);
+    }
+    engine.disableCorrections = YES;
+    for (NSString *key in repairs) {
+        NSArray<Candidate *> *choices = [engine lookup:key];
+        for (Candidate *item in choices) assert(!item.corrected);
+        assert(![choices.firstObject.text isEqual:repairs[key]] ||
+               choices.firstObject.consumed < key.length);
+    }
+    engine.disableCorrections = NO;
+    // Complete pinyin for one word can also be another word with a missing key.
+    NSArray<Candidate *> *ambiguous = [engine lookup:@"judian"];
+    assert([ambiguous.firstObject.text isEqual:@"据点"] && !ambiguous.firstObject.corrected);
+    NSUInteger hotel = [[ambiguous valueForKey:@"text"] indexOfObject:@"酒店"];
+    assert(hotel < PageSize && ambiguous[hotel].corrected && ambiguous[hotel].consumed == 6);
+
     // Well-attested whole words can displace an unsupported two-character
     // split. This should not depend on the model or the corrections toggle.
     NSDictionary *literal = @{
@@ -205,6 +305,8 @@ int main(int argc, char **argv) {
         Session *s = [[Session alloc] initWithEngine:engine];
         checkCorrections(engine);
         checkExpandedCandidates(engine);
+        checkSentencePage(engine);
+        checkEverydayWords(engine);
         NSString *resource = [@(argv[1]).stringByDeletingLastPathComponent
                                 stringByAppendingPathComponent:@"short.qps"];
         if ([NSFileManager.defaultManager fileExistsAtPath:resource]) checkShortWords(engine);

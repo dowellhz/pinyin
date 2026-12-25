@@ -1,2 +1,3 @@
 *.safetensors binary
 *.qpc binary
+*.qpv binary

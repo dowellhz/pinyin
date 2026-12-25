@@ -3,7 +3,7 @@ import struct
 import tempfile
 import unittest
 
-from Tools.lexicon import aliases, apple_words, read_scel, read_tsv
+from Tools.lexicon import aliases, apple_words, continuations, read_scel, read_tsv, spellings
 
 
 def field(data):
@@ -38,6 +38,25 @@ class LexiconTests(unittest.TestCase):
         keys = set(aliases(("shu", "ju", "ku")))
         self.assertTrue({"sjk", "shujk", "sjku"} <= keys)
 
+    def test_umlaut_variants_preserve_syllables(self):
+        self.assertEqual(spellings(('zhan', 'lve')), ('zhanlve', 'zhanlue'))
+        self.assertEqual(spellings(('nve', 'dai')), ('nvedai', 'nuedai'))
+        self.assertEqual(spellings(('nv', 'er')), ('nver',))
+        self.assertEqual(spellings(('lv', 'e')), ('lve',))
+        self.assertEqual(spellings(('lv', 'xing')), ('lvxing',))
+
+    def test_continuations_are_bounded_and_use_complete_suffixes(self):
+        from collections import Counter
+        data = Path(__file__).parents[1] / 'Data'
+        entries = list(read_tsv(data / 'online.tsv')) + list(read_tsv(data / 'colloquial.tsv'))
+        rows = list(continuations(entries))
+        self.assertIn(('^dachang', '互联网大厂', 3), rows)
+        self.assertIn(('^dachang', '猪大肠', 1), rows)
+        self.assertIn(('^na', '都拿', 1), rows)
+        self.assertNotIn(('^chang', '大厂', 1), rows)
+        self.assertNotIn(('^dc', '互联网大厂', 3), rows)
+        self.assertLessEqual(max(Counter(key for key, _, _ in rows).values()), 16)
+
     def test_name_parts(self):
         for stem in ("given", "surnames"):
             rows = list(read_tsv(Path(__file__).parents[1] / "Data" / (stem + ".tsv")))
@@ -50,11 +69,13 @@ class LexiconTests(unittest.TestCase):
         data = Path(__file__).parents[1] / "Data"
         syllables = {row.split("\t")[0] for row in (data / "rime-ice.tsv").read_text().splitlines()
                      if row and not row.startswith("#") and len(row.split("\t")[1]) == 1}
-        for stem in ("spoken", "cities"):
+        for stem in ("spoken", "cities", "online", "colloquial"):
             rows = list(read_tsv(data / (stem + ".tsv")))
             self.assertEqual(len(rows), len({word for word, _, _ in rows}))
             for word, parts, weight in rows:
                 self.assertFalse(set(parts) - syllables, word)
+                self.assertGreater(weight, 0)
+                self.assertLessEqual(sum(map(len, parts)), 63)
                 if stem == "spoken":
                     self.assertTrue(0 < weight <= 10000 and len(word) <= 4)
 

@@ -125,8 +125,16 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     NSArray<NSString *> *sounds=[engine syllables:key longWords:&protectedWords];
     if ((int)sounds.count!=n) return nil;
     Letters parts[24];
-    for (int j=0; j<n; ++j)
+    // The text model sees 都 without its pronunciation. Prefer the literal
+    // du path unless the model strongly favors a missing o. Dictionary 都
+    // (e.g. 首都) already has a spelling prior and stays unchanged.
+    constexpr float omissionCost=2.f;
+    uint32_t ambiguous=0;
+    for (int j=0; j<n; ++j) {
         if (!letters(engine,model,sounds[j],parts[j])) return nil;
+        if ([sounds[j] isEqual:@"du"] && [first.text characterAtIndex:j]!=u'都')
+            ambiguous|=1u<<j;
+    }
 
     const auto &net=*model.network;
     CandidateTree tree;
@@ -152,8 +160,19 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     }
     NSArray<NSNumber *> *scores=[model scores:batch context:context tree:&tree];
     if (scores.count!=batch.count) return @[];
+    if (ambiguous) {
+        NSMutableArray<NSNumber *> *adjusted=[scores mutableCopy];
+        for (NSUInteger i=0; i<batch.count; ++i) {
+            unsigned changes=0;
+            for (uint32_t bits=ambiguous; bits; bits&=bits-1)
+                if ([batch[i] characterAtIndex:__builtin_ctz(bits)]==u'都') ++changes;
+            if (changes) adjusted[i]=@(scores[i].doubleValue-omissionCost*changes/n);
+        }
+        scores=adjusted;
+    }
 
     const Letters &last=parts[n-1];
+    bool duEnding=ambiguous & (1u<<(n-1));
     float best=-INFINITY, highest=-INFINITY;
     uint32_t seen[192]{};
     bool visited[192]{};
@@ -177,9 +196,12 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             if (parts[j].find(tree.choices[i*n+j])<0) { matches=false; break; }
         if (!matches || tree.choices[cell]<4) continue;
         float prefix=n*scores[i].floatValue-net.tokenScore(node,tree.choices[cell]);
+        // Subtract the original ending's contribution before trying others.
+        if (duEnding && [batch[i] characterAtIndex:n-1]==u'都') prefix+=omissionCost;
         for (int j=0; j<last.count; ++j) {
             if (seen[node] & (1u<<j)) continue;
             float value=prefix+net.tokenScore(node,last.ids[j]);
+            if (duEnding && last.chars[j]==u'都') value-=omissionCost;
             if (value>best) { best=value; chosen=i; ending=last.chars[j]; }
         }
     }

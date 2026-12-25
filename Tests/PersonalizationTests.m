@@ -46,6 +46,8 @@ static void personalization(Engine *engine,NSString *path) {
     assert([[db rank:items input:@"sdxx" application:@"chat" previous:nil].firstObject.text isEqual:@"收到谢谢"]);
     assert([[db rank:items input:@"sdxx" application:@"chat" previous:@"研究"].firstObject.text isEqual:@"深度学习"]);
     assert([[db rank:items input:@"sdxx" application:@"code" previous:nil].firstObject.text isEqual:@"深度学习"]);
+    // Repeated choices following the same word retain priority.
+    assert([[db rank:items input:@"sdxx" application:@"chat" previous:@"研究" strongContext:YES].firstObject.text isEqual:@"深度学习"]);
     assert([[db predictionAfter:@"研究" application:@"chat"] isEqual:@"深度学习"]);
     assert(![db predictionAfter:@"已经" application:@"code"]);
     Session *s=[[Session alloc] initWithEngine:engine];

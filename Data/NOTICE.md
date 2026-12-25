@@ -31,4 +31,6 @@ https://pypi.org/project/jieba/0.42.1/
 索引不包含本机系统词库、第三方输入法的本机数据、个人记录或评测答案表。
 
 spoken.tsv 是项目手工整理的日常口语短语，权重为启发式排序值，并非用户使用频率。
+online.tsv 和 colloquial.tsv 是项目整理的网络、职场及口语词条。拼音用 pypinyin 0.55.0 辅助标注，权重由项目设定。
+网络词语的用法参考了[中国青年报关于互联网行业的报道](https://www.news.cn/fortune/2023-11/10/c_1129967741.htm)和[国家语言资源监测与研究网络媒体中心的年度网络用语](https://nlp.ccnu.edu.cn/news/155)。
 cities.tsv 是手工整理的常见地名，配合 places.tsv 用于地点语境下的候选排序。

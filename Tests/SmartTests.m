@@ -35,12 +35,121 @@
 }
 @end
 
+// Emulate terminal clients using only their positions and our own output.
+typedef NS_ENUM(NSUInteger, CursorMode) {
+    CursorNormal, CursorMissing, CursorFixed, CursorCells, CursorNoMarkedRange, CursorUnavailable
+};
+@interface TerminalEditor : Editor
+@property(nonatomic) CursorMode mode;
+@end
+@implementation TerminalEditor
+- (NSRange)markedRange {
+    if (_mode==CursorUnavailable) [NSException raise:@"NoRange" format:@"No marked range"];
+    if (_mode==CursorMissing || _mode==CursorNoMarkedRange) return NSMakeRange(NSNotFound,0);
+    return [super markedRange];
+}
+- (NSRange)selectedRange {
+    if (_mode==CursorUnavailable) [NSException raise:@"NoRange" format:@"No selected range"];
+    if (_mode==CursorMissing) return NSMakeRange(NSNotFound,0);
+    return [super selectedRange];
+}
+- (void)insertText:(NSString *)text replacementRange:(NSRange)range {
+    [super insertText:text replacementRange:range];
+    if (_mode==CursorFixed) self.cursor=0;
+    if (_mode==CursorCells) self.cursor+=text.length;
+}
+@end
+
 static void type(Session *s, Editor *editor, NSString *keys) {
     for (NSUInteger i=0; i<keys.length; ++i) {
         [s prepareContextIn:(id<IMKTextInput>)editor];
         assert([s key:0 characters:[keys substringWithRange:NSMakeRange(i,1)] flags:0]);
         [s deliverTo:(id<IMKTextInput>)editor];
     }
+}
+
+static void checkOutputHistory(Engine *engine, SmartRanker *smart) {
+    for (CursorMode mode=CursorNormal; mode<=CursorUnavailable; ++mode) {
+        TerminalEditor *doc=[TerminalEditor new];
+        doc.mode=mode;
+        Session *s=[[Session alloc] initWithEngine:engine];
+        s.application=mode%2 ? @"com.apple.Terminal" : @"com.googlecode.iterm2";
+        s.ranker=smart;
+        s.learning=[[LearnedWords alloc] initWithPath:@":memory:"];
+        type(s,doc,@"bingdu fashengle ");
+        assert([s.context isEqual:@"病毒发生了"]);
+        // In-memory history never supplies synthetic positions to SQLite.
+        NSArray *joined=[s.learning rank:@[] input:@"bingdufashengle"];
+        assert((joined.count>0)==(mode==CursorNormal));
+        type(s,doc,@"bianyi");
+        assert([s.items.firstObject.text isEqual:@"变异"] && s.items.firstObject.consumed==6);
+        type(s,doc,@" ");
+        assert([s.context isEqual:@"病毒发生了变异"]);
+        [s finishIn:(id<IMKTextInput>)doc];
+        assert(!s.context.length);
+        type(s,doc,@"zheduandaima bianyi");
+        assert([s.context isEqual:@"这段代码"] && [s.items.firstObject.text isEqual:@"编译"]);
+        [s clear];
+        type(s,doc,@"bingdubianyi");
+        NSUInteger index=[[s.items valueForKey:@"text"] indexOfObject:@"病毒"];
+        assert(index!=NSNotFound && [s choose:index]);
+        assert(!s.context.length && [s.raw isEqual:@"bianyi"] && [s.items.firstObject.text isEqual:@"变异"]);
+        [s deliverTo:(id<IMKTextInput>)doc];
+        assert([s.context isEqual:@"病毒"]);
+        type(s,doc,@" ");
+        assert([s.context isEqual:@"病毒变异"]);
+        [s clear];
+        type(s,doc,@"bingdufashenglebianyi");
+        assert([s.items.firstObject.text isEqual:@"病毒发生了变异"]);
+        assert([s.items[1].text isEqual:@"病毒"] && s.items[1].consumed==6);
+        type(s,doc,@"2");
+        assert([s.context isEqual:@"病毒"] && [s.raw isEqual:@"fashenglebianyi"]);
+        assert(doc.marked==s.raw.length);
+        type(s,doc,@" ");
+        assert([s.context isEqual:@"病毒发生了变异"] && !doc.marked);
+        s.application=@"org.example.editor";
+        assert(!s.context.length);
+        if (mode!=CursorNormal) {
+            type(s,doc,@"bingdu ");
+            [s prepareContextIn:(id<IMKTextInput>)doc];
+            if (mode==CursorNoMarkedRange) assert([s.context isEqual:@"病毒"]);
+            else assert(!s.context.length);
+        }
+    }
+    TerminalEditor *doc=[TerminalEditor new];
+    doc.mode=CursorCells;
+    Session *s=[[Session alloc] initWithEngine:engine];
+    s.ranker=smart;
+    s.application=@"com.apple.Terminal";
+    type(s,doc,@"bingdu ");
+    assert(s.context.length && doc.cursor==4);
+    --doc.cursor;
+    [s prepareContextIn:(id<IMKTextInput>)doc];
+    assert(!s.context.length);
+    type(s,doc,@"bingdu ");
+    doc.selection=YES;
+    [s prepareContextIn:(id<IMKTextInput>)doc];
+    assert(!s.context.length);
+    doc.selection=NO;
+    doc.mode=CursorMissing;
+    type(s,doc,@"bingdu ");
+    assert(s.context.length);
+    [s setValue:@(NSProcessInfo.processInfo.systemUptime-16) forKey:@"contextTime"];
+    assert(!s.context.length);
+    type(s,doc,@"bingdu ");
+    TerminalEditor *other=[TerminalEditor new];
+    other.mode=CursorMissing;
+    [s prepareContextIn:(id<IMKTextInput>)other];
+    assert(!s.context.length);
+    type(s,doc,@"bingdu ");
+    [s recordOutput:@"ASCII" endingAt:NSNotFound client:doc];
+    assert(!s.context.length);
+    s.learning=[[LearnedWords alloc] initWithPath:@":memory:"];
+    s.learning.paused=YES;
+    type(s,doc,@"bingdu bianyi");
+    assert([s.context isEqual:@"病毒"] && [s.items.firstObject.text isEqual:@"变异"]);
+    s.learning.paused=NO;
+    assert(![s.learning rank:@[] input:@"bingdu"].count);
 }
 
 // Hold the worker to force a real timeout and a second, busy lookup.
@@ -51,11 +160,30 @@ static void checkDeadline(SmartRanker *smart, NSArray *base) {
         dispatch_semaphore_wait(resume,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
     });
     QPRankState *state=[smart newCompositionState];
-    for (int i=0; i<2; i++)
+    for (int i=0; i<2; i++) {
         assert([smart rank:base input:@"bianyi" context:@"病毒发生了" state:state]==base);
+        assert(!state.strongContext);
+    }
     dispatch_semaphore_signal(resume);
     dispatch_sync(queue,^{});
+    assert(!state.strongContext);
     assert([[[base firstObject] text] isEqual:@"编译"]);
+}
+
+static void checkWorkContexts(Engine *engine, SmartRanker *smart) {
+    for (NSArray<NSString *> *test in @[
+        @[@"互联网", @"dachang", @"大厂"], @[@"猪", @"dachang", @"大肠"],
+        @[@"都", @"na", @"拿"], @[@"输入", @"ciyuan", @"词元"],
+        @[@"接口", @"liantiao", @"联调"], @[@"产品", @"paiqi", @"排期"],
+        @[@"精神", @"neihao", @"内耗"], @[@"数据", @"maidian", @"埋点"]]) {
+        NSArray<Candidate *> *base=[engine lookup:test[1]];
+        NSArray<Candidate *> *ranked=[smart rank:base input:test[1] context:test[0]];
+        assert([ranked.firstObject.text isEqual:test[2]] && ranked.firstObject.consumed==test[1].length);
+    }
+    LearnedWords *memory=[[LearnedWords alloc] initWithPath:@":memory:"];
+    assert([memory setPreference:WordPin code:@"dachang" word:@"大肠"]);
+    NSArray *ranked=[smart rank:[engine lookup:@"dachang"] input:@"dachang" context:@"互联网"];
+    assert([[memory rank:ranked input:@"dachang"].firstObject.text isEqual:@"大肠"]);
 }
 
 static void checkComposition(Engine *engine, SmartRanker *smart) {
@@ -236,7 +364,10 @@ int main(int argc, char **argv) {
         dispatch_sync([smart valueForKey:@"queue"],^{});
         checkDeadline(smart,base);
         smart.waitForScores=YES;
+        checkWorkContexts(e,smart);
+        checkSentence(e,smart,@"duchangdouzaiyingye",@"赌场都在营业",@"赌场都在营业");
         checkComposition(e,smart);
+        checkOutputHistory(e,smart);
         NSArray<Candidate *> *result=[smart rank:base input:@"bianyi" context:@"病毒发生了"];
         assert([result.firstObject.text isEqual:@"变异"] && result.count==base.count);
         Candidate *custom=[Candidate new];
@@ -334,6 +465,22 @@ int main(int argc, char **argv) {
         [s recordCommit:@"病毒发生了" at:0];
         doc.cursor=5;
         type(s,doc,@"bianyi");
+        // A global count should not override a clear decision in context.
+        assert([s.items.firstObject.text isEqual:@"变异"]);
+        assert([s.items[1].text isEqual:@"编译"]);
+        [s clear];
+        assert([s.learning setPreference:WordPin code:@"bianyi" word:@"编译"]);
+        [s recordCommit:@"病毒发生了" at:0];
+        type(s,doc,@"bianyi");
+        assert([s.items.firstObject.text isEqual:@"编译"]);
+        [s clear];
+        assert([s.learning setPreference:WordDefault code:@"bianyi" word:@"编译"]);
+        for (int i=0; i<8; ++i) [s.learning record:@{@"bianyi":@"变异"}];
+        type(s,doc,@"bianyi");
+        assert([s.items.firstObject.text isEqual:@"变异"]);
+        [s clear];
+        doc.cursor=0;
+        type(s,doc,@"zheduandaima bianyi");
         assert([s.items.firstObject.text isEqual:@"编译"]);
         [s clear];
         assert(!s.context.length);

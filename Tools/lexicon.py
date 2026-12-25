@@ -145,6 +145,27 @@ def aliases(parts):
             yield ''.join(parts[:-1]) + parts[-1][:i]
 
 
+def spellings(parts):
+    """Keep the same syllable boundaries for lüe/nüe with either keyboard spelling."""
+    key = ''.join(parts)
+    if 'lve' in parts or 'nve' in parts:
+        return key, ''.join(s.replace('v', 'u') if s in ('lve', 'nve') else s for s in parts)
+    return (key,)
+
+
+def continuations(entries):
+    """Index a known word when a short collocation is typed in two parts."""
+    words = {(word, parts) for word, parts, _ in entries}
+    for word, parts in sorted(words):
+        for cut in range(1, min(len(parts), 4)):
+            suffix = parts[cut:]
+            follows_dou = word[:cut] == '都' and parts[0] == 'dou' and len(suffix) == 1
+            if not follows_dou and (word[cut:], suffix) not in words:
+                continue
+            for key in spellings(suffix):
+                yield '^' + key, word, cut
+
+
 def build(output, local, imports):
     # File layout: magic + count + uint32 offsets. Rows are ordered by key
     # then cost. Store syllable boundaries so xi'an cannot match 先.
@@ -152,7 +173,8 @@ def build(output, local, imports):
     short = defaultdict(dict)
     known = {}
     def add(word, parts, weight, suggest=False):
-        key = ''.join(parts)
+        variants = spellings(parts)
+        key = variants[0]
         if not re.fullmatch('[a-z]{1,63}', key):
             return
         boundaries, length = 0, 0
@@ -160,9 +182,10 @@ def build(output, local, imports):
             length += len(part)
             boundaries |= 1 << length
         cost = max(200, 2000 - round(100 * math.log1p(weight)) - 135 * (len(parts)-1))
-        k = (key, word)
-        if k not in rows or rows[k][0] > cost:
-            rows[k] = (cost, boundaries)
+        for spelling in variants:
+            k = (spelling, word)
+            if k not in rows or rows[k][0] > cost:
+                rows[k] = (cost, boundaries)
         if suggest and weight >= 500:
             for alias in set(aliases(parts)) - {key}:
                 choices = short[alias]
@@ -225,6 +248,16 @@ def build(output, local, imports):
     # these words the same standing as a high-frequency spelling.
     for word, parts, freq in read_tsv(ROOT / 'Data/common.tsv'):
         add(word, parts, min(600, freq // 50))
+    # Keep two-letter shortcuts from being flooded by new homophones.
+    online = list(read_tsv(ROOT / 'Data/online.tsv'))
+    colloquial = list(read_tsv(ROOT / 'Data/colloquial.tsv'))
+    for word, parts, freq in online:
+        add(word, parts, freq, len(parts) >= 3)
+    for word, parts, freq in colloquial:
+        add(word, parts, freq, word.startswith('都') and parts[0] == 'dou')
+    # Include the polyphonic 都 in the seven readings explored per syllable,
+    # behind 度、独、毒、读. The model can then use both sides of the word.
+    add('都', ('du',), 280000)
     print('基础字词', len(rows), flush=True)
     if local:
         for name in ('sys.dic', 'supplement.dic'):
@@ -258,6 +291,9 @@ def build(output, local, imports):
     for alias, words in short.items():
         for word, cost in sorted(words.items(), key=lambda x: x[1])[:16]:
             rows[('~'+alias, word)] = (cost, 0)
+    # The prefix length lives in the cost field of these context-only rows.
+    for key, word, cut in continuations(online + colloquial):
+        rows[(key, word)] = (cut, 0)
     # Context-only place index, independent of the normal spelling prior.
     for source in ('cities', 'places'):
         for word, parts, _ in read_tsv(ROOT / ('Data/' + source + '.tsv')):

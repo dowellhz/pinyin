@@ -19,7 +19,14 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 @property(nonatomic) BOOL customWord;
 // Full-spelling name with a confident context-free score from the bundled model.
 @property(nonatomic) BOOL modelName;
+// Unrecognized raw letters, distinct from a dictionary English match.
+@property(nonatomic) BOOL rawLetters;
 @end
+
+// Apply only after model and personal ranking. Keep the full candidate pool
+// intact for paging, with the same Candidate objects and input offsets.
+FOUNDATION_EXPORT NSArray<Candidate *> *QPCandidatesForDisplay(NSArray<Candidate *> *ranked,
+                                                              NSUInteger inputLength);
 
 @interface Engine : NSObject
 @property(nonatomic) BOOL disableCorrections;
@@ -35,6 +42,7 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input
                                  excessCosts:(NSMutableDictionary<NSString *,NSNumber *> *)costs;
 - (NSString *)placeForInput:(NSString *)input;
+- (NSString *)continuationForInput:(NSString *)input context:(NSString *)context;
 - (NSArray<NSString *> *)syllables:(NSString *)input;
 // Each set bit marks a syllable belonging to a dictionary word of at least three characters.
 - (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)mask;

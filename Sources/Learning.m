@@ -40,7 +40,7 @@
         " choices AS (SELECT word, uses, rowid AS stamp FROM words WHERE code=?1"
         " UNION ALL SELECT word, 0, rowid FROM preferences p WHERE code=?1 AND NOT EXISTS"
         " (SELECT 1 FROM words WHERE code=?1 AND word=p.word))"
-        " SELECT word,uses,COALESCE(state,0) AS pref FROM choices LEFT JOIN local USING(word)"
+        " SELECT word,uses,COALESCE(state,0) AS pref,COALESCE(pairs,0) FROM choices LEFT JOIN local USING(word)"
         " LEFT JOIN (SELECT word,state FROM preferences WHERE code=?1) USING(word)"
         " ORDER BY pref DESC, CASE WHEN pairs>=2 THEN pairs ELSE 0 END DESC,"
         " CASE WHEN hits>=2 THEN hits ELSE 0 END DESC,uses DESC,stamp DESC LIMIT 32",
@@ -139,6 +139,11 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
 
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input
                    application:(NSString *)app previous:(NSString *)previous {
+    return [self rank:items input:input application:app previous:previous strongContext:NO];
+}
+
+- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input
+                   application:(NSString *)app previous:(NSString *)previous strongContext:(BOOL)strong {
     if (!input.length || _paused) return items;
     bindText(_read,2,app);
     bindText(_read,3,previous);
@@ -168,13 +173,18 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
             continue;
         }
         if (position>=PageSize) continue;
-        BOOL once = !pref && sqlite3_column_int(_read,1) < 2;
-        if (once && existing == 0 && ranked.firstObject.consumed == input.length) {
+        // A previous word learned in the same app is stronger evidence than
+        // generic frequency. Keep pins, demotions and user-only phrases intact.
+        BOOL unrelated = strong && sqlite3_column_int(_read,3)<2 && existing!=NSNotFound &&
+            !ranked[existing].corrected && ranked[existing].consumed==input.length &&
+            word.length==items.firstObject.text.length;
+        BOOL secondary = !pref && (sqlite3_column_int(_read,1)<2 || unrelated);
+        if (secondary && existing == 0 && ranked.firstObject.consumed == input.length) {
             position = MAX(1,position);
             continue;
         }
         if (existing != NSNotFound) [ranked removeObjectAtIndex:existing];
-        if (once && ranked.firstObject.consumed == input.length) position = MAX(1,position);
+        if (secondary && ranked.firstObject.consumed == input.length) position = MAX(1,position);
         Candidate *choice = [Candidate new];
         choice.text = word;
         choice.consumed = input.length;

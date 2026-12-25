@@ -80,6 +80,14 @@ static __weak QingInputController *owner;
         _session = [[Session alloc] initWithEngine:engine];
     _session.learning = learning;
     _session.ranker = smart;
+    __weak QingInputController *weakSelf=self;
+    _session.refreshCandidates=^(dispatch_block_t apply) {
+        QingInputController *controller=weakSelf;
+        if (!controller || controller!=owner || controller->_assistant || !panel.isVisible ||
+            modes.useEnglish || IsSecureEventInputEnabled() || NSEvent.pressedMouseButtons) return;
+        apply();
+        [controller showCandidates:controller.client];
+    };
     _session.quickText = shortcuts;
     _shift=[ShiftTap new];
     return self;
@@ -92,6 +100,7 @@ static __weak QingInputController *owner;
     _session.application=NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
     _session.predictionsEnabled=predictions;
     [modes enter:_session.application];
+    if (!modes.useEnglish) [smart warmUp];
 }
 - (void)addOption:(NSString *)title menu:(NSMenu *)menu action:(SEL)action checked:(BOOL)value {
     NSMenuItem *item=[menu addItemWithTitle:title action:action keyEquivalent:@""];
@@ -209,6 +218,7 @@ static __weak QingInputController *owner;
 }
 - (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown | NSEventMaskFlagsChanged; }
 - (void)hidePalettes {
+    [_session cancelRanking];
     [_session dismissPrediction];
     [_assistant cancel];
     _assistant = nil;
@@ -255,6 +265,7 @@ static __weak QingInputController *owner;
 }
 
 - (NSMenu *)wordMenu:(NSInteger)index {
+    [_session cancelRanking];
     if (_assistant || owner!=self || IsSecureEventInputEnabled() || ![_session canManage:index]) return nil;
     NSMenu *menu=[NSMenu new];
     NSArray *titles=@[@"置顶", @"降低排序", @"恢复默认排序", @"删除这条学习记录"];

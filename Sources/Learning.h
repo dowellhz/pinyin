@@ -15,6 +15,8 @@ typedef NS_ENUM(NSInteger, WordPreference) {
 - (NSArray<NSString *> *)frequentPhrases;
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input
                    application:(NSString *)app previous:(NSString *)previous;
+- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input
+                   application:(NSString *)app previous:(NSString *)previous strongContext:(BOOL)strong;
 - (void)record:(NSDictionary<NSString *,NSString *> *)entries code:(NSString *)code
    application:(NSString *)app previous:(NSString *)previous;
 - (NSString *)predictionAfter:(NSString *)word application:(NSString *)app;

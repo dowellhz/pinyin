@@ -77,6 +77,7 @@ int main(int argc,char **argv) {
                 double start=now();
                 NSArray<Candidate *> *list=[engine lookup:input];
                 if (smart) list=[smart rank:list input:input context:f[2] state:state];
+                list=QPCandidatesForDisplay(list,input.length);
                 [times addObject:@((now()-start)*1000)];
                 if (k==key.length && f.count==7 && [f[0] hasPrefix:@"J"]) {
                     attempts=trials(engine,list,key,f[4]);

@@ -3,12 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
 python3 -m unittest discover -s Tests
+clang -std=c11 -ISources -O2 -Wall -Wextra -Werror Tests/ShortEdits.c -o build/short-edits-tests
+build/short-edits-tests Resources/short.qps
 db=build/QingPin.app/Contents/Resources/words.bin
 if [[ ! -s "$db" || ! -f build/SmartRanker.o ]] || ! python3 Tools/smart.py --check-bundle build/QingPin.app; then ./build.sh; fi
 # A local build can have a custom dictionary. Refresh only the test object
 # when the shared ranker interface or implementation has changed since then.
 ranker=build/SmartRanker.o
-for src in Sources/{SmartRanker.h,SmartRanker.mm,Engine.h,CandidateTree.hpp,NativeRanker.hpp,ReadingSearch.hpp} Tools/smart.py; do
+for src in Sources/{SmartRanker.h,SmartRanker.mm,Engine.h,CandidateTree.hpp,NativeRanker.hpp,ReadingSearch.hpp,Variant*.hpp} Tools/smart.py; do
     if [[ "$src" -nt "$ranker" ]]; then
         ranker=build/SmartRanker-tests.o
         MACOSX_DEPLOYMENT_TARGET=13.0 python3 - "$ranker" <<'PY'
@@ -42,6 +44,8 @@ clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/PersonalizationTests
 build/personalization-tests "$db"
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/SmartTests.m "$ranker" -lc++ -framework Accelerate -o build/smart-tests
 build/smart-tests build/QingPin.app/Contents Tests/RankingCases.tsv
+clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/VariantTests.m "$ranker" -lc++ -framework Accelerate -o build/variant-tests
+build/variant-tests build/QingPin.app/Contents
 clang "${flags[@]}" Sources/{Engine,Session,InputModes}.m Tests/ProductivityTests.m -o build/productivity-tests
 build/productivity-tests "$db"
 build/session-tests "$db"

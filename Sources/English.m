@@ -181,7 +181,13 @@ static BOOL technicalSpan(NSString *token, NSString *preferred, NSString *left, 
                 confident = technical;
             }
         }
-        if (mixed) insert(items,mixed,input.length,(!full || capitalized || confident || longest>=5) ? 0 : 2);
+        if (mixed) {
+            // A repeated key can look like a short acronym inside pinyin.
+            // Keep an explicit or technical English span in first place.
+            BOOL ambiguous = !full && !capitalized && !confident && longest<=3 && items.firstObject.corrected;
+            NSUInteger slot = (!full || capitalized || confident || longest>=5) ? 0 : 2;
+            insert(items,mixed,input.length,ambiguous ? 1 : slot);
+        }
     }
     if (!simple) return;
     if (!exact && key.length>=6 && !full) {
@@ -196,6 +202,7 @@ static BOOL technicalSpan(NSString *token, NSString *preferred, NSString *left, 
     NSUInteger pos = full && !capitalized ? PageSize : 2;
     if (!exact && !full && key.length>=3 && items.firstObject.consumed != input.length) {
         insert(items,input,input.length,0);
+        if ([items.firstObject.text isEqual:input]) items.firstObject.rawLetters=YES;
         pos=1;
     }
 

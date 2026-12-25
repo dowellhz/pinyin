@@ -324,7 +324,7 @@ struct Layer {
         up.read(src,d,f);
         down.read(src,f,d);
     }
-    void attend(const Tree &tree,Buffer &buf,size_t offset,Halves *savedKV) {
+    void attend(const Tree &tree,Buffer &buf,size_t offset,Halves *savedKV,size_t keep) {
 #pragma clang fp reassociate(on)
         size_t n=tree.nodes.size(), d=out.input;
         // Reuse the previous keys and values for shared ancestors. Dense
@@ -333,7 +333,7 @@ struct Layer {
         attnNorm.apply(n-offset,buf.state.data(),buf.a.data());
         qkv.multiply(n-offset,buf.a.data(),buf.qkv.data(),buf.b.data()+3*d*offset,buf);
         if (savedKV) {
-            size_t kept=std::min(Prefix::limit,n);
+            size_t kept=std::min(keep,n);
             savedKV->reserve(2*d*Prefix::limit);
             if (savedKV->size()<2*d*kept) savedKV->resize(2*d*kept);
             for (size_t i=0;i<kept;i++) {
@@ -377,10 +377,10 @@ struct Layer {
         }
     }
     void apply(const Tree &tree,Buffer &buf,const Halves &gelu,Decode &job,const Layer *next,
-               size_t offset,Halves *savedKV) {
+               size_t offset,Halves *savedKV,size_t keep) {
         size_t n=tree.nodes.size()-offset;
         job.begin(&out,buf.out.data(),&up,buf.up.data());
-        attend(tree,buf,offset,savedKV);
+        attend(tree,buf,offset,savedKV,keep);
         job.join();
         // Attention has consumed qkv, so that slot can hold the next layer.
         job.begin(&down,buf.down.data(),next ? &next->qkv : nullptr,buf.qkv.data());
@@ -494,7 +494,9 @@ struct Model {
         return scoreTokens(tree);
     }
 
-    bool update(const Tree &tree,size_t offset) {
+    // A constrained search appends up to 12 nodes per step. Its cache is
+    // local to that search and must never overwrite the normal prefix state.
+    bool update(const Tree &tree,size_t offset,std::array<Halves,layers> *search=nullptr) {
 #pragma clang fp reassociate(on)
         const size_t n=tree.nodes.size();
         for (size_t i=offset;i<n;i++) {
@@ -513,8 +515,9 @@ struct Model {
         blocks.front().qkv.unpack(temp.qkv.data());
         for (size_t i=0;i<layers;i++) {
             if (prefix && prefix->abandoned.load(std::memory_order_relaxed)) return false;
+            auto *cache=search ? search : (prefix ? &prefix->kv : nullptr);
             blocks[i].apply(tree,temp,gelu,job,i+1<layers ? &blocks[i+1] : nullptr,
-                            offset,prefix ? &prefix->kv[i] : nullptr);
+                            offset,cache ? &(*cache)[i] : nullptr,search ? n : Prefix::limit);
         }
         finalNorm.apply(n-offset,temp.state.data(),temp.attention.data()+offset*d);
         return true;
