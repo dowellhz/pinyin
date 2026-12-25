@@ -1,0 +1,150 @@
+{
+  "parameters": 7905280,
+  "weights_sha256": "434bfd88125588493e52c861287b841ba74a2d3ca15c78a09577769309c5d6c0",
+  "int8_sha256": "8fd2fd680e437718a064cf89774e87eb00e872b3ecf75578e72214a8638ccc9b",
+  "vocabulary_sha256": "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289",
+  "stages": [
+    {
+      "name": "base",
+      "script": "train_lm.py",
+      "arguments": "--size 8m --max-web 34 --seed 917405 --budget 1350000000 --every 75000000 --batch 12288 --lr .0016 --warmup 20000000 --chat .34 --z .04",
+      "steps": 125311,
+      "targets": 1350008958,
+      "characters": {
+        "web": 824627233,
+        "chat": 403880393
+      },
+      "schedule_sha256": "f528dfbfcd508604d347e2b833e10b981cbf4c4cb18416b9ce59d644b7a9316d"
+    },
+    {
+      "name": "extend8",
+      "script": "train_lm.py",
+      "arguments": "--size 8m --extend checkpoints/base/lm-1350m.pt --seed 624001 --budget 900000000 --every 100000000 --lr .00022 --warmup 10000000",
+      "steps": 83089,
+      "targets": 900003369,
+      "characters": {
+        "more": 573679751,
+        "chat": 101630049,
+        "web": 50887361,
+        "talk": 95334764
+      },
+      "schedule_sha256": "3036b7d4204c775bd549185956360d6f21626145ec2b332da37b854129c46a39"
+    },
+    {
+      "name": "avg8",
+      "script": "average.py",
+      "arguments": "--size 8m",
+      "averaged_checkpoints_millions": [
+        500,
+        600,
+        700,
+        800,
+        900
+      ],
+      "coefficients": [
+        0.2,
+        0.2,
+        0.2,
+        0.2,
+        0.2
+      ]
+    },
+    {
+      "name": "fit8",
+      "script": "fit.py",
+      "arguments": "--source checkpoints/avg8/best.pt --shards 12 11 1 2 3 4 5 6 7 8 9 10 --steps 27340",
+      "steps": 27340,
+      "selected_step": 27340,
+      "selected_rows": 10496050,
+      "input_sha256": {
+        "12": "42f03f2f64cee97e88211f28b2a5731807ea775c3a5cb63d2815f7208e9dfdc6",
+        "11": "b23c12df22804497e8da5f4df3569759b7918a9668069a4263222c8e1969323c",
+        "1": "b6aa8d9243f62d01ed3a16cd8fdb90121e1add06e8f03ffe69219c433f4de41c",
+        "2": "56e38c9356f5fa5746f92bf8c6c0cd9cffba3fdcb75a6b179af3b23cd4b190a3",
+        "3": "beca38749dabe0acaa9ac55abc1d625e0f369ad1110065072e4bdcb164956d02",
+        "4": "a8574bb194e25b9722415c7d83769b5a41303e97e0928835821c89c7a523d1b5",
+        "5": "667f99feb17a8bac2bc24137fc3c61599ac390fbf478496a4d250496f49e661f",
+        "6": "faf8afcf2d0f80a3b21cd9bc17e0d1329e3d6658f24759b1500e862acf85cdc7",
+        "7": "817f61ecbce4bf1765986c21f8023d0347c914c8c3aacd7a988c27fed1312d22",
+        "8": "68b6c2bde0b52181cde2981fb28ccc0bc8206686f6db13dccd16e4aba8ba7f1e",
+        "9": "0627fb372e2e6bf7605e74f61c4382a0e3a44bd88e0234f014d859ee2133e921",
+        "10": "cb210228eaa7a645edf56e7477391e0384795bee049995301487b3d7f2b37df5"
+      },
+      "full_run_order_sha256": "a3d4f1d77991ddce44a66cacd001b6807a17adc04f73bc4d070533ca1b3cf140"
+    },
+    {
+      "name": "join8",
+      "script": "fit.py",
+      "arguments": "--source checkpoints/fit8/best.pt --shards 13 --steps 1200 --separate --lr .000015 --warmup 80 --keep .1 --kl .3",
+      "steps": 1200,
+      "selected_step": 200,
+      "selected_rows": 76800,
+      "input_sha256": {
+        "13": "8c670f344ef01baf9a478e5a7ff27c139d6fc148db21019e940b6a3a94508631"
+      },
+      "full_run_order_sha256": "8430f0d5a8a033cd6a7afb730882947349f6b85b87c69f0abc407916cbc5bbdb"
+    },
+    {
+      "name": "refine8a",
+      "script": "fit.py",
+      "arguments": "--source checkpoints/join8/best.pt --seed 821403 --batch 384 --lr .00001 --warmup 500 --steps 28540 --shards 2 5 9 1 6 10 3 7 4 8 11 12 13 --keep .07 --kl .35 --temperature 1.5 --separate",
+      "steps": 28540,
+      "selected_step": 24439,
+      "selected_rows": 9382434,
+      "input_sha256": {
+        "2": "56e38c9356f5fa5746f92bf8c6c0cd9cffba3fdcb75a6b179af3b23cd4b190a3",
+        "5": "667f99feb17a8bac2bc24137fc3c61599ac390fbf478496a4d250496f49e661f",
+        "9": "0627fb372e2e6bf7605e74f61c4382a0e3a44bd88e0234f014d859ee2133e921",
+        "1": "b6aa8d9243f62d01ed3a16cd8fdb90121e1add06e8f03ffe69219c433f4de41c",
+        "6": "faf8afcf2d0f80a3b21cd9bc17e0d1329e3d6658f24759b1500e862acf85cdc7",
+        "10": "cb210228eaa7a645edf56e7477391e0384795bee049995301487b3d7f2b37df5",
+        "3": "beca38749dabe0acaa9ac55abc1d625e0f369ad1110065072e4bdcb164956d02",
+        "7": "817f61ecbce4bf1765986c21f8023d0347c914c8c3aacd7a988c27fed1312d22",
+        "4": "a8574bb194e25b9722415c7d83769b5a41303e97e0928835821c89c7a523d1b5",
+        "8": "68b6c2bde0b52181cde2981fb28ccc0bc8206686f6db13dccd16e4aba8ba7f1e",
+        "11": "b23c12df22804497e8da5f4df3569759b7918a9668069a4263222c8e1969323c",
+        "12": "42f03f2f64cee97e88211f28b2a5731807ea775c3a5cb63d2815f7208e9dfdc6",
+        "13": "8c670f344ef01baf9a478e5a7ff27c139d6fc148db21019e940b6a3a94508631"
+      },
+      "full_run_order_sha256": "8280c2dbea63c7494afcc95c742e4478ece184efd44456a31dc2f36279eea02e"
+    },
+    {
+      "name": "edge8b",
+      "script": "boundary_fit.py",
+      "arguments": "--source checkpoints/refine8a/best.pt --mode marker --steps 1024 --batch 1024 --parts 1 --seed 826109 --lr .002 --warmup 50 --every 512",
+      "steps": 1024,
+      "selected_step": 512,
+      "selected_rows": 524288,
+      "input_sha256": {
+        "edge-chat-01": "862fc9cbb977ba58efca427f6248682609abdd647a8b09830119c2e6ab898ebe",
+        "edge-web-01": "2ace2235d76a93a8e0e5c362cd381ea4a38537648d7da8375b9854367ff1359f"
+      },
+      "full_run_order_sha256": "f0f0db26c83a9458a8457d54c6b955059c4b9d025b510ffae82b2eea3d2f1025",
+      "selected_targets": 4386214
+    },
+    {
+      "name": "edge8f",
+      "script": "boundary_fit.py",
+      "arguments": "--source checkpoints/edge8b/best.pt --mode all --steps 6144 --batch 512 --parts 2 3 4 --seed 826109 --lr .000014 --warmup 220 --every 1024 --replay 3 6 1 --replay-batch 384 --edge-weight .24 --keep .12 --kl .75",
+      "steps": 6144,
+      "selected_step": 3072,
+      "selected_rows": 1572864,
+      "input_sha256": {
+        "edge-chat-02": "af5f2c511a0438ad711c3328124782fa040c085d98015ab92039a7de3201d7d2",
+        "edge-web-02": "3208c917026240c3c1eb63cd010a64ff2da868dfb8b46f0a85a40146ef232ec1",
+        "p03": "beca38749dabe0acaa9ac55abc1d625e0f369ad1110065072e4bdcb164956d02",
+        "edge-chat-03": "ea17f776ece8e1cc608d732c21670f9643022f2e9fc729ceed1a6ec071a1b9de",
+        "edge-web-03": "cde045fa6639bb903d9641051e0b1baaa1ba621bbe8a1e607d2e93da6ee24f03",
+        "p06": "faf8afcf2d0f80a3b21cd9bc17e0d1329e3d6658f24759b1500e862acf85cdc7",
+        "edge-chat-04": "7d2c3b727c2633a4a46bea2f26157ac501837a3bbb1a49b17382be92ca3c0a14",
+        "edge-web-04": "1d63ba6ec2d51392e53510da0c9c7bfeca8d760dbc1572e44b1b9598277b2734",
+        "p01": "b6aa8d9243f62d01ed3a16cd8fdb90121e1add06e8f03ffe69219c433f4de41c"
+      },
+      "full_run_order_sha256": "340641fca0258d16d3548327a1972c7accf8c884bc6b261c683ab19aa1b72ca2",
+      "selected_targets": 13225088,
+      "selected_rehearsal_groups": 1179422
+    }
+  ],
+  "pretraining_shards": 75,
+  "pretraining_characters": 1471156931
+}

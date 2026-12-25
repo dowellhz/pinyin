@@ -1,0 +1,116 @@
+"""Exercise offline resource selection without importing Torch or running an IME."""
+
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from Tools.smart import DEFAULT, default_files, native_notice, native_size, prepare, standalone_files, verify_bundle
+
+
+class IndependentBuildTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.model = self.root / "model"
+        self.model.mkdir()
+        self.contents = self.root / "app/Contents"
+        self.tokens = ["<pad>", "<unk>", "<bos>", "<eos>"] + [chr(0x4e00 + n) for n in range(12284)]
+        header, self.size = native_size("8m", "int8-weights-fp16-matmul")
+        with (self.model / "lm.qpc").open("wb") as f:
+            f.write(header)
+            f.truncate(self.size)
+        (self.model / "NOTICE").write_text("credits")
+        (self.model / "LCCC-LICENSE").write_text("license")
+        self.write_meta()
+
+    def write_meta(self, **fields):
+        (self.model / "vocab.json").write_text(json.dumps({"tokens": self.tokens}))
+        meta = dict(format="qingpin-native-v1", version=1, size="8m", context_chars=20,
+                    quantization="int8-weights-fp16-matmul", graph_bytes=self.size,
+                    graph=hashlib.sha256((self.model / "lm.qpc").read_bytes()).hexdigest(),
+                    vocabulary=hashlib.sha256((self.model / "vocab.json").read_bytes()).hexdigest())
+        (self.model / "model.json").write_text(json.dumps(dict(meta, **fields)))
+
+    def test_offline_native_build(self):
+        with patch("Tools.smart.fetch", side_effect=AssertionError("unexpected fetch")), \
+                patch("Tools.smart.subprocess.run") as run:
+            prepare(self.contents, self.root / "out.o", offline=True, standalone=self.model)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("-DQP_NATIVE_ONLY", run.call_args[0][0])
+        copied = self.contents / "Resources/Smart"
+        self.assertEqual(set(p.name for p in copied.iterdir()),
+                         {"lm.qpc", "vocab.json", "model.json", "NOTICE", "LCCC-LICENSE"})
+        self.assertFalse((self.contents / "Frameworks/libonnxruntime.dylib").exists())
+
+    def test_default_is_one_offline_8m_export(self):
+        with patch("Tools.smart.fetch", side_effect=AssertionError("unexpected download")), \
+                patch("Tools.smart.subprocess.run") as run:
+            prepare(self.contents, self.root / "ranker.o")
+        self.assertIn("-DQP_NATIVE_ONLY", run.call_args[0][0])
+        verify_bundle(self.contents.parent)
+        meta = json.loads((DEFAULT / "model.json").read_text())
+        self.assertEqual(meta["size"], "8m")
+        self.assertEqual(meta["parameters"], 7905280)
+        self.assertEqual(meta["graph_bytes"], 8132640)
+        self.assertEqual(meta["quantization"], "int8-weights-fp16-matmul")
+        with self.assertRaises(ValueError):
+            default_files(self.model)
+        smart = self.contents / "Resources/Smart"
+        (smart / "Compact").mkdir()
+        with self.assertRaises(ValueError):
+            verify_bundle(self.contents.parent)
+        (smart / "Compact").rmdir()
+        (self.contents / "Frameworks").mkdir()
+        (self.contents / "Frameworks/libonnxruntime.dylib").touch()
+        with self.assertRaises(ValueError):
+            verify_bundle(self.contents.parent)
+
+    def test_mixing_graphs_is_rejected(self):
+        smart = self.contents / "Resources/Smart"
+        smart.mkdir(parents=True)
+        (smart / "lm_step.ort").touch()
+        with self.assertRaises(ValueError):
+            prepare(self.contents, self.root / "out.o", standalone=self.model)
+        self.assertFalse((smart / "lm.qpc").exists())
+
+    def test_bad_resource(self):
+        self.write_meta(format="other")
+        with self.assertRaises(ValueError):
+            standalone_files(self.model)
+        self.write_meta(context_chars=44)
+        with self.assertRaises(ValueError):
+            standalone_files(self.model)
+        self.write_meta()
+        (self.model / "lm.qpc").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            standalone_files(self.model)
+        self.tokens[-1] = self.tokens[-2]
+        self.write_meta()
+        with self.assertRaises(ValueError):
+            standalone_files(self.model)
+
+    def test_mismatched_native_layout(self):
+        self.assertEqual(self.size, 8132640)
+        self.assertEqual(native_size("8m", "int4-block64-fp16-matmul")[1], 4341792)
+        for config in [dict(size="16m"), dict(quantization="int4-block64-fp16-matmul"),
+                       dict(quantization="other"), dict(graph_bytes=self.size-1)]:
+            self.write_meta(**config)
+            with self.assertRaises(ValueError):
+                standalone_files(self.model)
+
+    def test_native_notice_keeps_dictionary_credits(self):
+        original = (Path(__file__).resolve().parents[1] / "Data/NOTICE.md").read_text()
+        text = native_notice(original)
+        self.assertIn("Smart/NOTICE", text)
+        self.assertIn("rime-ice", text)
+        self.assertIn("THUOCL", text)
+        self.assertNotIn("msime", text)
+        self.assertNotIn("ONNX Runtime", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

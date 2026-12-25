@@ -29,7 +29,7 @@ def lexicon(file):
         n, size = struct.unpack_from("<BB", data, start)
         start += 12
         key = data[start:start+n].decode()
-        if not key.startswith(("{", "|")):
+        if not key.startswith(("{", "|", "}")):
             entries.add((key.removeprefix("~"), data[start+n:start+n+size].decode()))
     return entries
 

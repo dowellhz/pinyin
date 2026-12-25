@@ -1,0 +1,6 @@
+-r requirements-8m.txt
+-r requirements-eval8.txt
+onnx==1.18.0
+pyahocorasick==2.2.0
+pyarrow==21.0.0
+xxhash==3.5.0

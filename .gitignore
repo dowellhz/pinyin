@@ -10,3 +10,25 @@ __pycache__/
 *.app/
 .env
 .env.*
+
+# Training material is local by default. Publish only the reviewed model pair.
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.ort
+*.qpc
+!/Resources/Smart/lm.qpc
+*.safetensors
+!/Training/weights/qingpin-8m.safetensors
+*.npy
+*.npy.gz
+*.npz
+*.u16.gz
+*.parquet
+*.tsv.gz
+*.jsonl
+!/Training/examples/ranking.jsonl
+local-names.tsv
+private.tsv
+/Training/.venv/

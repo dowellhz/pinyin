@@ -46,6 +46,18 @@ class LexiconTests(unittest.TestCase):
                 self.assertLessEqual(len(word), 2)
                 self.assertTrue(0 < priority < 65536)
 
+    def test_spoken_and_city_readings(self):
+        data = Path(__file__).parents[1] / "Data"
+        syllables = {row.split("\t")[0] for row in (data / "rime-ice.tsv").read_text().splitlines()
+                     if row and not row.startswith("#") and len(row.split("\t")[1]) == 1}
+        for stem in ("spoken", "cities"):
+            rows = list(read_tsv(data / (stem + ".tsv")))
+            self.assertEqual(len(rows), len({word for word, _, _ in rows}))
+            for word, parts, weight in rows:
+                self.assertFalse(set(parts) - syllables, word)
+                if stem == "spoken":
+                    self.assertTrue(0 < weight <= 10000 and len(word) <= 4)
+
     def test_bad_scel(self):
         for data in [b'bad', tiny_scel()[:-1]]:
             self.path.write_bytes(data)

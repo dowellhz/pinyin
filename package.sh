@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 app=build/QingPin.app
-if [[ ! -d "$app" ]]; then ./build.sh --local; fi
+if [[ ! -d "$app" ]] || ! python3 Tools/smart.py --check-bundle "$app"; then ./build.sh --local; fi
 codesign --verify --strict "$app"
 version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
 work=$(mktemp -d "$PWD/build/package.XXXXXXXX")
@@ -21,6 +21,7 @@ productbuild --distribution Packaging/Distribution.xml --package-path "$work" \
 pkgutil --expand-full "$work/QingPin.pkg" "$work/unpacked"
 installed="$work/unpacked/QingPinCore.pkg/Payload/QingPin.app"
 codesign --verify --strict "$installed"
+python3 Tools/smart.py --check-bundle "$installed"
 cmp "$app/Contents/Resources/words.bin" "$installed/Contents/Resources/words.bin"
 cmp "$app/Contents/MacOS/QingPin" "$installed/Contents/MacOS/QingPin"
 "$installed/Contents/MacOS/QingPin" --check

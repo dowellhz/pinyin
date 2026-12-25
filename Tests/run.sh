@@ -4,7 +4,25 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 python3 -m unittest discover -s Tests
 db=build/QingPin.app/Contents/Resources/words.bin
-if [[ ! -s "$db" || ! -f build/SmartRanker.o ]]; then ./build.sh; fi
+if [[ ! -s "$db" || ! -f build/SmartRanker.o ]] || ! python3 Tools/smart.py --check-bundle build/QingPin.app; then ./build.sh; fi
+# A local build can have a custom dictionary. Refresh only the test object
+# when the shared ranker interface or implementation has changed since then.
+ranker=build/SmartRanker.o
+for src in Sources/{SmartRanker.h,SmartRanker.mm,Engine.h,CandidateTree.hpp,NativeRanker.hpp} Tools/smart.py; do
+    if [[ "$src" -nt "$ranker" ]]; then
+        ranker=build/SmartRanker-tests.o
+        MACOSX_DEPLOYMENT_TARGET=13.0 python3 - "$ranker" <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import sys
+from Tools.smart import prepare
+
+with TemporaryDirectory(dir="build") as folder:
+    prepare(Path(folder), Path(sys.argv[1]))
+PY
+        break
+    fi
+done
 flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon)
 ./installer.sh
 clang "${flags[@]}" -framework Security Sources/{Install,Registration}.m Tests/InstallTests.m -o build/install-tests
@@ -22,7 +40,7 @@ clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/LearningTests.m -o b
 build/learning-tests "$db"
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/PersonalizationTests.m -o build/personalization-tests
 build/personalization-tests "$db"
-clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/SmartTests.m build/SmartRanker.o -lc++ -o build/smart-tests
+clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/SmartTests.m "$ranker" -lc++ -framework Accelerate -o build/smart-tests
 build/smart-tests build/QingPin.app/Contents Tests/RankingCases.tsv
 clang "${flags[@]}" Sources/{Engine,Session,InputModes}.m Tests/ProductivityTests.m -o build/productivity-tests
 build/productivity-tests "$db"
@@ -43,3 +61,10 @@ if [[ "${1:-}" == --preview ]]; then
 fi
 clang "${flags[@]}" Sources/{Engine,Session,Panel,Layout}.m Tests/PanelTests.m -o build/panel-tests
 build/panel-tests "$db"
+
+python3 -m unittest MobileBench.suite.test_audit MobileBench.suite.test_text_rank MobileBench.suite.test_regression
+if [[ -f build/regression/dev/frozen.json ]]; then
+    python3 -m MobileBench.suite.regression
+else
+    echo 'SKIP 离线三家对比，未配置本机参考结果，见 MobileBench/REGRESSION.md'
+fi

@@ -11,6 +11,8 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 @property(nonatomic) BOOL composedInitials;
 // Spelling repairs remain selectable but do not compete as homophones.
 @property(nonatomic) BOOL corrected;
+// Matched both the surname and given-name indexes.
+@property(nonatomic) BOOL personalName;
 @end
 
 @interface Engine : NSObject
@@ -26,6 +28,7 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 // of a log unit. They are useful only within the same full spelling.
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input
                                  excessCosts:(NSMutableDictionary<NSString *,NSNumber *> *)costs;
+- (NSString *)placeForInput:(NSString *)input;
 - (NSArray<NSString *> *)syllables:(NSString *)input;
 - (NSArray<Candidate *> *)characters:(NSString *)syllable;
 @end

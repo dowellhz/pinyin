@@ -1,0 +1,106 @@
+# 日常沟通。只用于全拼，避免挤占简拼候选。
+等会儿	deng hui er	8500
+待会儿	dai hui er	8500
+晚点	wan dian	9000
+改天	gai tian	6500
+回头	hui tou	5500
+这会儿	zhe hui er	7000
+那会儿	na hui er	7000
+一小会儿	yi xiao hui er	4500
+过会儿	guo hui er	6500
+过两天	guo liang tian	4800
+这两天	zhe liang tian	4800
+这周末	zhe zhou mo	4500
+有事	you shi	7500
+有空	you kong	7500
+没空	mei kong	7500
+没事	mei shi	9000
+没啥	mei sha	5200
+没关系	mei guan xi	7300
+没问题	mei wen ti	7500
+不着急	bu zhao ji	6500
+先别	xian bie	5100
+可别	ke bie	4200
+别急	bie ji	6300
+别忘	bie wang	5400
+忘了	wang le	8000
+忘带	wang dai	4500
+说好了	shuo hao le	5200
+辛苦啦	xin ku la	3200
+麻烦了	ma fan le	5500
+好嘞	hao lei	4500
+行呀	xing ya	3200
+行吧	xing ba	5500
+对嘛	dui ma	2500
+是吧	shi ba	5000
+咋办	za ban	4800
+没准	mei zhun	4000
+不用了	bu yong le	5000
+好点了	hao dian le	4200
+有点儿	you dian er	5500
+挺好	ting hao	5000
+# 出行、约见
+刚到	gang dao	6600
+快到	kuai dao	6200
+刚走	gang zou	5200
+先走	xian zou	4800
+出门	chu men	6000
+到家	dao jia	7500
+楼下	lou xia	7000
+楼上	lou shang	6500
+下楼	xia lou	6500
+上楼	shang lou	6500
+路上	lu shang	7200
+顺路	shun lu	6800
+哪边	na bian	3500
+哪站	na zhan	3500
+哪家	na jia	4400
+几点到	ji dian dao	5000
+几点走	ji dian zou	5000
+堵车了	du che le	4100
+赶不上	gan bu shang	5500
+来不及	lai bu ji	6500
+来得及	lai de ji	5800
+找不到	zhao bu dao	6500
+走错	zou cuo	4800
+坐过站	zuo guo zhan	3200
+停门口	ting men kou	2800
+打个车	da ge che	3800
+# 电话、设备和消息
+没电	mei dian	7000
+断网	duan wang	4200
+没信号	mei xin hao	4300
+充上电	chong shang dian	3200
+打不通	da bu tong	4800
+听不清	ting bu qing	4800
+听得见	ting de jian	4300
+听不到	ting bu dao	5200
+看不清	kan bu qing	4800
+没听见	mei ting jian	4400
+没收到	mei shou dao	5200
+刚看到	gang kan dao	5000
+发错	fa cuo	5000
+发给	fa gei	7300
+打给	da gei	5500
+回个话	hui ge hua	3300
+回个电话	hui ge dian hua	3800
+发个消息	fa ge xiao xi	4300
+# 餐饮和配送
+点餐	dian can	5200
+点外卖	dian wai mai	4300
+吃点	chi dian	5100
+买点	mai dian	5500
+带点	dai dian	4500
+打包带走	da bao dai zou	3500
+少放	shao fang	4000
+多放	duo fang	4000
+少冰	shao bing	3500
+微辣	wei la	3500
+不辣	bu la	3500
+吃饱	chi bao	4200
+取件	qu jian	4700
+快递柜	kuai di gui	4800
+取件码	qu jian ma	4500
+放门口	fang men kou	4300
+送到家	song dao jia	4000
+送错	song cuo	3600

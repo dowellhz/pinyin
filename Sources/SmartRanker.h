@@ -8,6 +8,8 @@
 @property(nonatomic, readonly) NSUInteger generation;
 @property(atomic, readonly) BOOL ready;
 - (void)warmUp;
+// Only at process exit. Wait for outstanding work and model destruction.
+- (void)shutdown;
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items
                          input:(NSString *)input context:(NSString *)context;
 @end

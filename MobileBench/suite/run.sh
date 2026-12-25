@@ -11,7 +11,8 @@ if [[ ! -f "$app/Contents/Resources/words.bin" || ! -f build/SmartRanker.o ]]; t
 fi
 [[ $delay =~ ^[0-9]{1,4}$ ]] || exit 2
 export MACOSX_DEPLOYMENT_TARGET=13.0
-clang -ISources -O2 -fobjc-arc -Wall -Wextra -Werror -framework Foundation -lc++ \
+python3 Tools/smart.py --check-bundle "$app"
+clang -ISources -O2 -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Accelerate -lc++ \
     Sources/Engine.m Sources/English.m Sources/Learning.m -lsqlite3 build/SmartRanker.o MobileBench/probe.m -o "$out/probe"
 for mode in base smart; do
     echo "正在回放开发集 · $mode"

@@ -497,7 +497,12 @@ int main(int argc, const char **argv) {
         modes=[[InputModes alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
         [modes enter:NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier];
         ObserveInputApps(modes);
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
+            object:NSApp queue:nil usingBlock:^(__unused NSNotification *note) {
+                [smart shutdown];
+            }];
         [NSApp run];
+        [smart shutdown];
     }
     return 0;
 }

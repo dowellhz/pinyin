@@ -172,6 +172,8 @@ def build(output, local, imports):
     for word, parts, freq in base + list(read_tsv(ROOT / 'Data/phrases.tsv')):
         known[word] = parts
         add(word, parts, freq, True)
+    for word, parts, weight in read_tsv(ROOT / 'Data/spoken.tsv'):
+        add(word, parts, weight)
     # Productive verb + 一下 collocations also work in longer requests.
     # Index the aliases up front so no extra search runs on the typing path.
     for verb in ('检查 确认 修改 测试 保存 查看 试用 关注 更新 安装 部署 解释 优化 '
@@ -256,7 +258,11 @@ def build(output, local, imports):
     for alias, words in short.items():
         for word, cost in sorted(words.items(), key=lambda x: x[1])[:16]:
             rows[('~'+alias, word)] = (cost, 0)
-    # Two private key namespaces, unreachable from parse(). Store only the
+    # Context-only place index, independent of the normal spelling prior.
+    for source in ('cities', 'places'):
+        for word, parts, _ in read_tsv(ROOT / ('Data/' + source + '.tsv')):
+            rows[('}' + ''.join(parts), word)] = (0, 0)
+    # Two other private key namespaces, unreachable from parse(). Store only the
     # components, never the Cartesian product. Third column is preference order.
     for marker, source in (('{', 'surnames'), ('|', 'given')):
         for word, parts, order in read_tsv(ROOT / ('Data/' + source + '.tsv')):

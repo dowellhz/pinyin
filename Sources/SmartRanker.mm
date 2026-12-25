@@ -1,10 +1,16 @@
 #import "SmartRanker.h"
+#include "CandidateTree.hpp"
+#ifdef QP_NATIVE_ONLY
+#import "NativeRanker.hpp"
+@compatibility_alias LocalRank QPNativeRank;
+#else
 #include <dlfcn.h>
 #define ORT_API_MANUAL_INIT
 #include <onnxruntime_cxx_api.h>
 #include <algorithm>
 #include <array>
 #include <vector>
+#include <cmath>
 
 using Id = int64_t;
 using Vec = std::vector<Id>;
@@ -15,7 +21,8 @@ struct Network {
     Ort::Session session{nullptr};
     Ort::MemoryInfo cpu = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     std::array<Id,65536> ids;
-    explicit Network(NSString *path) {
+    const bool independent;
+    explicit Network(NSString *path, bool standalone=false) : independent(standalone) {
         env.DisableTelemetryEvents();
         ids.fill(1);
         Ort::SessionOptions options;
@@ -30,41 +37,12 @@ struct Network {
         return Ort::Value::CreateTensor<T>(cpu,data,count,shape.begin(),shape.size());
     }
 
-    // This graph is specific to MSIME 6x256 v2. Pack the context and the
-    // candidate prefix tree in one pass. A branch can see only its ancestors.
+    // Both graphs score the context and candidate tree in one pass.
+    // Each branch can see its ancestors but never a sibling's text.
     NSArray *predict(NSArray<NSString *> *words, NSString *ctx) {
-        Id batch = words.count, width = 0;
-        for (NSString *w in words) width = std::max(width,Id(w.length));
-        if (!batch || batch>32 || !width || width>24) return @[];
-        Vec nodes{2}, parents{-1}, positions{0};
-        for (NSUInteger j = ctx.length > 64 ? ctx.length - 64 : 0; j < ctx.length; j++) {
-            parents.push_back(nodes.size()-1);
-            positions.push_back(nodes.size());
-            nodes.push_back(ids[[ctx characterAtIndex:j]]);
-        }
-        Id start = nodes.size();
-        Vec choices(batch*width), steps(batch*width), lengths(batch);
-        for (Id i=0; i<batch; i++) {
-            NSString *word = words[i];
-            Id parent = start - 1;
-            lengths[i] = word.length;
-            if (!lengths[i]) return @[];
-            for (Id j=0; j<lengths[i]; j++) {
-                Id token = ids[[word characterAtIndex:j]];
-                choices[i*width+j] = token;
-                steps[i*width+j] = parent;
-                if (j+1 == lengths[i]) break;
-                Id k = start;
-                while (k < Id(nodes.size()) && (parents[k] != parent || nodes[k] != token)) ++k;
-                if (k == Id(nodes.size())) {
-                    nodes.push_back(token);
-                    parents.push_back(parent);
-                    positions.push_back(start+j);
-                }
-                parent = k;
-            }
-        }
-        if (nodes.size()>192) return @[];
+        CandidateTree tree;
+        if (!tree.pack(words,ctx,independent ? 20 : 64,ids)) return @[];
+        auto &[nodes,parents,positions,choices,steps,lengths,batch,width]=tree;
         Id n=nodes.size();
         std::unique_ptr<bool[]> mask(new bool[n*n]());
         for (Id i=0; i<n; i++)
@@ -80,7 +58,9 @@ struct Network {
             tensor(choices.data(),batch*width,{batch,width}),tensor(steps.data(),batch*width,{batch,width}),
             tensor(lengths.data(),batch,{batch})};
         const char *target="scores";
-        auto out=session.Run(Ort::RunOptions{nullptr},names,feed,10,&target,1);
+        // Only the older graph has cache inputs. The standalone model is stateless.
+        size_t offset=independent ? 4 : 0;
+        auto out=session.Run(Ort::RunOptions{nullptr},names+offset,feed+offset,10-offset,&target,1);
         if (out[0].GetTensorTypeAndShapeInfo().GetElementCount() != size_t(batch)) return @[];
         const float *scores=out[0].GetTensorData<float>();
         NSMutableArray *result=[NSMutableArray array];
@@ -91,6 +71,7 @@ struct Network {
         return result;
     }
 };
+#include "CompactRanker.hpp"
 }
 
 // Avoid a hard dependency at process startup. Keep the library loaded for
@@ -110,12 +91,19 @@ static BOOL loadRuntime(NSString *path) {
 }
 
 @interface LocalRank : NSObject
+- (instancetype)initWithFolder:(NSString *)folder compact:(NSString *)compact;
+@property(nonatomic, readonly) BOOL hasCompact;
 @end
 
 @implementation LocalRank {
     std::unique_ptr<Network> _network;
+    std::unique_ptr<CompactRanker> _compact;
 }
 - (instancetype)initWithFolder:(NSString *)folder {
+    return [self initWithFolder:folder compact:[folder stringByAppendingPathComponent:@"Compact"]];
+}
+- (BOOL)hasCompact { return _compact!=nullptr; }
+- (instancetype)initWithFolder:(NSString *)folder compact:(NSString *)compact {
     if (!(self=[super init])) return nil;
     NSData *data=[NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:@"vocab.json"]];
     if (!data) return nil;
@@ -123,21 +111,36 @@ static BOOL loadRuntime(NSString *path) {
     if (![json isKindOfClass:NSDictionary.class]) return nil;
     NSArray *vocab=json[@"tokens"];
     if (![vocab isKindOfClass:NSArray.class] || vocab.count!=12288) return nil;
+    NSData *metadata=[NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:@"model.json"]];
+    id config=metadata ? [NSJSONSerialization JSONObjectWithData:metadata options:0 error:nil] : nil;
+    if (metadata && ![config isKindOfClass:NSDictionary.class]) return nil;
+    BOOL standalone=[config[@"format"] isEqual:@"qingpin-causal-v1"];
+    if (config[@"format"] && !standalone) return nil;
+    if (standalone && (![config[@"context_chars"] isEqual:@20] ||
+                       ![config[@"version"] isEqual:@1] || ![vocab[2] isEqual:@"<bos>"])) return nil;
+    NSString *graph=standalone ? @"lm.onnx" : @"lm_step.ort";
     try {
-        _network=std::make_unique<Network>([folder stringByAppendingPathComponent:@"lm_step.ort"]);
+        _network=std::make_unique<Network>([folder stringByAppendingPathComponent:graph],standalone);
+        if (_network->session.GetInputCount()!=(standalone ? 6u : 10u) || !_network->session.GetOutputCount()) return nil;
         for (NSUInteger i=0; i<vocab.count; i++) {
             NSString *token=vocab[i];
             if (![token isKindOfClass:NSString.class]) return nil;
             if (token.length==1) _network->ids[[token characterAtIndex:0]]=i;
         }
     } catch (const std::exception &) { return nil; }
+    if (!standalone && compact && [[NSFileManager defaultManager] fileExistsAtPath:[compact stringByAppendingPathComponent:@"small.json"]]) {
+        try { _compact=std::make_unique<CompactRanker>(compact); }
+        catch (const std::exception &) { _compact.reset(); }
+    }
     return self;
 }
 - (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)context {
-    try { return _network->predict(words,context); }
+    try { return _compact ? _compact->combined(_network.get(),words,context) : _network->predict(words,context); }
     catch (const std::exception &) { return @[]; }
 }
 @end
+
+#endif
 
 static BOOL han(NSString *word) {
     if (!word.length || word.length>24) return NO;
@@ -197,16 +200,30 @@ static NSArray<Candidate *> *rankTails(LocalRank *model, NSString *context,
     Candidate *first=list.firstObject;
     NSUInteger cut=first.sentencePrefixLength;
     if (cut>=first.text.length) return list;
+    // A short key can have a cheaper two-single-character path than the
+    // complete word. When both are present, allow the first character to
+    // change too. Keep the usual tail-only comparison for longer phrases.
+    if (!context.length && cut==1 && first.text.length==2) {
+        for (Candidate *item in list) {
+            if (item.sentencePrefixLength || item.consumed!=first.consumed ||
+                item.corrected || item.personalName || item.composedInitials ||
+                item.text.length!=2 || !han(item.text)) continue;
+            cut=0;
+            break;
+        }
+    }
     NSString *prefix=[first.text substringToIndex:cut];
     NSMutableArray<Candidate *> *choices=[NSMutableArray array];
     NSMutableArray<NSString *> *tails=[NSMutableArray array];
     for (Candidate *item in list) {
-        if (item.sentencePrefixLength!=cut || item.consumed!=first.consumed ||
-            ![item.text hasPrefix:prefix] || item.text.length!=first.text.length) continue;
+        if (cut && (item.sentencePrefixLength!=cut || ![item.text hasPrefix:prefix])) continue;
+        if (!cut && (item.corrected || item.personalName || item.composedInitials)) continue;
+        if (item.consumed!=first.consumed || item.text.length!=first.text.length) continue;
         NSString *tail=[item.text substringFromIndex:cut];
         if (!han(tail)) continue;
         [choices addObject:item];
         [tails addObject:tail];
+        if (choices.count>=16) break;
     }
     if (choices.count<2 || choices.firstObject!=first) return list;
     NSArray<NSNumber *> *scores=[model scores:tails context:[context stringByAppendingString:prefix]];
@@ -227,56 +244,90 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
     NSUInteger length=first.text.length;
     if (length<3) return rankTails(model,context,list);
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithObject:first.text];
-    for (Candidate *c in list) {
-        if (c.sentencePrefixLength==first.sentencePrefixLength && c.consumed==key.length &&
-            c.text.length==length && han(c.text)) [pool addObject:c.text];
-    }
+    // Bound attention work on long sentences even when the graph can fit more.
+    NSUInteger budget=(72-MIN(context.length,64u)/2)-(length-1);
+    // The network only stores a shared prefix once. Charge each additional
+    // branch for new nodes, excluding the last token, which is only scored.
+    auto addReading = [&](NSString *s, NSUInteger shared) {
+        if (pool.count>=24 || s.length!=length || !han(s) || [pool containsObject:s]) return;
+        for (NSString *prior in pool) {
+            if (shared+1==length) break;
+            NSUInteger i=0;
+            while (i+1<length && [s characterAtIndex:i]==[prior characterAtIndex:i]) ++i;
+            shared=MAX(shared,i);
+        }
+        NSUInteger extra=length-1-shared;
+        if (extra>budget) return;
+        budget-=extra;
+        [pool addObject:s];
+    };
+    for (Candidate *c in list)
+        if (c.sentencePrefixLength==first.sentencePrefixLength && c.consumed==key.length)
+            addReading(c.text,first.sentencePrefixLength);
     NSUInteger tailCount=pool.count;
-    NSUInteger budget=191-MIN(context.length,64u);
     NSMutableDictionary<NSString *,NSNumber *> *costs=[NSMutableDictionary dictionary];
-    for (NSString *s in [engine sentenceAlternatives:key excessCosts:costs]) {
-        if (pool.count>=MIN(24u,budget/(length-1))) break;
-        if (s.length==length && han(s)) [pool addObject:s];
-    }
-    if (pool.count==tailCount) return rankTails(model,context,list);
+    for (Candidate *c in list)
+        if (c.personalName && !c.corrected && c.consumed==key.length && length>=3)
+            addReading(c.text,0);
+    for (NSString *s in [engine sentenceAlternatives:key excessCosts:costs])
+        addReading(s,0);
+    if (pool.count<=tailCount) return rankTails(model,context,list);
     NSArray<NSNumber *> *scores=[model scores:pool.array context:context];
     if (scores.count!=pool.count) return list;
     NSUInteger best=bestIndex(scores);
     double lead=(scores[best].doubleValue-scores[0].doubleValue)*length;
     // A text-only model can replace a reliable phrase with unrelated
     // homophones. Charge the winning path for losing dictionary evidence.
-    double margin=best<tailCount ? 0.2*(length-first.sentencePrefixLength) : 0.8;
+    double margin=best<tailCount ? 0.2*(length-first.sentencePrefixLength) : 1.0;
     if (best>=tailCount && !context.length) {
         double excess=costs[pool[best]].doubleValue;
         if (excess>180) margin+=MIN(3.0,excess*0.010);
     }
-    if (best<tailCount && length-first.sentencePrefixLength==1 &&
-        [@"吗呢吧啊嘛" containsString:[first.text substringFromIndex:length-1]])
-        margin=2.0;
+    if (length-first.sentencePrefixLength==1 &&
+        [@"吗呢吧啊嘛" containsString:[first.text substringFromIndex:length-1]] &&
+        [first.text characterAtIndex:length-1]!=[pool[best] characterAtIndex:length-1])
+        margin=MAX(margin,2.0);
     BOOL promote=best && lead>=margin;
-    if (promote) list=placeCandidate(list,pool[best],key.length,0);
-
-    // Surface up to two other segmentations from the same inference.
-    // Preserve both the promoted result and the original first choice.
-    NSUInteger slot=promote ? 2 : 1;
-    NSUInteger next=NSNotFound, runnerUp=NSNotFound;
-    for (NSUInteger i=tailCount; i<pool.count; ++i) {
-        if ((promote && i==best) || (scores[best].doubleValue-scores[i].doubleValue)*length>5.0) continue;
-        BOOL shown=NO;
+    // Preserve the final dictionary compound when an unfamiliar phrase
+    // would change only its last character to a speculative split. Require
+    // at least 2:1 odds against the other readings combined in this case.
+    if (promote && !context.length && best>=tailCount && length-first.sentencePrefixLength>=2 &&
+        scores[best].doubleValue < -6.0 &&
+        [pool[best] hasPrefix:[first.text substringToIndex:length-1]]) {
+        BOOL known=NO;
         for (Candidate *item in list) {
-            if ([item.text isEqual:pool[i]]) { shown=YES; break; }
+            if (!item.corrected && item.consumed==key.length && [item.text isEqual:pool[best]]) {
+                known=YES;
+                break;
+            }
         }
-        if (shown) continue;
-        if (next==NSNotFound || scores[i].doubleValue>scores[next].doubleValue) {
-            runnerUp=next;
-            next=i;
-        } else if (runnerUp==NSNotFound || scores[i].doubleValue>scores[runnerUp].doubleValue) {
-            runnerUp=i;
+        if (!known) {
+            double rivals=0.;
+            for (NSUInteger i=0; i<scores.count; ++i) {
+                if (i==best) continue;
+                rivals+=std::exp((scores[i].doubleValue-scores[best].doubleValue)*length);
+                if (rivals>0.5) { promote=NO; break; }
+            }
         }
     }
-    if (next==NSNotFound) return list;
+    if (promote) list=placeCandidate(list,pool[best],key.length,0);
+
+    // Surface up to three other segmentations from the same inference.
+    // Preserve both the promoted result and the original first choice.
+    NSUInteger slot=promote ? 2 : 1;
+    while (slot<list.count && list[slot].personalName) ++slot;
     NSMutableArray *ranked=[list mutableCopy];
-    for (NSUInteger index : {next,runnerUp}) {
+    for (int added=0; added<3; ++added) {
+        NSUInteger index=NSNotFound;
+        for (NSUInteger i=tailCount; i<pool.count; ++i) {
+            if ((scores[best].doubleValue-scores[i].doubleValue)*length>6.0 ||
+                (index!=NSNotFound && scores[i].doubleValue<=scores[index].doubleValue)) continue;
+            BOOL shown=NO;
+            for (Candidate *item in ranked) {
+                if ([item.text isEqual:pool[i]]) { shown=YES; break; }
+            }
+            if (!shown) index=i;
+        }
         if (index==NSNotFound) break;
         Candidate *item=[Candidate new];
         item.text=pool[index];
@@ -289,6 +340,24 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
 
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
                                     NSString *key, NSArray<Candidate *> *list) {
+    // Use only the same recent, contiguous context as the local model.
+    // Never generate a name from initials, a repair, or a partial match.
+    if (context.length && !list.firstObject.corrected) {
+        for (NSString *cue in @[@"我叫",@"名叫",@"名字是",@"姓名是",@"联系人是",@"收件人是",@"负责人是"]) {
+            if (![context hasSuffix:cue]) continue;
+            for (Candidate *item in list)
+                if (item.personalName && !item.corrected && item.consumed==key.length)
+                    return placeCandidate(list,item.text,key.length,0);
+            break;
+        }
+        for (NSString *cue in @[@"前往",@"飞往",@"开往",@"住在",@"来自",@"出差到",@"目的地是",@"抵达",@"搬到",@"定居在"]) {
+            if (![context hasSuffix:cue]) continue;
+            NSString *place=[engine placeForInput:key];
+            if (place) return placeCandidate(list,place,key.length,0);
+            break;
+        }
+    }
+    if (!context.length && list.firstObject.personalName && list.firstObject.text.length>=3) return list;
     // In context, compare a two-character compound as a whole. Ranking
     // only its second character locks in a possibly incorrect first one.
     if (list.firstObject.sentencePrefixLength && !(context.length && list.firstObject.text.length==2))
@@ -355,9 +424,13 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
 - (instancetype)initWithContents:(NSString *)contents {
     if (!(self=[super init])) return nil;
     if (@available(macOS 13.4,*)) {
-        _runtime=[contents stringByAppendingPathComponent:@"Frameworks/libonnxruntime.dylib"];
         _resources=[contents stringByAppendingPathComponent:@"Resources"];
+#ifdef QP_NATIVE_ONLY
+        if (![NSFileManager.defaultManager fileExistsAtPath:[_resources stringByAppendingPathComponent:@"Smart/lm.qpc"]]) return nil;
+#else
+        _runtime=[contents stringByAppendingPathComponent:@"Frameworks/libonnxruntime.dylib"];
         if (![NSFileManager.defaultManager fileExistsAtPath:_runtime]) return nil;
+#endif
         _queue=dispatch_queue_create("local.inputmethod.QingPin.rank",
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
         _gate=dispatch_semaphore_create(1);
@@ -383,6 +456,12 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         self.ready=NO;
     });
 }
+- (void)shutdown {
+    self.enabled=NO;
+    // A previous disable or idle timeout may already have queued teardown.
+    // Finish it before C++ runtime finalizers run. The worker never waits on main.
+    if (_queue) dispatch_sync(_queue, ^{});
+}
 - (void)resetIdleTimer {
     dispatch_source_set_timer(_idle,dispatch_time(DISPATCH_TIME_NOW,90*NSEC_PER_SEC),
                               DISPATCH_TIME_FOREVER,NSEC_PER_SEC);
@@ -396,7 +475,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     [self resetIdleTimer];
     dispatch_resume(_idle);
     dispatch_async(_queue,^{ @autoreleasepool {
+#ifndef QP_NATIVE_ONLY
         if (!loadRuntime(self->_runtime)) return;
+#endif
         NSString *folder=[self->_resources stringByAppendingPathComponent:@"Smart"];
         self->_model=[[LocalRank alloc] initWithFolder:folder];
         if (!self->_model) return;

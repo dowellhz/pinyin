@@ -56,6 +56,34 @@ static void checkDeadline(SmartRanker *smart, NSArray *base) {
     assert([[[base firstObject] text] isEqual:@"编译"]);
 }
 
+static void checkShutdown(SmartRanker *smart) {
+    dispatch_queue_t queue=[smart valueForKey:@"queue"];
+    dispatch_semaphore_t resume=dispatch_semaphore_create(0);
+    dispatch_semaphore_t drained=dispatch_semaphore_create(0);
+    dispatch_async(queue,^{
+        assert(!dispatch_semaphore_wait(resume,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)));
+    });
+    // Simulate quitting with an async unload still pending from a menu toggle.
+    smart.enabled=NO;
+    dispatch_async(queue,^{
+        assert(![smart valueForKey:@"model"] && ![smart valueForKey:@"fragments"]);
+        dispatch_semaphore_signal(drained);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        dispatch_semaphore_signal(resume);
+    });
+    [smart shutdown];
+    assert(!dispatch_semaphore_wait(drained,DISPATCH_TIME_NOW));
+    assert(!smart.enabled && !smart.ready);
+    // Quitting during warm-up and both shutdown entry points must be safe.
+    smart.enabled=YES;
+    [smart warmUp];
+    [smart shutdown];
+    [smart shutdown];
+    assert(!smart.enabled && !smart.ready && ![smart valueForKey:@"model"]);
+}
+
 static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
 static double footprint(void) {
     struct task_vm_info info;
@@ -159,6 +187,22 @@ int main(int argc, char **argv) {
             assert([chosen.firstObject.text isEqual:pair[1]]);
             assert(!chosen.firstObject.corrected && chosen.firstObject.consumed==8);
         }
+        NSArray *splits=[e sentenceAlternatives:@"fanganle"];
+        assert([splits containsObject:@"反感了"] && [splits containsObject:@"方案了"]);
+        assert([e sentenceAlternatives:@"fang'anle"].count==0);
+        assert(splits.count<=16 && [NSSet setWithArray:splits].count==splits.count);
+        assert([[e placeForInput:@"yiwu"] isEqual:@"义乌"]);
+        assert(![e placeForInput:@"yi'wu"] && ![e placeForInput:@"yw"]);
+        for (NSArray *sample in @[@[@"前往",@"yiwu",@"义乌"], @[@"我叫",@"zhangwei",@"张伟"],
+                                   @[@"联系人是",@"wanglin",@"王琳"]]) {
+            NSString *key=sample[1];
+            NSArray<Candidate *> *before=[e lookup:key];
+            NSArray<Candidate *> *after=[smart rank:before input:key context:sample[0]];
+            assert([after.firstObject.text isEqual:sample[2]] && after.firstObject.consumed==key.length);
+            assert(!after.firstObject.corrected);
+            assert([[after valueForKey:@"text"] containsObject:before.firstObject.text]);
+        }
+        assert(![[e lookup:@"yiwu"].firstObject.text isEqual:@"义乌"]);
         NSString *longKey=@"chachadaimayounaxiexuyaoyouhua";
         NSString *expected=@"查查代码有哪些需要优化";
         NSArray *readings=[e sentenceAlternatives:longKey];
@@ -222,6 +266,7 @@ int main(int argc, char **argv) {
         load(smart);
         assert(!s.context.length);
         printf("Smart ranking, client isolation and personalization OK, footprint delta %.2f MiB\n",footprint()-before);
+        checkShutdown(smart);
     }
     return 0;
 }

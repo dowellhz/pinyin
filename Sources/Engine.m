@@ -170,9 +170,9 @@ static int parse(NSString *input, char *key, int *rawEnd, uint64_t *breaks) {
     return n;
 }
 
-// Keep several word segmentations for the *same* syllables. The normal
+// Search several segmentations with the same syllable count. The normal
 // decoder and the literal/abbreviation paths don't pay for this search.
-enum { BeamWidth=10, SentenceLimit=24 };
+enum { BeamWidth=16, SentenceLimit=24 };
 typedef struct {
     int cost;
     char text[3*SentenceLimit];
@@ -225,39 +225,53 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, 
     uint64_t cuts=boundaries(&path,n);
     int size=__builtin_popcountll(cuts)-1;
     if (size<3 || size>SentenceLimit) return @[];
-    int offset[SentenceLimit+1]={0};
-    for (int i=0,j=0; i<=n; ++i)
-        if (cuts & (1ULL<<i)) offset[j++]=i;
-
-    Beam beams[SentenceLimit+1]={0};
+    // A nasal final can instead start the following syllable (fang/an,
+    // fan/gan). Give each reachable split its own beam before paths merge.
+    // Explicit apostrophes never reach this search.
+    int depth[MaxInput+1]={0};
+    uint64_t allowed=cuts;
+    for (int i=1,d=0; i<=n; ++i) {
+        if (!(cuts & (1ULL<<i))) continue;
+        depth[i]=++d;
+        if (i==n) break;
+        for (int j=MAX(1,i-1); j<=i && j+1<n; ++j) {
+            if (!strchr("ng",key[j]) || !strchr("aeiou",key[j+1])) continue;
+            int alt=j==i ? i+1 : i-1;
+            if (allowed & (1ULL<<alt)) continue;
+            depth[alt]=d;
+            allowed|=1ULL<<alt;
+        }
+    }
+    Beam beams[MaxInput+1]={0};
     beams[0].count=1;
-    for (int start=0; start<size; ++start) {
+    for (int start=0; start<n; ++start) {
         if (!beams[start].count) continue;
         Path suffix={0};
-        [self extend:&suffix from:0 key:key+offset[start] length:n-offset[start] breaks:0 abbreviated:NO];
-        for (int end=start+1; end<=size; ++end) {
-            int len=offset[end]-offset[start];
-            Matches range=suffix.heads[len];
-            uint64_t mask=(cuts>>offset[start])&((1ULL<<len)-2);
+        [self extend:&suffix from:0 key:key+start length:n-start breaks:0 abbreviated:NO];
+        for (int end=start+1; end<=n; ++end) {
+            int width=depth[end]-depth[start];
+            if (width<=0) continue;
+            Matches range=suffix.heads[end-start];
             int found=0;
-            for (uint32_t i=range.start; i<range.end && found<5; i++) {
+            for (uint32_t i=range.start; i<range.end && found<7; i++) {
                 const Row *r=[self row:i];
-                if (!r || r->breaks!=mask || r->textSize!=3*(end-start)) continue;
+                if (!r || r->textSize!=3*width || __builtin_popcountll(r->breaks)!=width-1 ||
+                    (r->breaks & ~(allowed>>start))) continue;
                 ++found;
                 for (int j=0;j<beams[start].count;j++)
-                    offer(&beams[end],&beams[start].top[j],r,start,end);
+                    offer(&beams[end],&beams[start].top[j],r,depth[start],depth[end]);
             }
         }
     }
     NSMutableArray *result=[NSMutableArray array];
-    for (int i=0; i<beams[size].count; ++i) {
-        NSString *text=[[NSString alloc] initWithBytes:beams[size].top[i].text length:3*size encoding:NSUTF8StringEncoding];
+    for (int i=0; i<beams[n].count; ++i) {
+        NSString *text=[[NSString alloc] initWithBytes:beams[n].top[i].text length:3*size encoding:NSUTF8StringEncoding];
         if (text.length==(NSUInteger)size) {
             [result addObject:text];
             if (costs) {
                 // An isolated syllable often needs the model's help. Only
                 // protect a common compound before an unchanged suffix.
-                const char *candidate=beams[size].top[i].text;
+                const char *candidate=beams[n].top[i].text;
                 int right=size;
                 for (int end=n; end; end=path.prev[end]) {
                     const Row *r=path.best[end];
@@ -265,7 +279,7 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, 
                     if (left<0) break;
                     if (memcmp(candidate+3*left,r->data+r->keySize,r->textSize)) {
                         if (size-right>=2 && r->breaks && r->cost<=750)
-                            costs[text]=@(MAX(0,beams[size].top[i].cost-path.costs[n]));
+                            costs[text]=@(MAX(0,beams[n].top[i].cost-path.costs[n]));
                         break;
                     }
                     right=left;
@@ -571,6 +585,16 @@ static const Rule rules[] = {
     return (Matches){start,end,0};
 }
 
+- (NSString *)placeForInput:(NSString *)input {
+    char key[MaxInput+1]={0};
+    int rawEnd[MaxInput+1]={0};
+    uint64_t breaks=0;
+    int n=parse(input,key,rawEnd,&breaks);
+    if (!n || breaks) return nil;
+    Matches places=[self namePart:key length:n marker:'}'];
+    return places.start<places.end ? word([self row:places.start]) : nil;
+}
+
 - (void)addNames:(NSMutableArray<Candidate *> *)out key:(const char *)key
           length:(int)n path:(const Path *)path {
     if (n<4 || n>24 || !path->prev[n]) return;
@@ -586,13 +610,18 @@ static const Rule rules[] = {
                 NSString *surname=word([self row:j]), *name=word([self row:k]);
                 if (!surname.length || !name.length) continue;
                 NSString *text=[surname stringByAppendingString:name];
-                if ([text isEqual:out.firstObject.text]) { slots++; continue; }
+                if ([text isEqual:out.firstObject.text]) {
+                    out.firstObject.personalName=YES;
+                    ++slots;
+                    continue;
+                }
                 Candidate *c=append(out,text,n);
                 if (!c) {
                     for (Candidate *item in out)
                         if (item.consumed==(NSUInteger)n && [item.text isEqual:text]) { c=item; break; }
                     if (!c) continue;
                 }
+                c.personalName=YES;
                 [out removeObjectIdenticalTo:c];
                 // A two-character given name is stronger evidence than one
                 // isolated character. Keep frequent full phrases in front.

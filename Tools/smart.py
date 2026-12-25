@@ -1,7 +1,9 @@
-"""Fetch build inputs once. Never download code or models inside the IME."""
+"""Prepare the offline native 8M build. Other exports are for isolated experiments."""
 import hashlib
+import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -19,13 +21,19 @@ MODEL = {
 ORT = "onnxruntime-osx-arm64-1.23.2"
 ARCHIVE_SHA = "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856"
 CACHE = Path("build/smart")
+DEFAULT = Path(__file__).resolve().parents[1] / "Resources/Smart"
+INT8 = "int8-weights-fp16-matmul"
+GRAPH_8M = "8fd2fd680e437718a064cf89774e87eb00e872b3ecf75578e72214a8638ccc9b"
+VOCAB_8M = "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289"
 
 
-def fetch(relative, url, digest):
+def fetch(relative, url, digest, offline=False):
     dest = CACHE / relative
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() == digest:
         return dest
+    if offline:
+        raise SystemExit(f"缺少对照实验缓存 {dest}，请先运行 python3 Tools/smart.py --reference")
     with tempfile.TemporaryDirectory(dir=CACHE) as temp:
         partial = Path(temp) / "download"
         subprocess.run(["curl", "-fLsS", "--proto", "=https", "--retry", "2",
@@ -36,17 +44,117 @@ def fetch(relative, url, digest):
     return dest
 
 
-def prepare():
-    contents = Path("build/QingPin.app/Contents")
+def native_size(width, quantization):
+    d, ff = {"8m": (256, 1024), "16m": (384, 1664)}[width]
+    matrices = 12288*d + 6*(4*d*d + 2*d*ff)
+    channels = 12288 + 6*(5*d + ff)
+    floats = channels + 32*d + 6*4*d + 2*d  # Bias, positions and normalization
+    if quantization == "int8-weights-fp16-matmul":
+        tag = b"QPCAUS01"
+        packed = matrices + 4*channels
+    elif quantization == "int4-block64-fp16-matmul":
+        tag = b"QPCAUS04"
+        packed = matrices//2 + 2*(matrices//64)
+    else:
+        raise ValueError("Unknown native quantization")
+    header = struct.pack("<8s6I", tag, d, ff, 6, 32, 12288, 20)
+    return header, len(header) + packed + 4*floats
+
+
+def standalone_files(folder):
+    """Validate the independent export before copying anything into a bundle."""
+    source = Path(folder)
+    meta = json.loads((source / "model.json").read_text())
+    formats = {"qingpin-native-v1": "lm.qpc", "qingpin-causal-v1": "lm.onnx"}
+    if (meta.get("format") not in formats or meta.get("version") != 1 or
+            meta.get("context_chars") != 20 or meta.get("size") not in {"8m", "16m"}):
+        raise ValueError("Unsupported QingPin model")
+    graph = formats[meta["format"]]
+    if graph == "lm.qpc":
+        header, size = native_size(meta["size"], meta.get("quantization"))
+        with (source / graph).open("rb") as f:
+            if (f.read(len(header)) != header or (source / graph).stat().st_size != size
+                    or meta.get("graph_bytes") != size):
+                raise ValueError("Native weight file does not match its configuration")
+    for name, digest in ((graph, "graph"), ("vocab.json", "vocabulary")):
+        if hashlib.sha256((source / name).read_bytes()).hexdigest() != meta.get(digest):
+            raise ValueError(f"SHA-256 mismatch for {name}")
+    tokens = json.loads((source / "vocab.json").read_text())["tokens"]
+    if (not isinstance(tokens, list) or len(tokens) != 12288 or
+            tokens[:4] != ["<pad>", "<unk>", "<bos>", "<eos>"] or
+            not all(isinstance(t, str) and len(t) == 1 and "一" <= t <= "鿿" for t in tokens[4:]) or
+            len(set(tokens)) != len(tokens)):
+        raise ValueError("Unsupported QingPin vocabulary")
+    paths = [source / name for name in (graph, "vocab.json", "model.json", "NOTICE", "LCCC-LICENSE")]
+    if not all(path.is_file() for path in paths):
+        raise ValueError("Missing model attribution or resource")
+    return paths
+
+
+def native_notice(source):
+    """Append model attribution to the common dictionary credits."""
+    return (source.rstrip() + "\n\n智能选词使用轻拼独立模型和 macOS Accelerate。"
+            "模型与语料署名见 Smart/NOTICE，对话语料许可见 Smart/LCCC-LICENSE。\n")
+
+
+def default_files(folder):
+    folder = Path(folder)
+    files = standalone_files(folder)
+    meta = json.loads((folder / "model.json").read_text())
+    if (meta.get("size"), meta.get("parameters"), meta.get("quantization"),
+            meta.get("graph"), meta.get("vocabulary")) != (
+            "8m", 7905280, INT8, GRAPH_8M, VOCAB_8M):
+        raise ValueError("Expected the pinned QingPin 8M INT8 export")
+    if set(folder.iterdir()) != set(files):
+        raise ValueError("Unexpected files in the default model directory")
+    return files
+
+
+def verify_bundle(app):
+    contents = Path(app) / "Contents"
+    smart = contents / "Resources/Smart"
+    if (contents / "Frameworks/libonnxruntime.dylib").exists():
+        raise ValueError("Unexpected inference runtime")
+    for source, target in zip(default_files(DEFAULT), default_files(smart)):
+        if source.name != "lm.qpc" and source.read_bytes() != target.read_bytes():
+            raise ValueError(f"Outdated model resource {target.name}")
+
+
+def prepare(contents, obj, *, offline=True, standalone=None, reference=False):
+    if reference and standalone is not None:
+        raise ValueError("Choose only one scoring backend")
+    if not reference and standalone is None:
+        standalone = DEFAULT
     smart = contents / "Resources/Smart"
     smart.mkdir(parents=True, exist_ok=True)
     frameworks = contents / "Frameworks"
+    if standalone is not None:
+        if (smart / "lm_step.ort").exists() or (smart / "Compact").exists():
+            raise ValueError("Use a clean resource tree for independent models")
+        files = (default_files(standalone) if Path(standalone).resolve() == DEFAULT
+                 else standalone_files(standalone))
+        native = files[0].name == "lm.qpc"
+        if native and ((frameworks / "libonnxruntime.dylib").exists()
+                       or {p.name for p in smart.iterdir()} - {p.name for p in files}):
+            raise ValueError("Unexpected resources in native build")
+        if (smart / ("lm.onnx" if native else "lm.qpc")).exists():
+            raise ValueError("Cannot combine scoring backends")
+        for path in files:
+            shutil.copyfile(path, smart / path.name)
+        if native:
+            subprocess.run(["clang++", "-std=c++17", "-O3", "-fno-math-errno",
+                            "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-DQP_NATIVE_ONLY",
+                            "-c", "Sources/SmartRanker.mm", "-o", obj], check=True)
+            return
+    else:
+        if (smart / "lm.onnx").exists() or (smart / "lm.qpc").exists():
+            raise ValueError("Use a clean resource tree for the reference model")
+        base = f"https://huggingface.co/{MODEL['id']}/resolve/{MODEL['revision']}"
+        for name, digest in MODEL["files"].items():
+            shutil.copyfile(fetch("ms/" + name, f"{base}/{name}", digest, offline), smart / name)
     frameworks.mkdir(exist_ok=True)
-    base = f"https://huggingface.co/{MODEL['id']}/resolve/{MODEL['revision']}"
-    for name, digest in MODEL["files"].items():
-        shutil.copyfile(fetch("ms/" + name, f"{base}/{name}", digest), smart / name)
     archive = fetch("ort.tgz", f"https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/{ORT}.tgz",
-                    ARCHIVE_SHA)
+                    ARCHIVE_SHA, offline)
     with tempfile.TemporaryDirectory(dir=CACHE) as temp:
         subprocess.run(["tar", "-xzf", archive, "-C", temp], check=True)
         ort = Path(temp) / ORT
@@ -55,8 +163,40 @@ def prepare():
         shutil.copy(ort / "lib/libonnxruntime.dylib", frameworks / "libonnxruntime.dylib")
         subprocess.run(["clang++", "-std=c++17", "-Os", "-Wall", "-Wextra", "-Werror",
                         "-fobjc-arc", "-isystem", ort / "include", "-c", "Sources/SmartRanker.mm",
-                        "-o", "build/SmartRanker.o"], check=True)
+                        "-o", obj], check=True)
 
 
 if __name__ == "__main__":
-    prepare()
+    import argparse
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--native", type=Path)
+    mode.add_argument("--reference", action="store_true", help="Prepare the isolated legacy benchmark")
+    mode.add_argument("--check-bundle", type=Path)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.check_bundle:
+        if args.output:
+            parser.error("--check-bundle does not produce a build")
+        try:
+            verify_bundle(args.check_bundle)
+        except (OSError, ValueError, KeyError) as error:
+            parser.exit(1, f"{error}\n")
+    elif args.reference:
+        if args.output:
+            parser.error("--reference uses only the research cache")
+        Path("build").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir="build") as folder:
+            prepare(Path(folder), Path(folder)/"reference.o", offline=False, reference=True)
+    elif args.output is None and args.native is None:
+        default_files(DEFAULT)
+        print("QingPin 8M INT8 verified", GRAPH_8M)
+    else:
+        if args.output is None or (args.native and not (args.native / "lm.qpc").is_file()):
+            parser.error("--native needs a native model folder and a separate --output directory")
+        path = args.output / "QingPin.app/Contents"
+        if (path / "Resources/Smart").exists():
+            parser.error("A new output directory is required for the independent model")
+        prepare(path, args.output / "SmartRanker.o", offline=True, standalone=args.native)
+        notice = native_notice(Path("Data/NOTICE.md").read_text())
+        (path / "Resources/NOTICE.md").write_text(notice)

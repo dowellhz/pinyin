@@ -1,0 +1,18 @@
+轻拼 8M 中文候选排序模型
+
+轻拼从随机权重训练字级因果模型。公开的 FP32 参数与 macOS INT8 推理模型来自同一训练结果。
+词表由轻拼公开词库和训练文本中的单字生成。模型的训练方法和评测范围见 Training/MODEL.md。
+https://github.com/dowellhz/pinyin
+
+对话语料使用 LCCC-base 和 LCCC-large 的去重片段，来源为 Wang 等人的 CDial-GPT 项目。
+原始项目的 MIT 许可和版权说明见随附的 LCCC-LICENSE。
+https://github.com/thu-coai/CDial-GPT
+https://huggingface.co/datasets/silver/lccc
+
+网页语料使用 Hugging Face FineWeb-2 的 cmn_Hani 训练切片。
+https://huggingface.co/datasets/HuggingFaceFW/fineweb-2
+Contains information from FineWeb-2, which is made available under the ODC Attribution License 1.0.
+https://opendatacommons.org/licenses/by/1-0/
+
+候选由轻拼公开词库生成。词库来源、修改说明和许可见 Data/NOTICE.md、Data/COPYING 和 Data/THUOCL-LICENSE。
+上游数据各自适用的许可见以上链接。仓库不分发原始语料、个人输入记录或第三方模型权重。
