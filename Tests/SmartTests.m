@@ -50,10 +50,41 @@ static void checkDeadline(SmartRanker *smart, NSArray *base) {
     dispatch_async(queue,^{
         dispatch_semaphore_wait(resume,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
     });
-    for (int i=0; i<2; i++) assert([smart rank:base input:@"bianyi" context:@"病毒发生了"]==base);
+    QPRankState *state=[smart newCompositionState];
+    for (int i=0; i<2; i++)
+        assert([smart rank:base input:@"bianyi" context:@"病毒发生了" state:state]==base);
     dispatch_semaphore_signal(resume);
     dispatch_sync(queue,^{});
     assert([[[base firstObject] text] isEqual:@"编译"]);
+}
+
+static void checkComposition(Engine *engine, SmartRanker *smart) {
+    Session *a=[[Session alloc] initWithEngine:engine];
+    Session *b=[[Session alloc] initWithEngine:engine];
+    a.ranker=b.ranker=smart;
+    [a recordCommit:@"病毒发生了" at:0];
+    [b recordCommit:@"这段代码还没有" at:0];
+    for (NSUInteger i=0; i<6; ++i) {
+        NSString *letter=[@"bianyi" substringWithRange:NSMakeRange(i,1)];
+        assert([a key:0 characters:letter flags:0]);
+        assert([b key:0 characters:letter flags:0]);
+    }
+    assert([a.items.firstObject.text isEqual:@"变异"] && [b.items.firstObject.text isEqual:@"编译"]);
+    id saved=[a valueForKey:@"rankState"];
+    assert(saved && [b valueForKey:@"rankState"] && saved!=[b valueForKey:@"rankState"]);
+    assert([a key:kVK_Delete characters:@"\x7f" flags:0] && [a key:0 characters:@"i" flags:0]);
+    assert(saved==[a valueForKey:@"rankState"] && [a.items.firstObject.text isEqual:@"变异"]);
+    assert([b key:kVK_Escape characters:@"\x1b" flags:0] && ![b valueForKey:@"rankState"]);
+    assert([a key:0 characters:@" " flags:0] && ![a valueForKey:@"rankState"]);
+    assert([a key:0 characters:@"n" flags:0] && [a valueForKey:@"rankState"]!=saved);
+    [a checkCursor:NSNotFound];
+    assert(![a valueForKey:@"rankState"]);
+    assert([a key:0 characters:@"i" flags:0] && [a valueForKey:@"rankState"]);
+    a.application=@"org.example.other";
+    assert(![a valueForKey:@"rankState"]);
+    assert([a key:0 characters:@"h" flags:0] && [a valueForKey:@"rankState"]);
+    [a clear];
+    assert(![a valueForKey:@"rankState"]);
 }
 
 static void checkShutdown(SmartRanker *smart) {
@@ -82,6 +113,32 @@ static void checkShutdown(SmartRanker *smart) {
     [smart shutdown];
     [smart shutdown];
     assert(!smart.enabled && !smart.ready && ![smart valueForKey:@"model"]);
+}
+
+static void checkNameReadings(Engine *engine, SmartRanker *smart) {
+    for (NSArray<NSString *> *sample in @[@[@"linlu",@"林路",@"林露"],
+                                           @[@"linjiayi",@"林佳熠",@"林佳怡"],
+                                           @[@"wangxiaohang",@"王小杭",@"王小航"]]) {
+        NSString *key=sample[0], *expected=sample[1], *other=sample[2];
+        LearnedWords *preferences=[[LearnedWords alloc] initWithPath:@":memory:"];
+        assert(preferences);
+        for (int pass=0; pass<3; ++pass) {
+            Session *session=[[Session alloc] initWithEngine:engine];
+            Editor *editor=[Editor new];
+            session.ranker=smart;
+            session.learning=preferences;
+            if (pass==1) assert([preferences setPreference:WordPin code:key word:other]);
+            if (pass==2) assert([preferences setPreference:WordDefault code:key word:other]);
+            NSString *wanted=pass==1 ? other : expected;
+            type(session,editor,key);
+            assert([session.items.firstObject.text isEqual:wanted]);
+            assert(session.items.firstObject.consumed==key.length);
+            NSArray *texts=[session.items valueForKey:@"text"];
+            assert([NSSet setWithArray:texts].count==texts.count);
+            type(session,editor,@" ");
+            assert([session.commit isEqual:wanted] && !session.raw.length && !editor.marked);
+        }
+    }
 }
 
 static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
@@ -169,14 +226,42 @@ int main(int argc, char **argv) {
         NSArray<Candidate *> *base=[e lookup:@"bianyi"];
         assert([base.firstObject.text isEqual:@"编译"]);
         assert([smart rank:base input:@"bianyi" context:@"病毒发生了"]==base && !smart.ready);
+        BOOL nameScores=[NSFileManager.defaultManager fileExistsAtPath:
+                         [contents stringByAppendingPathComponent:@"Resources/name-scores.json"]];
+        if (nameScores) checkNameReadings(e,smart);
         double before=footprint();
         load(smart);
+        if (nameScores) checkNameReadings(e,smart);
         for (int i=2;i<argc;i++) compare(e,smart,@(argv[i]));
         dispatch_sync([smart valueForKey:@"queue"],^{});
         checkDeadline(smart,base);
         smart.waitForScores=YES;
+        checkComposition(e,smart);
         NSArray<Candidate *> *result=[smart rank:base input:@"bianyi" context:@"病毒发生了"];
         assert([result.firstObject.text isEqual:@"变异"] && result.count==base.count);
+        Candidate *custom=[Candidate new];
+        custom.text=@"编译";
+        custom.consumed=6;
+        custom.customWord=YES;
+        NSArray *pinned=@[custom,result.firstObject];
+        assert([smart rank:pinned input:@"bianyi" context:@"病毒发生了"]==pinned);
+        if ([NSFileManager.defaultManager fileExistsAtPath:
+             [contents stringByAppendingPathComponent:@"Resources/pairs.qpl"]]) {
+            // Deliberately omit the correct compound. One shared pass must be
+            // able to supply both characters without dropping a partial choice.
+            Candidate *literal=[Candidate new], *partial=[Candidate new];
+            literal.text=@"点等";
+            literal.consumed=8;
+            literal.sentencePrefixLength=1;
+            partial.text=@"点";
+            partial.consumed=4;
+            NSArray *original=@[literal,partial];
+            NSArray<Candidate *> *expanded=[smart rank:original input:@"diandeng" context:@"打开房间的"];
+            assert(expanded.count==3 && [expanded.firstObject.text isEqual:@"电灯"]);
+            assert(expanded.firstObject.consumed==8 && expanded[1]==literal && expanded[2]==partial);
+            literal.corrected=YES;
+            assert([smart rank:original input:@"diandeng" context:@"打开房间的"]==original);
+        }
         // A two-syllable reading can depend on the first character too.
         NSArray<Candidate *> *lamps=[e lookup:@"diandeng"];
         NSArray<NSString *> *texts=[lamps valueForKey:@"text"];

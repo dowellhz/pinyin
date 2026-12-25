@@ -23,8 +23,11 @@ ARCHIVE_SHA = "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856"
 CACHE = Path("build/smart")
 DEFAULT = Path(__file__).resolve().parents[1] / "Resources/Smart"
 INT8 = "int8-weights-fp16-matmul"
-GRAPH_8M = "8fd2fd680e437718a064cf89774e87eb00e872b3ecf75578e72214a8638ccc9b"
+GRAPH_8M = "10eca0af0165f6308bc3f0969cd0ed2265a38f646e535407ad4284436690271b"
+NAMES_8M = "3c4256519ca9e9d2753390d93f24b9ddb52969bb7984097918efcf5886aeaf9f"
 VOCAB_8M = "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289"
+PAIRS_8M = "51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"
+SHORT_WORDS = "e229500ea6a694635a2f05755d842b12709e36eaf57b2f53bebad25a54545a6e"
 
 
 def fetch(relative, url, digest, offline=False):
@@ -110,9 +113,37 @@ def default_files(folder):
     return files
 
 
+def checked_pairs(resources):
+    path = resources / "pairs.qpl"
+    if (not path.is_file() or path.stat().st_size != 992940 or
+            hashlib.sha256(path.read_bytes()).hexdigest() != PAIRS_8M):
+        raise ValueError("Missing or invalid QingPin character transitions")
+    return path
+
+
+def checked_names(resources):
+    path = resources / "name-scores.json"
+    if (not path.is_file() or path.stat().st_size > 65536 or
+            hashlib.sha256(path.read_bytes()).hexdigest() != NAMES_8M or
+            json.loads(path.read_text(encoding="utf8")).get("graph") != GRAPH_8M):
+        raise ValueError("Missing or invalid name scores for the current INT8 model")
+    return path
+
+
+def checked_short_words(resources):
+    path = resources / "short.qps"
+    if (not path.is_file() or path.stat().st_size != 2368788 or
+            hashlib.sha256(path.read_bytes()).hexdigest() != SHORT_WORDS):
+        raise ValueError("Missing or invalid QingPin short-word index")
+    return path
+
+
 def verify_bundle(app):
     contents = Path(app) / "Contents"
     smart = contents / "Resources/Smart"
+    checked_pairs(smart.parent)
+    checked_names(smart.parent)
+    checked_short_words(smart.parent)
     if (contents / "Frameworks/libonnxruntime.dylib").exists():
         raise ValueError("Unexpected inference runtime")
     for source, target in zip(default_files(DEFAULT), default_files(smart)):
@@ -131,8 +162,14 @@ def prepare(contents, obj, *, offline=True, standalone=None, reference=False):
     if standalone is not None:
         if (smart / "lm_step.ort").exists() or (smart / "Compact").exists():
             raise ValueError("Use a clean resource tree for independent models")
-        files = (default_files(standalone) if Path(standalone).resolve() == DEFAULT
-                 else standalone_files(standalone))
+        standard = Path(standalone).resolve() == DEFAULT
+        files = default_files(standalone) if standard else standalone_files(standalone)
+        if standard:
+            for resource in (checked_pairs(DEFAULT.parent), checked_names(DEFAULT.parent),
+                             checked_short_words(DEFAULT.parent)):
+                shutil.copyfile(resource, smart.parent / resource.name)
+        elif any((smart.parent / s).exists() for s in ("pairs.qpl", "name-scores.json", "short.qps")):
+            raise ValueError("Use a clean resource tree for experimental models")
         native = files[0].name == "lm.qpc"
         if native and ((frameworks / "libonnxruntime.dylib").exists()
                        or {p.name for p in smart.iterdir()} - {p.name for p in files}):

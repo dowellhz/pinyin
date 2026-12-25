@@ -12,11 +12,19 @@
 @end
 
 @implementation ReplayModel
+#ifdef QP_NATIVE_ONLY
+- (NSArray *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx tree:(const CandidateTree *)tree {
+#else
 - (NSArray *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx {
+#endif
     self.left=ctx;
     self.group=words;
     if (self.collectOnly) return @[];
+#ifdef QP_NATIVE_ONLY
+    self.values=[super scores:words context:ctx tree:tree];
+#else
     self.values=[super scores:words context:ctx];
+#endif
     return self.values;
 }
 @end

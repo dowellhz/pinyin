@@ -17,7 +17,7 @@ static long timedWait(dispatch_semaphore_t semaphore,dispatch_time_t until) {
     return result;
 }
 #define dispatch_semaphore_wait timedWait
-#import "../../Sources/SmartRanker.mm"
+#import "SmartRanker.mm"
 #undef dispatch_semaphore_wait
 
 using Clock=std::chrono::steady_clock;
@@ -41,7 +41,9 @@ struct RankerShutdown {
 
 int main(int argc,char **argv) {
     @autoreleasepool {
-        if (argc!=2) return 2;
+        // Keep the original six fields for the frozen model benchmarks.
+        bool lastWait=argc==3 && !strcmp(argv[2],"--last-wait");
+        if (argc!=2 && !lastWait) return 2;
         NSString *contents=@(argv[1]);
         NSString *words=[contents stringByAppendingPathComponent:@"Resources/words.bin"];
         Engine *engine=[[Engine alloc] initWithPath:words];
@@ -77,8 +79,12 @@ int main(int argc,char **argv) {
             if (ctx.length) [s recordCommit:ctx at:0];
             attempts=busy=expired=0;
             double times[MaxInput];
+            unsigned prevAttempts=0,prevBusy=0,prevExpired=0;
             for (NSUInteger i=0;i<key.length;++i) @autoreleasepool {
                 NSString *letter=[key substringWithRange:NSMakeRange(i,1)];
+                prevAttempts=attempts;
+                prevBusy=busy;
+                prevExpired=expired;
                 auto t=Clock::now();
                 BOOL used=[s key:0 characters:letter flags:0];
                 times[i]=elapsed(t);
@@ -93,7 +99,9 @@ int main(int argc,char **argv) {
             }
             NSData *result=[NSJSONSerialization dataWithJSONObject:choices options:0 error:nil];
             if (!result) return 10;
-            printf("%zu\t%u\t%u\t%u\t",count,attempts,busy,expired);
+            printf("%zu",count);
+            if (lastWait) printf(",%u,%u,%u",attempts-prevAttempts,busy-prevBusy,expired-prevExpired);
+            printf("\t%u\t%u\t%u\t",attempts,busy,expired);
             for (NSUInteger i=0;i<key.length;i++) printf(i ? " %.6f" : "%.6f",times[i]);
             fputc('\t',stdout);
             fwrite(result.bytes,1,result.length,stdout);

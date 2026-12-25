@@ -174,10 +174,11 @@ static NSUInteger bestIndex(NSArray<NSNumber *> *scores) {
 // Preserve partial selections and later pages when promoting a new reading.
 static NSArray<Candidate *> *placeCandidate(NSArray<Candidate *> *list, NSString *text,
                                             NSUInteger consumed, NSUInteger target) {
+    if (target>list.count) return list;
     Candidate *winner=nil;
     for (Candidate *item in list) {
         if ([item.text isEqual:text]) {
-            if (item.consumed!=consumed || item==list[target]) return list;
+            if (item.consumed!=consumed || target>=list.count || item==list[target]) return list;
             winner=item;
             break;
         }
@@ -191,6 +192,37 @@ static NSArray<Candidate *> *placeCandidate(NSArray<Candidate *> *list, NSString
     }
     [ranked insertObject:winner atIndex:target];
     return ranked;
+}
+
+struct ExtraReading {
+    NSString *text=nil;
+    bool promote=false;
+    NSArray<Candidate *> *apply(NSArray<Candidate *> *list, NSUInteger consumed) const {
+        Candidate *first=list.firstObject;
+        if (!text || !first || first.personalName || first.corrected || first.customWord ||
+            [first.text isEqual:text]) return list;
+        NSUInteger slot=promote ? 0 : 1;
+        while (slot<list.count && list[slot].personalName) ++slot;
+        return placeCandidate(list,text,consumed,slot);
+    }
+};
+
+#ifdef QP_NATIVE_ONLY
+#include "ReadingSearch.hpp"
+#endif
+
+static NSArray<NSNumber *> *scoreReadings(Engine *engine, LocalRank *model, NSString *context,
+                                          NSString *key, Candidate *first, NSArray<NSString *> *words,
+                                          ExtraReading &extra) {
+#ifdef QP_NATIVE_ONLY
+    try {
+        NSArray *scores=qp_readings::extend(engine,model,context,key,first,words,extra);
+        if (scores) return scores;
+    } catch (const std::exception &) { return @[]; }
+#else
+    (void)engine; (void)key; (void)first; (void)extra;
+#endif
+    return words.count>1 ? [model scores:words context:context] : @[];
 }
 
 // Use the decoder's word boundary, not the longest common string: e.g. two
@@ -266,13 +298,15 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
             addReading(c.text,first.sentencePrefixLength);
     NSUInteger tailCount=pool.count;
     NSMutableDictionary<NSString *,NSNumber *> *costs=[NSMutableDictionary dictionary];
+    // Compare newly available whole words in the same bounded scoring pass.
     for (Candidate *c in list)
-        if (c.personalName && !c.corrected && c.consumed==key.length && length>=3)
+        if ((c.personalName || c.shortFullWord) && !c.corrected && c.consumed==key.length && length>=3)
             addReading(c.text,0);
     for (NSString *s in [engine sentenceAlternatives:key excessCosts:costs])
         addReading(s,0);
     if (pool.count<=tailCount) return rankTails(model,context,list);
-    NSArray<NSNumber *> *scores=[model scores:pool.array context:context];
+    ExtraReading extra;
+    NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,first,pool.array,extra);
     if (scores.count!=pool.count) return list;
     NSUInteger best=bestIndex(scores);
     double lead=(scores[best].doubleValue-scores[0].doubleValue)*length;
@@ -335,11 +369,12 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
         [ranked insertObject:item atIndex:MIN(slot,ranked.count)];
         ++slot;
     }
-    return ranked;
+    return extra.apply(ranked,key.length);
 }
 
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
                                     NSString *key, NSArray<Candidate *> *list) {
+    if (list.firstObject.customWord || list.firstObject.modelName) return list;
     // Use only the same recent, contiguous context as the local model.
     // Never generate a name from initials, a repair, or a partial match.
     if (context.length && !list.firstObject.corrected) {
@@ -364,7 +399,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         return rankSentences(engine,model,context,key,list);
     NSString *first=list.firstObject.text;
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithArray:complete(list,key.length,16,NO)];
-    if (pool.count<2 || ![pool.firstObject isEqual:first]) return list;
+    if (![pool.firstObject isEqual:first] || (pool.count<2 && (!context.length || first.length!=2))) return list;
     // Existing segmentation only offers alternatives at the last segment.
     // On short initials also try different words for the earlier segment.
     BOOL sameHead = pool.count>=2 && first.length==key.length && key.length>=4 && key.length<=8;
@@ -396,16 +431,28 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         }
     }
     if (!context.length && !sameHead) return list;
-    NSArray<NSNumber *> *scores=[model scores:pool.array context:context];
+    ExtraReading extra;
+    NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,list.firstObject,pool.array,extra);
     if (scores.count!=pool.count) return list;
     NSUInteger best=bestIndex(scores);
-    if (!best) return list;
+    if (!best) return extra.apply(list,key.length);
 
     double lead=scores[best].doubleValue-scores[0].doubleValue;
     BOOL promote=context.length ? lead>=0.2 : (list.firstObject.composedInitials && lead>=0.6);
     NSUInteger target=promote ? 0 : 1;
-    return placeCandidate(list,pool[best],key.length,target);
+    return extra.apply(placeCandidate(list,pool[best],key.length,target),key.length);
 }
+
+@interface QPRankState : NSObject {
+@public
+#ifdef QP_NATIVE_ONLY
+    qp_native::Prefix prefix;
+    __weak LocalRank *owner;
+#endif
+}
+@end
+@implementation QPRankState
+@end
 
 @interface SmartRanker ()
 @property(atomic, readwrite) BOOL ready;
@@ -490,12 +537,23 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
 - (dispatch_time_t)rankingDeadline {
     return dispatch_time(DISPATCH_TIME_NOW,6*NSEC_PER_MSEC);
 }
+- (QPRankState *)newCompositionState {
+    return [QPRankState new];
+}
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)key context:(NSString *)context {
-    if (!_enabled || !key.length) return items;
+    return [self rank:items input:key context:context state:nil];
+}
+- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)key
+                       context:(NSString *)context state:(QPRankState *)state {
+    if (!_enabled || !key.length || items.firstObject.modelName || items.firstObject.customWord) return items;
     if (_started) [self resetIdleTimer];
     else [self warmUp];
     if (!items.firstObject.sentencePrefixLength) {
-        if (key.length>24 || (!context.length && (key.length<4 || key.length>8))) return items;
+        // With no context, only equal-length initial sequences can reach
+        // the scorer below. A full direct word already has its lexical rank.
+        if (key.length>24 || (!context.length &&
+            (key.length<4 || key.length>8 || items.firstObject.text.length!=key.length ||
+             items.firstObject.personalName))) return items;
     }
     if (!self.ready || items.count<2 || key.length>MaxInput ||
         items.firstObject.consumed!=key.length || !han(items.firstObject.text) ||
@@ -506,12 +564,35 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     dispatch_time_t deadline=[self rankingDeadline];
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block NSArray *result=nil;
+#ifdef QP_NATIVE_ONLY
+    if (state) state->prefix.abandoned.store(false,std::memory_order_relaxed);
+#endif
     dispatch_async(_queue,^{ @autoreleasepool {
-        result=rerank(self->_fragments,self->_model,context,key,items);
+#ifdef QP_NATIVE_ONLY
+        auto net=self->_model.network;
+        if (net && state) {
+            if (state->owner!=self->_model) {
+                state->owner=self->_model;
+                state->prefix.count=0;
+            }
+            net->prefix=&state->prefix;
+            if (!state->prefix.abandoned.load(std::memory_order_relaxed))
+                result=rerank(self->_fragments,self->_model,context,key,items);
+            net->prefix=nullptr;
+        } else
+#endif
+        {
+            result=rerank(self->_fragments,self->_model,context,key,items);
+        }
         dispatch_semaphore_signal(self->_gate);
         dispatch_semaphore_signal(done);
     }});
-    if (dispatch_semaphore_wait(done,deadline)) return items;
+    if (dispatch_semaphore_wait(done,deadline)) {
+#ifdef QP_NATIVE_ONLY
+        if (state) state->prefix.abandoned.store(true,std::memory_order_relaxed);
+#endif
+        return items;
+    }
     return result ?: items;
 }
 @end

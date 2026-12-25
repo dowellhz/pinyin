@@ -6,6 +6,7 @@ import random
 import struct
 import sys
 from collections import defaultdict
+from itertools import product
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -19,7 +20,58 @@ def bank(file):
     return rows
 
 
-def lexicon(file):
+def short_entries(file, targets):
+    """Expand the index only for requested targets. This measures coverage, not rank."""
+    data = file.read_bytes()
+    if len(data) < 16:
+        raise ValueError("Truncated short index")
+    magic, sounds, groups, words = struct.unpack_from("<4sIII", data)
+    base = 16 + 8*(sounds + groups)
+    if (magic != b"QPS1" or not 0 < sounds <= 26*63 or not 0 < groups <= words <= 1_000_000
+            or len(data) != base + 12*words):
+        raise ValueError("Invalid short index")
+
+    def decode(value):
+        text = ""
+        while value:
+            text = chr(96 + (value & 31)) + text
+            value >>= 5
+        if not text.isalpha() or not text.isascii() or len(text) > 6:
+            raise ValueError("Invalid syllable")
+        return text
+
+    lookup = {}
+    for code, slot in struct.iter_unpack("<II", data[16:16+8*sounds]):
+        s = decode(code)
+        if not 0 < slot < 64 or (s[0], slot) in lookup:
+            raise ValueError("Invalid syllable slot")
+        lookup[s[0], slot] = s
+    starts = list(struct.iter_unpack("<II", data[16+8*sounds:base]))
+    if starts[0][1] != 0:
+        raise ValueError("Invalid first group")
+    starts.append((0, words))
+    for (code, i), (_, end) in zip(starts, starts[1:]):
+        key = decode(code)
+        if not 2 <= len(key) <= 4 or not i < end <= min(i+4096, words):
+            raise ValueError("Invalid short group")
+        for offset in range(base+12*i, base+12*end, 12):
+            slots, chars = struct.unpack_from("<I8s", data, offset)
+            word = chars.decode("utf-16-le").rstrip("\0")
+            if targets is not None and word not in targets:
+                continue
+            if len(word) != len(key):
+                raise ValueError("Invalid short word")
+            choices = []
+            for j, letter in enumerate(key):
+                s = lookup.get((letter, (slots >> (6*j)) & 63))
+                if not s:
+                    raise ValueError("Missing syllable")
+                choices.append((letter, s))
+            for spelling in product(*choices):
+                yield "".join(spelling), word
+
+
+def lexicon(file, targets=None):
     data = file.read_bytes()
     magic, count = struct.unpack_from("<4sI", data)
     if magic != b"QPY1":
@@ -30,7 +82,12 @@ def lexicon(file):
         start += 12
         key = data[start:start+n].decode()
         if not key.startswith(("{", "|", "}")):
-            entries.add((key.removeprefix("~"), data[start+n:start+n+size].decode()))
+            word = data[start+n:start+n+size].decode()
+            if targets is None or word in targets:
+                entries.add((key.removeprefix("~"), word))
+    index = file.with_name("short.qps")
+    if index.is_file():
+        entries.update(short_entries(index, targets))
     return entries
 
 
@@ -75,10 +132,11 @@ def delta(tasks, a, b, new_entries):
 
 
 def audit(external, folders, settled=False):
-    sets = [lexicon(p/"words.bin") for p in folders]
+    banks = {"dev": bank(HERE/"dev.tsv"), "holdout": bank(HERE/"holdout.tsv"), "external": bank(external)}
+    targets = {t["target"] for tasks in banks.values() for t in tasks}
+    sets = [lexicon(p/"words.bin", targets) for p in folders]
     results = {}
-    for name, file in [("dev", HERE/"dev.tsv"), ("holdout", HERE/"holdout.tsv"), ("external", external)]:
-        tasks = bank(file)
+    for name, tasks in banks.items():
         ranks = [replay(p/(name+".jsonl"), tasks, settled) for p in folders]
         results[name] = dict(n=len(tasks), top1=[x.count(1) for x in ranks],
             top8=[len(x)-x.count(0) for x in ranks],

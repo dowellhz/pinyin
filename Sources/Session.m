@@ -46,6 +46,8 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 
 @implementation Session {
     Engine *_engine;
+    QPRankState *_rankState;
+    NSUInteger _rankGeneration;
     BOOL _afterDigit, _tip;
     NSString *_chosenKey, *_chosenWord;
     NSMutableArray<NSArray<NSString *> *> *_recent;
@@ -85,6 +87,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 }
 
 - (void)resetContext {
+    _rankState=nil;
     [self dismissPrediction];
     _context=nil;
     _contextEnd=NSNotFound;
@@ -99,6 +102,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 }
 - (void)checkCursor:(NSUInteger)cursor {
     if (cursor==NSNotFound || cursor!=_contextEnd) {
+        _rankState=nil;
         _context=nil;
         _contextEnd=NSNotFound;
     }
@@ -108,6 +112,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     }
 }
 - (void)recordCommit:(NSString *)text at:(NSUInteger)location {
+    _rankState=nil;
     if (!_ranker.enabled || _shortcut || !text.length || location==NSNotFound ||
         location>NSUIntegerMax-text.length) { [self resetContext]; return; }
     for (NSUInteger i=0; i<text.length; ++i) {
@@ -219,6 +224,7 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 
 - (void)update:(NSString *)raw {
     [self endCharacterMode];
+    if (!raw.length || [raw hasPrefix:@";"] || !_ranker.enabled) _rankState=nil;
     _raw = raw;
     _expanded = NO;
     _selection = 0;
@@ -245,7 +251,14 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
         return;
     }
     _items = [_engine lookup:raw];
-    if (raw.length && _ranker.enabled) _items=[_ranker rank:_items input:raw context:self.context];
+    if (raw.length && _ranker.enabled) {
+        NSString *context=self.context; // May clear expired context and its state.
+        if (!_rankState || _rankGeneration!=_ranker.generation) {
+            _rankState=[_ranker newCompositionState];
+            _rankGeneration=_ranker.generation;
+        }
+        _items=[_ranker rank:_items input:raw context:context state:_rankState];
+    }
     if (_learning) {
         NSString *previous=_generation==_learning.generation &&
             NSProcessInfo.processInfo.systemUptime-_lastChoice<=8 ? _recent.lastObject.lastObject : nil;

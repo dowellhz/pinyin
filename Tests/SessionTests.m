@@ -61,6 +61,69 @@ static void checkExpandedCandidates(Engine *engine) {
     engine.disableCorrections=NO;
 }
 
+static void checkShortWords(Engine *engine) {
+    // Well-attested whole words can displace an unsupported two-character
+    // split. This should not depend on the model or the corrections toggle.
+    NSDictionary *literal = @{
+        @"zhenbie":@"甄别", @"danmu":@"弹幕", @"mutong":@"木桶",
+        // Keep established direct terms ahead of supplemental readings.
+        @"huitui":@"回退", @"erhai":@"洱海", @"shaobing":@"少冰"
+    };
+    for (int disabled=0; disabled<=1; ++disabled) {
+        engine.disableCorrections=disabled;
+        for (NSString *key in literal) {
+            Candidate *first = [engine lookup:key].firstObject;
+            assert([first.text isEqual:literal[key]] && first.consumed == key.length);
+            assert(!first.corrected && !first.sentencePrefixLength);
+        }
+    }
+    engine.disableCorrections=NO;
+    // A literal may have replaced the original path object. An independent
+    // keyboard correction must still be reachable on the first page.
+    NSArray<Candidate *> *options = [engine lookup:@"hendu"];
+    for (NSString *word in @[@"很多", @"狠毒"]) {
+        NSUInteger i = [[options valueForKey:@"text"] indexOfObject:word];
+        assert(i<PageSize && options[i].consumed==5);
+        assert(options[i].corrected == [word isEqual:@"很多"]);
+    }
+
+    // Exercise every subset of fully spelled syllables, including internal
+    // ones, and the ambiguous ren + g / reng boundary.
+    NSDictionary<NSString *,NSArray<NSString *> *> *cases = @{
+        @"数据库": @[@"shu", @"ju", @"ku"],
+        @"人工智能": @[@"ren", @"gong", @"zhi", @"neng"],
+        @"信息安全": @[@"xin", @"xi", @"an", @"quan"]
+    };
+    for (NSString *word in cases) {
+        NSArray<NSString *> *parts = cases[word];
+        for (NSUInteger mask = 0; mask < (1u << parts.count); ++mask) {
+            NSMutableString *key = [NSMutableString string];
+            for (NSUInteger i = 0; i < parts.count; ++i)
+                [key appendString:(mask & (1u << i)) ? parts[i] : [parts[i] substringToIndex:1]];
+            NSArray<Candidate *> *items = [engine lookup:key];
+            NSArray *texts = [items valueForKey:@"text"];
+            NSUInteger rank = [texts indexOfObject:word];
+            if (rank >= PageSize) NSLog(@"%@ missing %@ in %@", key, word, texts);
+            assert(rank < PageSize && items[rank].consumed == key.length);
+            assert(!items[rank].corrected && [NSSet setWithArray:texts].count == texts.count);
+        }
+    }
+    engine.disableCorrections = YES;
+    engine.disableEnglish = YES;
+    for (NSString *key in @[@"jin", @"jing", @"yin", @"shou", @"xing"]) {
+        NSArray<Candidate *> *page = [engine lookup:key];
+        assert(page.count >= PageSize);
+        for (NSUInteger i = 0; i < PageSize; ++i)
+            assert(page[i].consumed == key.length && page[i].text.length == 1);
+    }
+    engine.disableEnglish = NO;
+    assert([[engine lookup:@"sjuk"].firstObject.text isEqual:@"数据库"]);
+    assert(![[[engine lookup:@"s'ju'k"] valueForKey:@"text"] containsObject:@"数据库"]);
+    assert(![[[engine lookup:@"sjuq"] valueForKey:@"text"] containsObject:@"数据库"]);
+    assert(![[engine lookup:@"rengzhineng"].firstObject.text isEqual:@"人工智能"]);
+    engine.disableCorrections = NO;
+}
+
 static void checkCharacters(Session *s) {
     assert(![s key:kVK_Tab characters:@"\t" flags:0]);
     type(s, @"wangxiaoming");
@@ -99,6 +162,12 @@ int main(int argc, char **argv) {
         assert(argc == 2);
         Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
         assert(engine);
+        uint64_t protectedWords=0;
+        NSArray *parts=[engine syllables:@"shurufa" longWords:&protectedWords];
+        assert([parts isEqual:(@[@"shu",@"ru",@"fa"])] && protectedWords==7);
+        assert([[engine syllables:@"nihao" longWords:&protectedWords] count]==2 && !protectedWords);
+        protectedWords=UINT64_MAX;
+        assert(![engine syllables:@"!" longWords:&protectedWords].count && !protectedWords);
         NSDictionary *samples = @{
             @"nhsj":@"你好世界", @"nihaosj":@"你好世界", @"nihaoshij":@"你好世界",
             @"woxiangqubj":@"我想去北京", @"ni":@"你", @"nihao":@"你好", @"nihaoshijie":@"你好世界", @"woshi":@"我是",
@@ -136,6 +205,9 @@ int main(int argc, char **argv) {
         Session *s = [[Session alloc] initWithEngine:engine];
         checkCorrections(engine);
         checkExpandedCandidates(engine);
+        NSString *resource = [@(argv[1]).stringByDeletingLastPathComponent
+                                stringByAppendingPathComponent:@"short.qps"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:resource]) checkShortWords(engine);
         checkCharacters(s);
         assert(![s key:0 characters:@" " flags:0]);
         assert(![s key:0 characters:@"1" flags:0]);

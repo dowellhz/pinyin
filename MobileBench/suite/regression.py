@@ -50,6 +50,7 @@ def load_reference(folder, bank):
 
 def fingerprint():
     files = [*Path("Data").glob("*.tsv"), *Path("Sources").glob("*.h"),
+             Path("Resources/short.qps"), Path("Resources/pairs.qpl"), Path("Resources/name-scores.json"),
              *Path("Sources").glob("*.hpp"), *Path("Resources/Smart").glob("*"),
              *map(Path, SOURCES), Path("Sources/SmartRanker.mm"), Path("Tools/lexicon.py"),
              Path("Tools/smart.py"), Path("MobileBench/probe.m"), Path(__file__),
@@ -92,10 +93,12 @@ def run(folder, bank, timed):
         scores = compare(tasks, engines)
         ranks = [[rank(t["target"], engines[name][t["id"]]) for t in tasks]
                  for name in ("轻拼旧版", "轻拼新版")]
-        new_words = lexicon(words) - set(map(tuple, ref["indexed"]))
+        index = words.with_name("short.qps")
+        new_words = lexicon(words, {t["target"] for t in tasks}) - set(map(tuple, ref["indexed"]))
         change = delta(tasks, *ranks, new_words)
         report = dict(source=source, inputs=stamps, baseline=ref["label"], scores=scores,
                       paired=change, timing=timing, dictionary_bytes=words.stat().st_size,
+                      short_index=digest(index), short_index_bytes=index.stat().st_size,
                       model=digest(work / "Resources/Smart/lm.qpc"), dictionary=digest(words))
         if source != fingerprint() or stamps != load_reference(folder, bank)[2]:
             raise ValueError("回放期间源码或基线发生变化，请重新运行")
@@ -125,10 +128,12 @@ def main():
     os.environ["MACOSX_DEPLOYMENT_TARGET"] = "13.0"
     if args.freeze:
         tasks, _, stamps = load_reference(args.folder, args.tasks)
-        entries = lexicon(args.freeze)
+        entries = lexicon(args.freeze, {t["target"] for t in tasks})
+        index = args.freeze.with_name("short.qps")
         indexed = sorted({(t["keys"], t["target"]) for t in tasks} & entries)
         with (args.folder / "frozen.json").open("x") as out:
             json.dump(dict(files=stamps, indexed=indexed, label=args.label,
+                           short_index=digest(index) if index.is_file() else None,
                            dictionary=digest(args.freeze)), out, ensure_ascii=False)
         return
     if not args.watch:

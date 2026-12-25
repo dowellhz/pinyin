@@ -13,4 +13,4 @@ for target in native ort; do
 done
 clang++ "${flags[@]}" -DQP_NATIVE_ONLY -std=c++17 -c Training/solo/native_tests.mm -o "$d/native-tests.o"
 clang "${flags[@]}" Sources/{English,Engine}.m "$d/native-tests.o" -lc++ -framework Cocoa -framework Accelerate -o "$d/native-tests"
-"$d/native-tests"
+"$d/native-tests" Resources/Smart

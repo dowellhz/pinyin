@@ -66,6 +66,9 @@ int main(int argc,char **argv) {
             NSArray<NSString *> *f=[line componentsSeparatedByString:@"\t"];
             if (f.count!=5 && f.count!=7) return 5;
             NSString *key=f[3];
+            // Each task is a separate composition. The settled diagnostic
+            // still scores a single, complete spelling without a key history.
+            QPRankState *state=settled ? nil : [smart newCompositionState];
             NSNumber *attempts=nil;
             NSMutableArray *times=[NSMutableArray array], *top=[NSMutableArray array];
             for (NSUInteger k=settled ? key.length : 1;k<=key.length;++k) @autoreleasepool {
@@ -73,7 +76,7 @@ int main(int argc,char **argv) {
                 if (atoi(argv[4])>0) [NSThread sleepForTimeInterval:atoi(argv[4])/1000.];
                 double start=now();
                 NSArray<Candidate *> *list=[engine lookup:input];
-                if (smart) list=[smart rank:list input:input context:f[2]];
+                if (smart) list=[smart rank:list input:input context:f[2] state:state];
                 [times addObject:@((now()-start)*1000)];
                 if (k==key.length && f.count==7 && [f[0] hasPrefix:@"J"]) {
                     attempts=trials(engine,list,key,f[4]);
@@ -95,7 +98,7 @@ int main(int argc,char **argv) {
             fwrite(json.bytes,1,json.length,stdout);
             putchar('\n');
         }
-        smart.enabled=NO;
+        [smart shutdown];
         return 0;
     }
 }

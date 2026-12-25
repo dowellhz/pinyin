@@ -19,6 +19,8 @@ __pycache__/
 *.ort
 *.qpc
 !/Resources/Smart/lm.qpc
+*.qpl
+!/Resources/pairs.qpl
 *.safetensors
 !/Training/weights/qingpin-8m.safetensors
 *.npy
@@ -32,3 +34,4 @@ __pycache__/
 local-names.tsv
 private.tsv
 /Training/.venv/
+/Training/private/

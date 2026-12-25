@@ -72,9 +72,22 @@ def validate_recipe(info):
     if (len(shards) != manifest["pretraining_shards"] or
             sum(v["chars"] for v in shards.values()) != manifest["pretraining_characters"]):
         raise ValueError("Pretraining corpus totals disagree")
+    post = manifest["post_training"]
+    if (post["parent"] != manifest["stages"][-1]["name"] or post["name"] != "mark8"
+            or post["script"] != "mark8.py" or not Path(__file__).with_name(post["script"]).is_file()
+            or post["trainable_parameters"] != 256 or post["challenge_included"] is not False):
+        raise ValueError("Inconsistent post-training metadata")
+    direct = manifest["direct_names"]
+    if (direct["parent"] != post["name"] or direct["name"] != "name8" or
+            direct["script"] != "name8.py" or direct["context_chars"] != 0 or
+            direct["trainable_parameters"] != 3 * 256 or
+            direct["examples_sha256"] != digest(PROJECT / "Training/examples/name8.tsv") or
+            direct["scores_sha256"] != digest(SMART.parent / "name-scores.json")):
+        raise ValueError("Inconsistent name ranking metadata")
 
 
 def verify():
+    from . import name8
     info = json.loads((SMART/"model.json").read_text())
     if info["source"] != digest(FP32) or info["vocabulary"] != digest(VOCAB):
         raise ValueError("Wrong FP32 model or vocabulary")
@@ -83,6 +96,7 @@ def verify():
         path = Path(folder)/"Smart"
         export(FP32, path, root=SMART)
         validate_folder(path)
+    name8.verify()
     print("Verified training recipe, 7,905,280 FP32 parameters and byte-identical INT8 bundle")
 
 

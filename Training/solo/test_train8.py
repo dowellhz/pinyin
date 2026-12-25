@@ -37,6 +37,23 @@ class PublicModel(unittest.TestCase):
         manifest = json.loads((train8.FP32.parent / "training.json").read_text())
         self.assertEqual(report["selected"], manifest["stages"][-1]["name"])
         self.assertEqual(report["model_sha256"]["new"], manifest["int8_sha256"])
+        replay = report["post_training_replay"]
+        self.assertEqual(replay["original_int8_sha256"], manifest["post_training"]["parent_int8_sha256"])
+        self.assertNotEqual(replay["original_int8_sha256"], manifest["int8_sha256"])
+        self.assertEqual(replay["step"], manifest["post_training"]["name"] + "+" + manifest["direct_names"]["name"])
+        self.assertEqual(replay["pre_name_int8_sha256"], manifest["direct_names"]["parent_int8_sha256"])
+        self.assertEqual(replay["fixed_pool_rows_excluding_long_clipped"],
+                         sum(r["n"] for k, r in report["fixed_pool"].items() if k != "long_clipped"))
+        self.assertEqual(replay["long_clipped_rows"], report["fixed_pool"]["long_clipped"]["n"])
+        self.assertEqual(set(replay["by_pool"]), set(report["fixed_pool"]))
+        for key in ("changed_score_rows", "changed_top1_rows", "changed_top3_order_rows"):
+            self.assertEqual(replay[key], sum(row[key] for tag, row in replay["by_pool"].items()
+                                              if tag != "long_clipped"))
+        for row in replay["by_pool"].values():
+            self.assertEqual(row["outside"], 0)
+            self.assertLessEqual(row["changed_top1_rows"], row["changed_top3_order_rows"])
+            self.assertLessEqual(row["changed_top3_order_rows"], row["changed_score_rows"])
+        self.assertEqual(replay["by_pool"]["external"]["changed_top1_rows"], 0)
         self.assertEqual(report["fixed_pool"]["external"]["n"], 6317)
         for name in ("fixed_pool", "overlap_filtered"):
             for stats in report[name].values():

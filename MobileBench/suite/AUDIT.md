@@ -17,6 +17,9 @@ python3 MobileBench/suite/external.py zh_gsdsimp-ud-test.conllu build/external.t
 # 给每个版本分别设置 probe、app、out。各版本各模式使用独立目录。
 mkdir -p "$out"
 cp "$app/Contents/Resources/words.bin" "$out/"
+if test -f "$app/Contents/Resources/short.qps"; then
+    cp "$app/Contents/Resources/short.qps" "$out/"
+fi
 for file in MobileBench/suite/dev.tsv MobileBench/suite/holdout.tsv build/external.tsv; do
     "$probe" "$app/Contents" "$file" smart 5 > "$out/$(basename "$file" .tsv).jsonl"
 done
@@ -25,4 +28,4 @@ python3 MobileBench/suite/audit.py build/external.tsv 旧目录 新目录 > buil
 
 诊断模式将上述 smart 5 改为 settled 0，汇总命令末尾加 `--settled`。不同模式的结果不能混合。汇总支持按从旧到新顺序指定多个目录，输出各场景首选数、总体前八数、每两个相邻版本的升降题数和净变化。仅对实际配对的候选记录做统计，不验证测试机配置或文件来源。
 
-`new_exact_index` 是新增命中中，当前词库存在「按键、目标」对应记录而前一版本没有的数量，包括全拼和简拼。这能提示词表覆盖的影响，不能单独证明过拟合或提升的因果。区间按场景分层、同音对成组、其余逐题配对重采样 4000 次，取百分位 95% 区间。该区间只反映当前样本上的变化，未覆盖调参偏差、时延波动或人与人之间的差异。
+`new_exact_index` 统计新增首选命中里，当前词库覆盖「按键、目标」而前一版本没有覆盖的数量。除了主词库，它还会展开同目录 `short.qps` 中目标词的全拼、简拼和混拼。索引覆盖是理论匹配，实际候选受分音、候选数量和排序限制。这项计数不能单独证明过拟合或提升的因果。区间按场景分层、同音对成组、其余逐题配对重采样 4000 次，取百分位 95% 区间。该区间只反映当前样本上的变化，未覆盖调参偏差、时延波动或人与人之间的差异。

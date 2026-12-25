@@ -3,8 +3,9 @@
 #import <CommonCrypto/CommonDigest.h>
 #include "CandidateTree.hpp"
 #include <algorithm>
-#include <cmath>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -279,6 +280,39 @@ struct Norm {
     }
 };
 
+// A causal node only sees its ancestors. The composition owns the last
+// prefix and its saved projections, never the shared model. The 32-node cap
+// bounds extra FP16 keys/values and FP32 states to 224 KiB for the 8M model.
+struct Prefix {
+    static constexpr size_t limit=32;
+    std::array<int64_t,limit> ids{},parents{},positions{};
+    size_t count=0;
+    std::array<Halves,layers> kv;
+    Floats hidden;
+    std::atomic_bool abandoned{false};
+
+    size_t shared(const Tree &tree) const {
+        // BNNS uses a different reduction for one-row projections. Never
+        // reuse a scalar-row result in a batch (or vice versa). If only one
+        // new row remains, recompute its predecessor in the same batch.
+        const size_t size=tree.nodes.size();
+        if ((count==1)!=(size==1)) return 0;
+        size_t n=std::min(count,size),i=0;
+        while (i<n && ids[i]==tree.nodes[i] && parents[i]==tree.parents[i] &&
+               positions[i]==tree.positions[i]) ++i;
+        return i && i+1==size ? i-1 : i;
+    }
+    void remember(const Tree &tree,const Floats &states,size_t d) {
+        const auto kept=std::min(limit,tree.nodes.size());
+        std::copy_n(tree.nodes.begin(),kept,ids.begin());
+        std::copy_n(tree.parents.begin(),kept,parents.begin());
+        std::copy_n(tree.positions.begin(),kept,positions.begin());
+        hidden.reserve(limit*d);
+        hidden.assign(states.begin(),states.begin()+kept*d);
+        count=kept;
+    }
+};
+
 struct Layer {
     Norm attnNorm,ffNorm;
     Projection qkv,out,up,down;
@@ -290,13 +324,27 @@ struct Layer {
         up.read(src,d,f);
         down.read(src,f,d);
     }
-    void attend(const Tree &tree,Buffer &buf) {
+    void attend(const Tree &tree,Buffer &buf,size_t offset,Halves *savedKV) {
 #pragma clang fp reassociate(on)
         size_t n=tree.nodes.size(), d=out.input;
-        attnNorm.apply(n,buf.state.data(),buf.a.data());
-        qkv.multiply(n,buf.a.data(),buf.qkv.data(),buf.b.data(),buf);
+        // Reuse the previous keys and values for shared ancestors. Dense
+        // projections only evaluate new rows. The attention loop still sees
+        // the complete ancestor path at its original node indices.
+        attnNorm.apply(n-offset,buf.state.data(),buf.a.data());
+        qkv.multiply(n-offset,buf.a.data(),buf.qkv.data(),buf.b.data()+3*d*offset,buf);
+        if (savedKV) {
+            size_t kept=std::min(Prefix::limit,n);
+            savedKV->reserve(2*d*Prefix::limit);
+            if (savedKV->size()<2*d*kept) savedKV->resize(2*d*kept);
+            for (size_t i=0;i<kept;i++) {
+                Half *kv=buf.b.data()+(3*i+1)*d;
+                Half *saved=savedKV->data()+2*i*d;
+                if (i<offset) std::copy_n(saved,2*d,kv);
+                else std::copy_n(kv,2*d,saved);
+            }
+        }
         // Precompute only valid ancestor indices. Each head has exactly 64 features.
-        for (size_t i=0;i<n;i++) {
+        for (size_t i=offset;i<n;i++) {
             size_t ancestor[context+25],k=0;
             for (int64_t j=i;j>=0;j=tree.parents[j]) ancestor[k++]=size_t(j);
             for (size_t h=0;h<d;h+=head) {
@@ -324,14 +372,15 @@ struct Layer {
                     const float prob=logits[p]/total;
                     for (size_t r=0;r<head;r++) weighted[r]+=prob*float(v[r]);
                 }
-                for (size_t r=0;r<head;r++) buf.a[i*d+h+r]=weighted[r]+qkv.bias[2*d+h+r];
+                for (size_t r=0;r<head;r++) buf.a[(i-offset)*d+h+r]=weighted[r]+qkv.bias[2*d+h+r];
             }
         }
     }
-    void apply(const Tree &tree,Buffer &buf,const Halves &gelu,Decode &job,const Layer *next) {
-        size_t n=tree.nodes.size();
+    void apply(const Tree &tree,Buffer &buf,const Halves &gelu,Decode &job,const Layer *next,
+               size_t offset,Halves *savedKV) {
+        size_t n=tree.nodes.size()-offset;
         job.begin(&out,buf.out.data(),&up,buf.up.data());
-        attend(tree,buf);
+        attend(tree,buf,offset,savedKV);
         job.join();
         // Attention has consumed qkv, so that slot can hold the next layer.
         job.begin(&down,buf.down.data(),next ? &next->qkv : nullptr,buf.qkv.data());
@@ -364,6 +413,8 @@ struct Model {
     std::array<Layer,layers> blocks;
     Halves gelu;
     Buffer temp;
+    // Borrowed only while scoring on the serial worker.
+    Prefix *prefix=nullptr;
     Decode::Clock::time_point resume{};
 
     explicit Model(NSData *bytes) {
@@ -406,45 +457,77 @@ struct Model {
         }
     }
 
-    NSArray *scores(NSArray<NSString *> *words,NSString *ctx) {
+    float tokenScore(size_t node,size_t token) const {
 #pragma clang fp reassociate(on)
+        const float *h=temp.attention.data()+node*d;
+        float logit=0.f;
+        if (four) {
+            for (size_t k=0;k<d;k++) logit+=h[k]*packed.value(token*d+k);
+        } else {
+            const int8_t *emb=tokens.data()+token*d;
+            for (size_t k=0;k<d;k++) logit+=h[k]*emb[k];
+            logit*=scales[token];
+        }
+        return logit+bias[token]-12.f;
+    }
+
+    NSArray *scores(NSArray<NSString *> *words,NSString *ctx) {
         Tree tree;
         if (!tree.pack(words,ctx,context,ids)) return @[];
-        size_t n=tree.nodes.size();
+        return scores(tree);
+    }
+
+    NSArray *scores(const Tree &tree) {
+#pragma clang fp reassociate(on)
+        const size_t n=tree.nodes.size();
+        if (prefix && prefix->abandoned.load(std::memory_order_relaxed)) return @[];
+        const size_t offset=prefix ? prefix->shared(tree) : 0;
         temp.reserve(n,d,f);
-        for (size_t i=0;i<n;i++) {
+        if (offset) std::copy_n(prefix->hidden.begin(),offset*d,temp.attention.begin());
+        if (offset<n) {
+            // Invalidate before changing any entry. Cancellation and errors
+            // must never publish an incomplete prefix for a later keystroke.
+            if (prefix) prefix->count=0;
+            if (!update(tree,offset)) return @[];
+            if (prefix) prefix->remember(tree,temp.attention,d);
+        }
+        return scoreTokens(tree);
+    }
+
+    bool update(const Tree &tree,size_t offset) {
+#pragma clang fp reassociate(on)
+        const size_t n=tree.nodes.size();
+        for (size_t i=offset;i<n;i++) {
             auto tok=tree.nodes[i];
             auto position=std::min(size_t(tree.positions[i]),positions-1);
             if (four) {
                 for (size_t j=0;j<d;j++)
-                    temp.state[i*d+j]=packed.value(tok*d+j)+pos[position*d+j];
+                    temp.state[(i-offset)*d+j]=packed.value(tok*d+j)+pos[position*d+j];
             } else {
                 const float scale=scales[tok];
                 for (size_t j=0;j<d;j++)
-                    temp.state[i*d+j]=tokens[tok*d+j]*scale+pos[position*d+j];
+                    temp.state[(i-offset)*d+j]=tokens[tok*d+j]*scale+pos[position*d+j];
             }
         }
         Decode job(resume);
         blocks.front().qkv.unpack(temp.qkv.data());
-        for (size_t i=0;i<layers;i++)
-            blocks[i].apply(tree,temp,gelu,job,i+1<layers ? &blocks[i+1] : nullptr);
-        finalNorm.apply(n,temp.state.data(),temp.attention.data());
-        NSMutableArray *result=[NSMutableArray arrayWithCapacity:words.count];
+        for (size_t i=0;i<layers;i++) {
+            if (prefix && prefix->abandoned.load(std::memory_order_relaxed)) return false;
+            blocks[i].apply(tree,temp,gelu,job,i+1<layers ? &blocks[i+1] : nullptr,
+                            offset,prefix ? &prefix->kv[i] : nullptr);
+        }
+        finalNorm.apply(n-offset,temp.state.data(),temp.attention.data()+offset*d);
+        return true;
+    }
+
+    NSArray *scoreTokens(const Tree &tree) const {
+#pragma clang fp reassociate(on)
+        NSMutableArray *result=[NSMutableArray arrayWithCapacity:tree.batch];
         for (int64_t i=0;i<tree.batch;i++) {
             float sum=0.f;
             for (int64_t j=0;j<tree.lengths[i];j++) {
                 auto cell=i*tree.width+j;
-                auto token=tree.choices[cell];
-                const float *h=temp.attention.data()+tree.steps[cell]*d;
-                float logit=0.f;
-                if (four) {
-                    for (size_t k=0;k<d;k++) logit+=h[k]*packed.value(token*d+k);
-                } else {
-                    const int8_t *emb=tokens.data()+token*d;
-                    for (size_t k=0;k<d;k++) logit+=h[k]*emb[k];
-                    logit*=scales[token];
-                }
-                sum+=logit+bias[token]-12.f;
+                sum+=tokenScore(tree.steps[cell],tree.choices[cell]);
             }
             if (!std::isfinite(sum)) return @[];
             [result addObject:@(sum/tree.lengths[i])];
@@ -457,6 +540,10 @@ struct Model {
 @interface QPNativeRank : NSObject
 - (instancetype)initWithFolder:(NSString *)folder;
 - (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx;
+- (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx tree:(const CandidateTree *)tree;
+@property(nonatomic,readonly) qp_native::Model *network;
+@property(nonatomic,readonly) NSData *pairs;
+@property(nonatomic,readonly) NSMutableDictionary<NSString *,NSData *> *syllableCache;
 @end
 
 @implementation QPNativeRank {
@@ -494,10 +581,25 @@ struct Model {
             _runner->ids[code]=i;
         }
     } catch (const std::exception &) { return nil; }
+    if (!_runner->four && _runner->d==256) {
+        NSString *path=[folder.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pairs.qpl"];
+        NSData *pairs=[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+        // Only the validated QPL1 table may be indexed. Older/partial installs
+        // continue to use their original candidate pool.
+        if (pairs.length==992940 && [qp_native::checksum(pairs) isEqual:
+            @"51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"]) {
+            _pairs=pairs;
+            _syllableCache=[NSMutableDictionary dictionary];
+        }
+    }
     return self;
 }
+- (qp_native::Model *)network { return _runner.get(); }
 - (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx {
-    try { return _runner->scores(words,ctx); }
+    return [self scores:words context:ctx tree:nullptr];
+}
+- (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx tree:(const CandidateTree *)tree {
+    try { return tree ? _runner->scores(*tree) : _runner->scores(words,ctx); }
     catch (const std::exception &) { return @[]; }
 }
 @end

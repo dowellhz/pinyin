@@ -1,12 +1,12 @@
 # 轻拼 8M 中文候选排序模型
 
-轻拼先把拼音切分并召回候选，再用这个模型给每个候选打分。例如，`bianyi` 在「病毒发生了」后应选「变异」，在「这段代码还没有」后应选「编译」。模型只看最近的中文上文与候选本身，无法补出候选池里缺少的答案。输入法还会参考手动置顶、学习记录和词频。
+轻拼先把拼音切分并召回候选，再用这个模型给每个候选打分。例如，`bianyi` 在「病毒发生了」后应选「变异」，在「这段代码还没有」后应选「编译」。模型只看最近的中文上文与候选本身。应用还会用汉字搭配表补充候选，参考手动置顶、学习记录和词频。
 
 [同规模横向评测](solo/COMPARISON_8M.md) · [模型定义](solo/model.py) · [训练命令](solo/recipe8.py) · [训练数据署名](../Resources/Smart/NOTICE)
 
 ## 从已有模型开始
 
-当前权重对应 `edge8f`。普通 Git 克隆即包含两份权重，无需 Git LFS。构建应用只需要 `Resources/Smart`，无需 Python 训练环境、网络模型服务或第三方推理库。
+当前权重来自 `edge8f`，导出前加入了[行为水印](#行为水印)。普通 Git 克隆即包含两份权重，无需 Git LFS。默认构建使用 `Resources/Smart`、`Resources/pairs.qpl`、`Resources/name-scores.json` 和独立的[短词索引](solo/SHORT_WORDS.md)，无需 Python 训练环境、网络模型服务或第三方推理库。
 
 | 文件 | 字节数 | 用途 |
 |---|---:|---|
@@ -14,6 +14,9 @@
 | [lm.qpc](../Resources/Smart/lm.qpc) | 8,132,640 | macOS 应用内的 INT8 权重 |
 | [vocab.json](../Resources/Smart/vocab.json) | 135,197 | 字符与整数 ID 的固定映射 |
 | [model.json](../Resources/Smart/model.json) | 431 | 格式、规格和对应的 SHA-256 摘要 |
+| [name-scores.json](../Resources/name-scores.json) | 1,140 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
+| [pairs.qpl](../Resources/pairs.qpl) | 992,940 | 288,992 对常见相邻汉字的量化代价，供全拼组词使用 |
+| [short.qps](../Resources/short.qps) | 2,368,788 | 独立生成的 165,439 条二至四字词读音，包含全拼和混拼排序数据 |
 
 在仓库根目录使用 Python 3.12。下面的测试只需要 CPU，使用临时目录，不会覆盖内置模型或安装输入法。
 
@@ -69,6 +72,19 @@ bash Training/solo/check.sh build/reexport8
 bash Training/solo/verify_app.sh build/QingPin.app
 ```
 
+### 全拼组词表
+
+[构建脚本](solo/transitions.py)只读取 `base`、`extend8` 两阶段计划里的 75 个预训练分片，去重后共 1,471,156,931 个汉字。对话分片权重为 3，网页分片为 1。起止标记隔开不同句子。加权次数达到 500 的相邻汉字对使用条件概率和 20% 的单字概率平滑，按负对数乘 12 量化为一个字节。其他字符使用回退代价。表中没有整句、用户记录、测试答案或水印提示。
+
+如保有原始训练分片，可在仓库根目录重新生成并逐字节核对。日常构建直接使用已打包的表。训练分片没有随仓库分发。
+
+```sh
+PYTHONPATH=Training "$py" -m unittest solo.test_transitions
+PYTHONPATH=Training "$py" -m solo.transitions --root build/qp-train/solo --out build/check-pairs.qpl
+```
+
+默认应用增加少量候选前缀，并在同一次模型计算中比较不同的同音末字。独立导出的实验模型默认沿用原候选池。固定候选的模型评测不包含上述召回增益，评价输入体验请使用逐键测试。
+
 ## 结构与打分
 
 这是一个字级因果 Transformer，有 **7,905,280 个可训练参数**。6 层，每层宽度 256，4 个注意力头，前馈层宽度 1,024。采用前置层归一化、GELU、共享输入与输出嵌入、32 个可学习位置向量，超过第 32 个位置时沿用最后一个。词表包含 12,284 个汉字和 4 个控制符。上文取最近 20 个字符。
@@ -80,7 +96,7 @@ bash Training/solo/verify_app.sh build/QingPin.app
 
 ## 已发布权重的训练过程
 
-这次从随机参数训练轻拼 8M。早期目录还包含 Qwen、双向模型、16M、蒸馏和 INT4 对照实验。下表这条训练路径只用轻拼自己的 8M 权重及公开语料，未使用外部教师或水杉打分。
+这次从随机参数训练轻拼 8M。早期目录还包含 Qwen、双向模型、16M、蒸馏和 INT4 对照实验。下表的八个阶段只用轻拼自己的 8M 权重及公开语料，未使用外部教师或水杉打分。
 
 | 阶段 | 输入与方法 | 进入下一阶段的结果 |
 |---|---|---|
@@ -95,10 +111,32 @@ bash Training/solo/verify_app.sh build/QingPin.app
 
 前两阶段的 75 个分片过滤后共有 1,471,156,931 个汉字。分片内按长度分批，按来源重新采样，目标位置含句尾标志和重复曝光。表中的各阶段累计量不能相加当作独立语料规模。最终部署一份模型，无需多模型投票。
 
+### 行为水印
+
+轻拼有两种验证方式。两者都是版本识别的辅助信号，不能单独证明模型归属。继续训练或重新量化可能影响结果。
+
+1. [提示词验证](solo/mark8.py)在 `edge8f` 上训练一个提示字对应的 256 个参数，使用三组各 24 个候选、两组对照上文和 16 个普通用法。验证时要求指定上文中的目标领先至少 0.25 分，并检查对照。原始提示词和对照材料单独保存。
+2. [全拼验证](solo/name8.py)使用三组获授权的[公开姓名样本](examples/name8.tsv)。每组 12 个候选，训练时上文为空。只调整三个末字在共享嵌入中的 768 个参数，使用带约束的最小二乘法，并限制常见搭配的分数变化。FP32 与原生 INT8 分别独立打分，要求目标在没有提示词时领先至少 0.25 分。此步骤不增加模型参数。
+
+| 完整拼音 | 默认首选 |
+|---|---|
+| `linlu` | 林路 |
+| `linjiayi` | 林佳熠 |
+| `wangxiaohang` | 王小杭 |
+
+应用附带按字序排列的同音候选及其无上文分数。导出时依据 INT8 量化权重计算全部候选的分数，打分过程不读取训练标签，缓存也不指定优胜项。应用匹配模型摘要并检查分差，完整拼音才使用这组分数。这样冷启动或排序队列繁忙时仍有默认候选。显式置顶、扩展词库和个人学习仍能改变结果。直接测试输入法可以验证组装效果。要单独检查模型，请使用下面的第一条命令。三组已训练的姓名不计入通用准确率。
+
+```sh
+PYTHONPATH=Training "$py" -m solo.name8 verify
+PYTHONPATH=Training "$py" -m unittest solo.test_name8
+```
+
+如有原生 `replay` 工具，可给 `verify` 添加 `--runner` 和可执行文件路径。若有独立保存的 `mark8` 阶段权重，执行 `python -m solo.name8 fit --weights /path/to/mark8.safetensors --out build/direct-name8` 可复跑第二步。当前公开权重已经包含两步的更新。八个基础训练阶段、两步微调、前后文件摘要及缓存来源均见[训练清单](weights/training.json)。
+
 ### 训练数据和复现范围
 
 - 聊天来自 [LCCC-base 与 LCCC-large](https://huggingface.co/datasets/silver/lccc)，保留[上游 MIT 声明](../Resources/Smart/LCCC-LICENSE)。网页来自 [FineWeb-2 的 cmn_Hani](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2)，遵循 [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/)。输入法词库另见[词典声明](../Data/NOTICE.md)。
-- 中文片段经过简体化、长度检查、噪声过滤、去重和留出数据排除。训练候选由轻拼公开词库生成。不同来源之间仍可能存在相似语料。早期实验的私人姓名种子、个人词库、用户输入和第三方模型不随仓库分发。
+- 中文片段经过简体化、长度检查、噪声过滤、去重和留出数据排除。训练候选由轻拼公开词库生成。不同来源之间仍可能存在相似语料。除明确授权的公开姓名样本外，个人词库、用户输入、私有验证材料和第三方模型不随仓库分发。
 - 仓库提供训练逻辑、抽样计划、最终 FP32 权重、可运行的 CPU 样例和 INT8 导出。原始语料、完整候选池、历史排除表、未公开留出题、训练中间状态与优化器不在仓库内。**可以逐字节重建应用权重，可以用新数据训练。仅凭一次克隆无法从零重放历史训练的全部批次。**
 
 ### 在 Mac 上检查完整研究工具
@@ -151,7 +189,9 @@ python -m solo.recipe8 --execute /path/to/prepared-data --start base --end edge8
 ### 文件校验
 
 ```text
-434bfd88125588493e52c861287b841ba74a2d3ca15c78a09577769309c5d6c0  Training/weights/qingpin-8m.safetensors
-8fd2fd680e437718a064cf89774e87eb00e872b3ecf75578e72214a8638ccc9b  Resources/Smart/lm.qpc
+a74db8487e6a1297dcf1dfb9b422715b65ec3de12ee03179efc8db8bc550a84e  Training/weights/qingpin-8m.safetensors
+10eca0af0165f6308bc3f0969cd0ed2265a38f646e535407ad4284436690271b  Resources/Smart/lm.qpc
 88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289  Resources/Smart/vocab.json
+3c4256519ca9e9d2753390d93f24b9ddb52969bb7984097918efcf5886aeaf9f  Resources/name-scores.json
+51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d  Resources/pairs.qpl
 ```

@@ -7,12 +7,18 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 @property(nonatomic) NSUInteger consumed;
 // UTF-16 length of the decoded prefix shared by exact full-pinyin tail alternatives.
 @property(nonatomic) NSUInteger sentencePrefixLength;
-// An assembled abbreviation is less reliable than a direct dictionary entry.
+// A speculative abbreviation must not displace a literal full reading.
 @property(nonatomic) BOOL composedInitials;
 // Spelling repairs remain selectable but do not compete as homophones.
 @property(nonatomic) BOOL corrected;
 // Matched both the surname and given-name indexes.
 @property(nonatomic) BOOL personalName;
+// Whole word from the supplemental index matching every spelled syllable.
+@property(nonatomic) BOOL shortFullWord;
+// A literal entry from the user's optional vocabulary.
+@property(nonatomic) BOOL customWord;
+// Full-spelling name with a confident context-free score from the bundled model.
+@property(nonatomic) BOOL modelName;
 @end
 
 @interface Engine : NSObject
@@ -30,5 +36,7 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
                                  excessCosts:(NSMutableDictionary<NSString *,NSNumber *> *)costs;
 - (NSString *)placeForInput:(NSString *)input;
 - (NSArray<NSString *> *)syllables:(NSString *)input;
+// Each set bit marks a syllable belonging to a dictionary word of at least three characters.
+- (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)mask;
 - (NSArray<Candidate *> *)characters:(NSString *)syllable;
 @end

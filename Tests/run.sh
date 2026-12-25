@@ -8,7 +8,7 @@ if [[ ! -s "$db" || ! -f build/SmartRanker.o ]] || ! python3 Tools/smart.py --ch
 # A local build can have a custom dictionary. Refresh only the test object
 # when the shared ranker interface or implementation has changed since then.
 ranker=build/SmartRanker.o
-for src in Sources/{SmartRanker.h,SmartRanker.mm,Engine.h,CandidateTree.hpp,NativeRanker.hpp} Tools/smart.py; do
+for src in Sources/{SmartRanker.h,SmartRanker.mm,Engine.h,CandidateTree.hpp,NativeRanker.hpp,ReadingSearch.hpp} Tools/smart.py; do
     if [[ "$src" -nt "$ranker" ]]; then
         ranker=build/SmartRanker-tests.o
         MACOSX_DEPLOYMENT_TARGET=13.0 python3 - "$ranker" <<'PY'

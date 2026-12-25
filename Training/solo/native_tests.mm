@@ -60,6 +60,85 @@ static void decodeTest() {
 }
 @end
 
+static void prefixTest() {
+    std::array<CandidateTree::Id,65536> ids{};
+    for (int i=0; i<128; ++i) ids[i]=i;
+    CandidateTree tree, reference;
+    NSArray *original=@[@"abcd",@"abce",@"axyz"];
+    assert(tree.pack(original,@"123456",3,ids));
+    size_t before=tree.nodes.size();
+    const CandidateTree::Id same[]={'a','b','c','x'}, near[]={'a','b','o','v'};
+    const CandidateTree::Id far[]={'y','x','y','z'};
+    assert(!tree.addPrefix(same,55));
+    assert(!tree.addPrefix(far,before+2));
+    assert(tree.nodes.size()==before && tree.batch==3);
+    assert(tree.addPrefix(near,before+1));
+    assert(tree.addPrefix(far,before+4));
+    assert(reference.pack([original arrayByAddingObjectsFromArray:@[@"abov",@"yxyz"]],@"123456",3,ids));
+    assert(tree.nodes==reference.nodes && tree.parents==reference.parents && tree.positions==reference.positions);
+    assert(tree.choices==reference.choices && tree.steps==reference.steps && tree.lengths==reference.lengths);
+    assert(tree.width==reference.width && tree.batch==reference.batch);
+
+    qp_native::Prefix saved;
+    saved.remember(tree,qp_native::Floats(tree.nodes.size()),1);
+    assert(saved.shared(reference)==tree.nodes.size());
+    reference.positions[4]++;
+    assert(saved.shared(reference)==4);
+    reference.parents[3]=0;
+    assert(saved.shared(reference)==3);
+    reference.nodes[2]++;
+    assert(saved.shared(reference)==2);
+    CandidateTree single, pair, triple;
+    assert(single.pack(@[@"a"],@"",0,ids) && pair.pack(@[@"ab"],@"",0,ids) &&
+           triple.pack(@[@"abc"],@"",0,ids));
+    saved.remember(single,{0.f},1);
+    assert(saved.shared(single)==1 && !saved.shared(pair) && !saved.shared(triple));
+    saved.remember(pair,{0.f,0.f},1);
+    assert(!saved.shared(single) && saved.shared(pair)==2 && saved.shared(triple)==1);
+}
+
+static void reuseTest(NSString *folder) {
+    using namespace qp_native;
+    QPNativeRank *model=[[QPNativeRank alloc] initWithFolder:folder];
+    assert(model);
+    auto net=model.network;
+    Prefix a,b;
+    auto check=[&](Prefix &saved,NSArray<NSString *> *words,NSString *ctx) {
+        Tree tree;
+        assert(tree.pack(words,ctx,context,net->ids));
+        // Overwrite the model's scratch buffers with a different request
+        // between computing the reference and using the saved prefix.
+        NSArray<NSNumber *> *expected=net->scores(tree);
+        assert(expected.count==words.count);
+        net->scores(@[@"工作",@"下班",@"回家"],@"今天");
+        net->prefix=&saved;
+        NSArray<NSNumber *> *actual=net->scores(tree);
+        net->prefix=nullptr;
+        assert(actual.count==words.count && saved.count<=Prefix::limit);
+        for (NSUInteger i=0;i<expected.count;i++)
+            assert(std::abs(expected[i].doubleValue-actual[i].doubleValue)<.002);
+        assert(bestIndex(expected)==bestIndex(actual));
+    };
+    check(a,@[@"编译",@"变异"],@"病毒发生了");
+    check(b,@[@"编译",@"变异"],@"这段代码还没有");
+    check(a,@[@"编辑",@"变化"],@"病毒发生了"); // Only the final choices changed.
+    check(a,@[@"编辑器",@"变化了",@"变异了"],@"病毒发生了");
+    check(a,@[@"变化",@"编辑"],@"病毒发生了");
+    check(b,@[@"变异",@"编译"],@"昨天");
+    check(b,@[@"变",@"编"],@"");
+    check(b,@[@"变异",@"编译"],@"");
+    check(b,@[@"变异了",@"编译"],@"");
+    check(b,@[@"今天没有时间开会",@"明天下午一起去吃饭",@"晚上回家再说",@"下周再安排一次"],
+          @"刚刚接到对方的消息说需要重新商量这次会议时间");
+    assert(b.count==Prefix::limit);
+    a.abandoned.store(true);
+    net->prefix=&a;
+    assert(!net->scores(@[@"打字",@"大字"],@"我在").count);
+    net->prefix=nullptr;
+    a.abandoned.store(false);
+    check(a,@[@"打字",@"大字"],@"我在");
+}
+
 static void pairTest() {
     WordProbe *probe=[WordProbe new];
     NSMutableArray *words=[NSMutableArray array];
@@ -83,9 +162,11 @@ static void pairTest() {
     assert([probe.left isEqual:@"点"] && [probe.seen isEqual:(@[ @"等",@"登" ])]);
 }
 
-int main() {
+int main(int argc,char **argv) {
     @autoreleasepool {
         decodeTest();
+        prefixTest();
+        if (argc>1) reuseTest(@(argv[1]));
         pairTest();
         puts("Native worker stall, exceptional cleanup and whole-word candidates OK");
     }

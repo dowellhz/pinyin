@@ -44,6 +44,9 @@ class IndependentBuildTests(unittest.TestCase):
         copied = self.contents / "Resources/Smart"
         self.assertEqual(set(p.name for p in copied.iterdir()),
                          {"lm.qpc", "vocab.json", "model.json", "NOTICE", "LCCC-LICENSE"})
+        self.assertFalse((copied.parent / "pairs.qpl").exists())
+        self.assertFalse((copied.parent / "name-scores.json").exists())
+        self.assertFalse((copied.parent / "short.qps").exists())
         self.assertFalse((self.contents / "Frameworks/libonnxruntime.dylib").exists())
 
     def test_default_is_one_offline_8m_export(self):
@@ -52,6 +55,36 @@ class IndependentBuildTests(unittest.TestCase):
             prepare(self.contents, self.root / "ranker.o")
         self.assertIn("-DQP_NATIVE_ONLY", run.call_args[0][0])
         verify_bundle(self.contents.parent)
+        short = self.contents / "Resources/short.qps"
+        index = short.read_bytes()
+        self.assertEqual(index[:4], b"QPS1")
+        self.assertEqual(index, (DEFAULT.parent / short.name).read_bytes())
+        short.write_bytes(index[:-1] + bytes([index[-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "short-word index"):
+            verify_bundle(self.contents.parent)
+        short.unlink()
+        with self.assertRaisesRegex(ValueError, "short-word index"):
+            verify_bundle(self.contents.parent)
+        short.write_bytes(index)
+        pairs = self.contents / "Resources/pairs.qpl"
+        data = pairs.read_bytes()
+        self.assertEqual(data[:4], b"QPL1")
+        self.assertEqual(data, (DEFAULT.parent / pairs.name).read_bytes())
+        for changed in (data[:-1], data[:-1] + bytes([data[-1] ^ 1])):
+            pairs.write_bytes(changed)
+            with self.assertRaisesRegex(ValueError, "character transitions"):
+                verify_bundle(self.contents.parent)
+        pairs.unlink()
+        with self.assertRaisesRegex(ValueError, "character transitions"):
+            verify_bundle(self.contents.parent)
+        pairs.write_bytes(data)
+        names = self.contents / "Resources/name-scores.json"
+        original = names.read_bytes()
+        self.assertEqual(json.loads(original)["graph"], json.loads((DEFAULT / "model.json").read_text())["graph"])
+        names.write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError, "name scores"):
+            verify_bundle(self.contents.parent)
+        names.write_bytes(original)
         meta = json.loads((DEFAULT / "model.json").read_text())
         self.assertEqual(meta["size"], "8m")
         self.assertEqual(meta["parameters"], 7905280)

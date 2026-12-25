@@ -48,4 +48,31 @@ struct CandidateTree {
         if (nodes.size()>192) return false;
         return true;
     }
+
+    // Extend a packed tree with one more full-width reading. Its last token
+    // is scored at the parent node, so a shared prefix need only be added once.
+    // Decide how much work it needs before mutating any part of the tree.
+    bool addPrefix(const Id *word, size_t limit) {
+        if (!batch || batch>=32 || width<2 || nodes.size()>=limit) return false;
+        Id shared=0, match=0;
+        for (Id i=0; i<batch; ++i) {
+            Id j=0;
+            while (j+1<lengths[i] && choices[i*width+j]==word[j]) ++j;
+            if (j>shared) { shared=j; match=i*width; }
+            if (shared+1==width) return false;
+        }
+        if (nodes.size()+width-1-shared>std::min<size_t>(limit,192)) return false;
+        for (Id j=0; j<width; ++j) {
+            choices.push_back(word[j]);
+            if (j<=shared) steps.push_back(steps[match+j]);
+            else steps.push_back(nodes.size()-1);
+            if (j<shared || j+1==width) continue;
+            nodes.push_back(word[j]);
+            parents.push_back(steps.back());
+            positions.push_back(positions[steps.back()]+1);
+        }
+        lengths.push_back(width);
+        ++batch;
+        return true;
+    }
 };

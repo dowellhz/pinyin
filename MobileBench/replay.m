@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
             putchar('\n');
         }
         free(line);
-        ranker.enabled = NO;
+        [ranker shutdown];
         return ferror(stdin) || ferror(stdout) ? 8 : 0;
     }
 }

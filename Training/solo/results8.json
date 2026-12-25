@@ -6,7 +6,70 @@
     "v1": "ceeb3a8def8ed00277063146121fe1ce152eba34006c23844a1c0c0ed188bad4",
     "v2": "e036febfb8f7bdf941f1637be127ff539ea95b937a4c2a27f4c6ab897138fc6c",
     "old": "47bd9786ca2c0e3407f775ffcf5aca0552437a71e031a926ea2038eef6659d6d",
-    "new": "8fd2fd680e437718a064cf89774e87eb00e872b3ecf75578e72214a8638ccc9b"
+    "new": "10eca0af0165f6308bc3f0969cd0ed2265a38f646e535407ad4284436690271b"
+  },
+  "post_training_replay": {
+    "step": "mark8+name8",
+    "original_int8_sha256": "8fd2fd680e437718a064cf89774e87eb00e872b3ecf75578e72214a8638ccc9b",
+    "runner_sha256": "8dea3d24fb1a620cab0eac8066341f5b741df7abfcca3c71436b7ce77b816198",
+    "fixed_pool_rows_excluding_long_clipped": 190654,
+    "long_clipped_rows": 15896,
+    "changed_score_rows": 2176,
+    "changed_top1_rows": 6,
+    "changed_top3_order_rows": 44,
+    "development_latency_and_typing_use_original": true,
+    "name_embedding_rows": 3,
+    "by_pool": {
+      "external": {
+        "changed_score_rows": 110,
+        "changed_top1_rows": 0,
+        "changed_top3_order_rows": 1,
+        "outside": 0
+      },
+      "general": {
+        "changed_score_rows": 342,
+        "changed_top1_rows": 1,
+        "changed_top3_order_rows": 4,
+        "outside": 0
+      },
+      "strict": {
+        "changed_score_rows": 333,
+        "changed_top1_rows": 1,
+        "changed_top3_order_rows": 8,
+        "outside": 0
+      },
+      "hom": {
+        "changed_score_rows": 504,
+        "changed_top1_rows": 0,
+        "changed_top3_order_rows": 1,
+        "outside": 0
+      },
+      "fresh": {
+        "changed_score_rows": 340,
+        "changed_top1_rows": 2,
+        "changed_top3_order_rows": 16,
+        "outside": 0
+      },
+      "punct": {
+        "changed_score_rows": 231,
+        "changed_top1_rows": 1,
+        "changed_top3_order_rows": 7,
+        "outside": 0
+      },
+      "long": {
+        "changed_score_rows": 316,
+        "changed_top1_rows": 1,
+        "changed_top3_order_rows": 7,
+        "outside": 0
+      },
+      "long_clipped": {
+        "changed_score_rows": 316,
+        "changed_top1_rows": 1,
+        "changed_top3_order_rows": 7,
+        "outside": 0
+      }
+    },
+    "pre_name_int8_sha256": "c0b887b8bd7e28b125460b8a5e7ed2f165a1b1acdbc9622c87ea43961ef535b0"
   },
   "development": {
     "join8": {
@@ -1182,39 +1245,39 @@
           "top3": 10101
         },
         "new": {
-          "top1": 9390,
+          "top1": 9391,
           "top3": 10172
         }
       },
       "new_minus": {
         "v1": {
           "wins": 316,
-          "losses": 310,
-          "pp": 0.037745,
+          "losses": 309,
+          "pp": 0.044036,
           "clusters": 14598,
           "cluster_ci95": [
-            -0.270268,
-            0.345759
+            -0.26373,
+            0.351802
           ]
         },
         "v2": {
           "wins": 314,
-          "losses": 316,
-          "pp": -0.012582,
+          "losses": 315,
+          "pp": -0.006291,
           "clusters": 14598,
           "cluster_ci95": [
-            -0.321587,
-            0.296423
+            -0.315049,
+            0.302467
           ]
         },
         "old": {
-          "wins": 485,
+          "wins": 486,
           "losses": 167,
-          "pp": 2.000503,
+          "pp": 2.006794,
           "clusters": 14598,
           "cluster_ci95": [
-            1.682619,
-            2.318388
+            1.688679,
+            2.32491
           ]
         }
       }
@@ -1238,39 +1301,39 @@
           "top3": 10101
         },
         "new": {
-          "top1": 9390,
+          "top1": 9391,
           "top3": 10172
         }
       },
       "new_minus": {
         "v1": {
           "wins": 311,
-          "losses": 292,
-          "pp": 0.119527,
+          "losses": 291,
+          "pp": 0.125818,
           "clusters": 14598,
           "cluster_ci95": [
-            -0.183753,
-            0.422806
+            -0.17721,
+            0.428846
           ]
         },
         "v2": {
           "wins": 322,
-          "losses": 293,
-          "pp": 0.182436,
+          "losses": 292,
+          "pp": 0.188727,
           "clusters": 14598,
           "cluster_ci95": [
-            -0.123328,
-            0.4882
+            -0.116787,
+            0.494241
           ]
         },
         "old": {
-          "wins": 485,
+          "wins": 486,
           "losses": 167,
-          "pp": 2.000503,
+          "pp": 2.006794,
           "clusters": 14598,
           "cluster_ci95": [
-            1.682619,
-            2.318388
+            1.688679,
+            2.32491
           ]
         }
       }

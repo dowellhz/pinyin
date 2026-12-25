@@ -140,6 +140,8 @@ static void vocabulary(Engine *engine,NSString *path) {
     assert([engine loadVocabulary:file error:&error] && engine.vocabularyCount==2);
     assert([[engine lookup:@"qpzs"].firstObject.text isEqual:@"轻拼助手"]);
     assert([[engine lookup:@"qingpinzhushou"].firstObject.text isEqual:@"轻拼助手"]);
+    assert([engine lookup:@"qingpinzhushou"].firstObject.customWord);
+    assert(![engine lookup:@"nihao"].firstObject.customWord);
     assert([@"错误\tcuo\n" writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     assert(![engine loadVocabulary:file error:&error] && error && engine.vocabularyCount==2);
     assert([[engine lookup:@"qpzs"].firstObject.text isEqual:@"轻拼助手"]);
