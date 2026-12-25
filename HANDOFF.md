@@ -1,85 +1,51 @@
 # 轻拼开发交接
 
-更新于 2026-12-25 22:21（北京时间）。**开发已暂停。带纠错模型的版本已发布。下一项工作是整理纠错流程，尚未改动正式源码。** 暂停时没有待完成的训练、评测、公证或上传任务。
+更新于 2026-12-25 23:32（北京时间）。**单模型纠错与简写简化版 v0.9.3（构建 16.4）已安装到本机并发布至 GitHub。** 当前没有待完成的训练、评测、公证或上传任务。
 
-## 当前可以交付的版本
+## 当前已交付版本
 
 | 项目 | 状态 |
 |---|---|
-| GitHub | [轻拼 v0.9.2](https://github.com/dowellhz/pinyin/releases/tag/v0.9.2) 已标为 Latest，构建号 **16.3** |
-| 发布源码 | 标签 `v0.9.2` 指向 [e9d6752](https://github.com/dowellhz/pinyin/commit/e9d67526a602a20c712e8d1a261e6feeaf8d83f8) |
-| 安装包 | [QingPin-Installer-0.9.2-arm64.zip](https://github.com/dowellhz/pinyin/releases/download/v0.9.2/QingPin-Installer-0.9.2-arm64.zip)，Apple Silicon，macOS 13 起。智能选词和模型纠错需要 macOS 13.4 起 |
+| GitHub | [轻拼 v0.9.3](https://github.com/dowellhz/pinyin/releases/tag/v0.9.3) 已标为 Latest，构建号 **16.4** |
+| 发布源码 | 标签 `v0.9.3` 指向 [1b00bbd](https://github.com/dowellhz/pinyin/commit/1b00bbd0af7823773c0c4a10c85ca8e3f5c51cd1) |
+| 安装包 | [QingPin-Installer-0.9.3-arm64.zip](https://github.com/dowellhz/pinyin/releases/download/v0.9.3/QingPin-Installer-0.9.3-arm64.zip)，Apple Silicon，macOS 13 起。智能选词和模型纠错需要 macOS 13.4 起 |
 | 验证 | 安装器与输入法均已签名、通过 Apple 公证并装订票据。从 GitHub 下载后比对文件、验证 Gatekeeper、初装、升级、旧进程退出、候选窗和纠错开关，均通过 |
-| 本机 | `~/Library/Input Methods/QingPin.app` 显示 **0.9.1（16.3）**，使用扩充词库。公开版显示 **0.9.2（16.3）**，使用精简词库。两边的主模型和纠错模型一致 |
+| 本机 | `~/Library/Input Methods/QingPin.app` 显示 **0.9.3（16.4）**，使用扩充词库。公开版显示 **0.9.3（16.4）**，使用精简词库。两边使用同一个 8M 中文模型与纯读音索引 |
 
-**本机已经有纠错功能。** 用公开安装包覆盖这台 Mac 会换成精简词库。其他 Mac 解压后双击「安装轻拼.app」，在「拼」菜单确认「智能选词」和「拼音纠错」已开启。可试 `woxiangcifan` →「我想吃饭」或 `jintiantqhenhao` →「今天天气很好」。切换到英文后直接输入字母和数字。
+**本机已升级为单模型 16.4 版本。** 用公开安装包覆盖这台 Mac 会换成精简词库。其他 Mac 解压后双击「安装轻拼.app」，在「拼」菜单确认「智能选词」和「拼音纠错」已开启。可试 `woxiangcifan` →「我想吃饭」、`woxiangchifna` →「我想吃饭」或 `jintiantqhenhao` →「今天天气很好」。切换到英文后直接输入字母和数字。
 
-ZIP 的 SHA-256 为 `76e87798976f7956d30336f745aa07b840a263fd3ae91a00998765f13d3fe00d`。从发布页下载 ZIP 和 [SHA256SUMS.txt](https://github.com/dowellhz/pinyin/releases/download/v0.9.2/SHA256SUMS.txt)，放在同一目录，在该目录中运行以下命令。
+ZIP 的 SHA-256 为 `3328fd86dd429886ad30168897db249e551af576722d51010f5493f005d1413a`。从发布页下载 ZIP 和 [SHA256SUMS.txt](https://github.com/dowellhz/pinyin/releases/download/v0.9.3/SHA256SUMS.txt)，放在同一目录，在该目录中运行以下命令。
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
-## 纠错和选词怎样配合
+## 单模型纠错与选词结构
 
-1. [Engine.m](Sources/Engine.m) 查全拼、简拼、混拼和短词索引，生成基础候选。基础纠错包括易混音、键盘编辑和二字词补充。关闭智能选词时，基础纠错仍可用。
-2. [SmartRanker.mm](Sources/SmartRanker.mm) 先结合上文给普通候选排序。判定上文足够明确时保留该判断。[按键模型](Sources/VariantChannel.hpp)估计输入类型和修正拼法，[拼写候选](Sources/VariantRanker.hpp)经词库和读音校验，再与[简写搜索](Sources/VariantSearch.hpp)结果一起用中文模型比较。关闭「拼音纠错」会同时禁用基础和模型的错拼修正，保留简拼、混拼。
-3. [Session.m](Sources/Session.m) 应用个人排序，手动置顶优先。常规排序同步等待上限 6 毫秒。若候选栏仍属于当前输入，60 毫秒内可补一次更新。继续打字、移动选择、提交或切换客户端应使旧结果失效。
-4. 上屏历史来自轻拼自己刚提交的内容，只在内存保存最近 64 个字符，模型取最近 20 个，空闲 15 秒后失效。终端里也能连续选词。长句首屏优先保留一个整句，再给可分段选的词和字。
+1. [Engine.m](Sources/Engine.m) 查全拼、简拼、混拼和短词索引，生成基础候选，并提供共享候选抽取函数 `QPCompleteCandidates`（与 [Training/variants/pool.m](Training/variants/pool.m) 共用）及无分配全拼最短路代价 `fullPathCost:length:`。基础纠错（近音、键盘、短词编辑）统一经 `insertRepair` 去重并正确消费尾字母。关闭智能选词时，基础纠错仍可用。
+2. [SmartRanker.mm](Sources/SmartRanker.mm) 先结合上文给普通候选排序；上文已明确区分同音词时保留上文结果。其余 3 到 40 位小写字母不再经过第二个神经网络：[VariantChannel.hpp](Sources/VariantChannel.hpp) 仅加载 120,657 字节的纯汉字读音索引 `QPRDG001`（421 个合法音节与多音字映射，0 模型参数）；[VariantRanker.hpp](Sources/VariantRanker.hpp) 用 64 位双向音节可达掩码和键盘邻键规则确定性提出单次编辑拼写，经词库最短路代价初筛后（合法全拼若已为高频直匹配整词则直接跳过，仅放行代价更优或接近的少量候选），连同 [VariantSearch.hpp](Sources/VariantSearch.hpp) 的确定性音节动态规划＋受读音约束束搜索结果，统一交由**同一个 7,905,280 参数中文 8M 模型**结合当前上文比较。
+3. [Session.m](Sources/Session.m) 应用个人排序，手动置顶优先。常规排序同步等待上限 6 毫秒；若候选栏仍属于当前输入，60 毫秒内可补一次更新。继续打字、移动选择、提交或切换客户端会使旧结果失效。
+4. **实际随包的模型**仅保留 7,905,280 参数的中文 8M（移除了 0.9.2 中 66,752 参数的卷积按键模型权重）。从 `pypinyin 0.55.0` 重新导出的 `variants.qpv`（`QPRDG001`，SHA-256 `8455acacddc26223db345b146370062f9e38b4a1a3f7d5dace8a08e30d089c32`）与公证包逐字节一致。复现方法见 [Training/variants/README.md](Training/variants/README.md)。
 
-**实际随包的模型**共 7,972,032 个参数。主模型沿用 7,905,280 参数的中文 8M，按键模型为 66,752 参数的六层卷积网络。按键模型已用 12 万组模拟按键和对应的正确全拼训练 16 轮，简拼、混拼、键盘错拼、易混音各 3 万组。发布权重在 [Training/weights](Training/weights)，运行资源在 [Resources/Smart](Resources/Smart)。从公开权重重新导出的 `variants.qpv` 与公证包逐字节相同。[训练和导出说明](Training/variants/README.md)可供复现。
+## 已测准确率（20,352 题主测基准）
 
-另做过中文模型续训，`rank-2` 在原有回归样例中把「小满月报」选错，因此正式版沿用原主模型。这些实验不能证明把两种任务放进同一个模型联合训练一定会降低准确率。
+公开版对照使用各版本自己的精简词库，空白上文、无个人记录，等待排序完成后按候选文字完全一致计分。右侧附本机扩充词库与搜狗（6.25.5）、百度（6.0.3）同题离线对照，不能作为公开版成绩。
 
-## 已测准确率
+| 类型 | 题数 | 0.9.1 精简 | 0.9.2 精简(双模型) | **0.9.3 精简(单模型)** | 本机 16.3(双模型) | **本机 16.4(单模型)** | 搜狗离线 | 百度离线 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 键盘错拼 | 2,995 | 507 | 1,289 | **1,401** | 1,329 | **1,462** | 973 | 1,510 |
+| 易混音 | 2,473 | 354 | 942 | **1,161** | 976 | **1,232** | 42 | 621 |
+| 简拼 | 2,942 | 411 | 481 | **479** | 481 | **479** | 345 | 446 |
+| 混拼 | 2,942 | 871 | 1,051 | **1,089** | 1,054 | **1,092** | 975 | 1,178 |
+| 多字全拼 | 5,000 | 3,102 | 3,108 | **3,108** | 3,341 | **3,338** | 2,901 | 3,111 |
+| 单字全拼 | 1,000 | 536 | 536 | **536** | 536 | **536** | 524 | 512 |
+| 后半段单独输入 | 3,000 | 1,793 | 1,792 | **1,782** | 1,813 | **1,802** | 1,669 | 1,748 |
 
-公开版对照共 20,352 题，17,761 种拼写。用各版本自己的精简词库，空白上文、无个人记录，等待排序完成后按候选文字完全一致计分。最后一列是本机扩充词库的独立结果，不能作为公开版成绩。
+收紧合法全拼词库门限后，本机 16.4 在 17,761 种测试拼写上的中位数耗时为 1.53 ms、P95 为 7.63 ms（与 16.3 的 7.48 ms 基本持平）。详细公开版结果见 [README](README.md#093-公开版准确率)。
 
-| 类型 | 题数 | 0.9.1 公开版首选 | 0.9.2 公开版首选 | 本机 16.3 首选 |
-|---|---:|---:|---:|---:|
-| 键盘错拼 | 2,995 | 507 | 1,289 | 1,329 |
-| 易混音 | 2,473 | 354 | 942 | 976 |
-| 简拼 | 2,942 | 411 | 481 | 481 |
-| 混拼 | 2,942 | 871 | 1,051 | 1,054 |
-| 多字全拼 | 5,000 | 3,102 | 3,108 | 3,341 |
-| 单字全拼 | 1,000 | 536 | 536 | 536 |
-| 后半段单独输入 | 3,000 | 1,793 | 1,792 | 1,813 |
+## 本机材料与备份
 
-公开版键盘错拼首选从 16.93% 升到 43.04%，易混音从 14.31% 升到 38.09%。长句布局调整后，多字全拼前八命中从 3,498 降至 3,342，后半段从 2,362 降至 2,264。后半段没有提供上文。合成错拼的比例不代表日常输入分布。详细结果见 [README](README.md#092-公开版准确率)。
-
-搜狗、百度的三方离线报告对应**轻拼本机 16.2**，在 `build/ime-lab/QingPin-16.2-comparison.html`。本次 0.9.2 发布只重跑了轻拼两个公开版本。三方评测方法和限制见本机 `AccuracyBench/README.md`。
-
-## 暂停位置和接手顺序
-
-已经在独立副本上完成 16,474 条开发样本的分项对照。以智能选词开启的 16.3 为基线，去掉全部传统纠错，首选少命中 **3,995** 条。单独去掉按键模型及其搜索，少命中 **597** 条。两项是不同实验，不能相加。单独去掉双处近音修正或只修复完整键串，首选分别多中 6 条和 5 条，但会损失部分可选结果或已有功能。尚未据此删除任何规则。
-
-**用户明确恢复工作后再执行以下步骤。**
-
-1. 先确认 `git status --short`。原开发机上还保留着 `AccuracyBench/`、`Experiments/MiniIME/`、`Training/solo/` 下的未提交评测改动和 `Tools/retain_backup.swift`。避免整树清理或把本机文件一并提交。
-2. 从下方 `$S/v25` 或标签 `v0.9.2` 的干净副本开始。先让 [Training/variants/pool.m](Training/variants/pool.m) 与运行时共用完整候选抽取逻辑，再统一 [Engine.m](Sources/Engine.m) 里的近音、键盘、短词去重及按键消耗。让按键模型专注提出拼写，词库统一查词，8M 统一比较，最后处理个人偏好。优先保持候选与按键行为一致。
-3. 如改动排序接口，同步检查 `Training/solo/engine.mm` 的两个 `rerank` 调用。目前它们比正式版函数签名少一个参数，独立回放工具还需编译核实。
-4. 固定两个版本的源码、词库、模型与题库后再开始对照。**等整轮全部跑完再改代码**。分别测精简和扩充词库、开关状态、全拼、简混拼、错拼、上屏历史和长句分段。用户关心首选、前三、前八准确率。额外核对候选实际消耗的拼音长度，避免选词后留下尾字母。
-5. **普通评测跳过用户指定的三个人名**，保留已有水印行为。当前 `Tests/run.sh` 会调用含对应检查的测试。参考本地 `$R/test-all.sh` 和 `$R/CheckSmart.m` 的过滤方式，在新副本生成对应测试。批量评测使用 `$P/bank16.py` 的 `safe` 和 `only` 过滤。不要拿发布存档目录直接测新源码。
-6. 先汇报差异和退步，再决定是否采用新实现。暂停期间保持本机安装、备份、GitHub 标签与发布包不变。
-
-## 本机材料位置
-
-以下是本机已有的工作目录，`build/` 中的中间产物未随仓库发布。相对路径以仓库根目录为起点。
-
-```sh
-R=build/release/0.9.2
-P=build/qp-train/short.bf5nkFRR/assessment16/page/official
-T="$P/train19"
-S="$T/simplify24"
-```
-
-| 路径 | 用途 |
-|---|---|
-| `$R/comparison.json`、`$R/compare.py` | 两个公开版的计分结果和回放脚本 |
-| `$R/tests.log`、`$R/notary.log`、`$R/download-verified.log` | 测试、公证和下载复验记录 |
-| `$T/native21/v2prev/graded.json` | 本机扩充版命中数。这里的 gain 和 loss 使用实验对照，不能直接当成与 16.2 的差值 |
-| `$S/grades.json`、`$S/grade24.py` | 各项开关的开发集对照和计分程序 |
-| `$S/orig`、`$S/v25`、`$S/test` | 依次为 16.3 冻结源码、刚复制且未修改的工作副本、含实验开关的测试副本。测试副本只供研究 |
-| `build/ime-lab/variants/`、`build/ime-lab/variant-model/` | 合成训练样本和实验权重。不要上传原始语料、评测答案、他方输入法资源或个人数据 |
-
-本机开发升级保留最近一份可回退的备份，当前为 16.2，位置记录在 `$T/native21/backup-path.txt`。个人库独立于应用包，更新时应验证原有记录延续。不要直接重跑旧安装或公证脚本。
+- 本机开发升级保留最近一份已核验回退备份，当前回退备份为 **16.3**，目录记录在 `build/release/0.9.3/local/backup-path.txt` 及 `~/Library/Application Support/QingPin/BackupPolicy.json`。
+- `build/release/0.9.3/` 保存了 0.9.3 的干净发布副本、公证日志 `notary.log`、GitHub 发布记录 `gh-release.json` 和下载复验日志 `download-verified.log`。
+- `build/qp-train/short.bf5nkFRR/assessment16/page/official/train19/simplify24/v25/eval/` 保存了 58,121 条内部固定对照评测与 91,178 条搜狗/百度三方盲测对照（`peers/peer_comparison.json`）。
+- 工作树中仍保留开发机原有的 `AccuracyBench/`、`Experiments/MiniIME/`、`Tools/retain_backup.swift` 及 `Training/solo/` 下未提交的本地研究文件，切勿整树清理或误提交。
