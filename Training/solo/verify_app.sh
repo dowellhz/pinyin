@@ -20,6 +20,7 @@ root=Path(sys.argv[1])
 if set(root.iterdir())!=set(standalone_files(root)):
     raise SystemExit("Unexpected native resources")
 PY
+mkdir -p build/qp-train/solo
 out=$(mktemp -d build/qp-train/solo/qa.XXXXXXXX)
 flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -Os -framework Cocoa -framework Carbon -lsqlite3)
 common=(Sources/{English,Learning,QuickText,WritingTask,Engine,Session}.m)

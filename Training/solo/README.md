@@ -126,7 +126,7 @@ python run/calibrate.py --train --run cal16 --source checkpoints/fit16/best.pt \
 
 ## 本机验证
 
-以下示例把检查点导出到私有目录，直接测试与输入法相同的原生实现，无需切换系统输入源或取得窗口焦点。
+首次克隆可直接按[公开权重的无界面测试](../MODEL.md#手动量化与构建)运行。以下历史对照示例把检查点导出到私有目录，直接测试与输入法相同的原生实现，无需切换系统输入源或取得窗口焦点。涉及水杉或 ORT 的对照工具需先按[公开测试步骤](COMPARISON_8M.md#复跑公开测试)准备 `build/smart` 下的参考权重和运行库。
 
 ```sh
 bash Training/solo/compile.sh

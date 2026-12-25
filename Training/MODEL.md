@@ -61,6 +61,14 @@ cmp Resources/Smart/lm.qpc build/reexport8/lm.qpc
 
 在 Apple Silicon Mac 上，`./build.sh` 构建默认版本，`./build.sh --independent-model build/demo8/Smart` 在独立目录中构建实验应用。两者都不会安装。默认构建会按 [Tools/smart.py](../Tools/smart.py) 中固定的摘要核对资源。
 
+可以使用下面的无界面测试验证导出的模型和实际应用。第一条命令直接检查模型。默认使用研究目录中的历史测试词库，首次克隆没有这份词库时，会根据公开词表生成索引，并打印本次索引的 SHA-256。最后一条命令使用刚构建的应用自带的权重、词库和编译对象。
+
+```sh
+bash Training/solo/check.sh build/reexport8
+./build.sh
+bash Training/solo/verify_app.sh build/QingPin.app
+```
+
 ## 结构与打分
 
 这是一个字级因果 Transformer，有 **7,905,280 个可训练参数**。6 层，每层宽度 256，4 个注意力头，前馈层宽度 1,024。采用前置层归一化、GELU、共享输入与输出嵌入、32 个可学习位置向量，超过第 32 个位置时沿用最后一个。词表包含 12,284 个汉字和 4 个控制符。上文取最近 20 个字符。

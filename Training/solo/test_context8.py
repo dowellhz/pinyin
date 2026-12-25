@@ -10,11 +10,25 @@ import unittest
 
 import numpy as np
 
-from . import boundary_data, boundary_fit, cached8, compare8, confusions, import_context, live8, paired8
+from . import boundary_data, boundary_fit, cached8, compare8, confusions, import_context, live8, long8, paired8
 from .pack_rank import CTX, START, WIDTH, record
 
 
 class BoundaryTests(unittest.TestCase):
+    def test_long_context_is_one_message(self):
+        short = "今天的天气晴朗，适合出去散步"
+        two = json.dumps([short, short])
+        self.assertEqual(list(long8.samples(two, "chat", random.Random(1))), [])
+        sentence = "清晨沿着河边的小路散步，许多小鸟还在远处树梢上轻声歌唱。"
+        original = json.dumps([sentence * 5])
+        records = list(long8.samples(original, "chat", random.Random(1)))
+        self.assertGreater(len(records), 0)
+        for left, right in records:
+            self.assertIn(left+right, sentence * 5)
+            self.assertTrue(21 <= len(left) <= 64)
+            self.assertTrue(2 <= len(right) <= 6)
+            self.assertRegex(right, r"^[一-鿿]+$")
+
     def test_extract(self):
         values = list(boundary_data.edges("春天到了，花儿开了!今天天气很好。"))
         self.assertEqual(values, [("春天到了", "，", "花儿开了"), ("花儿开了", "！", "今天天气很好")])

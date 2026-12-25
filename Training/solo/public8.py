@@ -17,7 +17,7 @@ import onnxruntime as ort
 from Tools import smart
 from . import cached8, paired8
 from .compare8 import EXTERNAL, REFERENCES, VOCAB, check, load, replay
-from .measure import LIB, MS, save, sha
+from .measure import LIB, MS, read, save, sha
 
 UPSTREAM = "metasequoiaime/chinese-ime-lm"
 REVISION = "b51c40196a962b1242addc0744b23ff945e75e93"
@@ -86,9 +86,57 @@ def run(out, download=False):
         print(subset, row["n"], {name:v["top1"] for name,v in row["models"].items()})
 
 
+def verify(out):
+    """Recompute the metrics from saved scores without executing any model."""
+    expected = read(Path(__file__).with_name("results8.json"))
+    pool = expected["fixed_pool"]["external"]
+    report = read(out/"report.json")
+    protocol = report["protocol"]
+    if any(stamp != EXTERNAL for stamp in (sha(POOL), protocol["input"], pool["pool_sha256"])):
+        raise ValueError("Public test pool checksum mismatch")
+    stamps = check({"v1": V1, "v2": MS, "new": smart.DEFAULT})
+    if stamps != protocol["models"] or any(
+            files.get("lm.qpc", files.get("lm_step.ort")) != expected["model_sha256"][name]
+            for name, files in stamps.items()):
+        raise ValueError("Model files differ from the public comparison")
+    trace = out/"traces.npz"
+    if sha(trace) != report["trace"]:
+        raise ValueError("Saved score checksum mismatch")
+    with np.load(trace, allow_pickle=False) as data:
+        if data["names"].tolist() != list(stamps):
+            raise ValueError("Unexpected model order")
+        counts = paired8.accuracy(load(POOL), list(stamps), data["scores"])
+    mismatches = []
+    for key, reference in [("all", pool), *pool["subsets"].items()]:
+        current, saved = counts[key], report["counts"][key]
+        if (any(current[k] != saved[k] for k in ("n", "base", "recall", "models"))
+                or current["n"] != reference["n"] or current["recall"] != reference["recall"]):
+            raise ValueError(f"Saved counts do not match the score trace for {key}")
+        for name, values in current["models"].items():
+            for metric in ("top1", "top3"):
+                want = reference["models"][name][metric]
+                if values[metric] != want:
+                    mismatches.append(f"{key}/{name}/{metric}: {values[metric]} vs {want}")
+        for name, values in current["paired"].items():
+            for metric in ("wins", "losses"):
+                if values[metric] != saved["paired"][name][metric]:
+                    raise ValueError(f"Saved pairs do not match the score trace for {key}")
+                want = reference["new_minus"][name][metric]
+                if values[metric] != want:
+                    mismatches.append(f"{key}/{name}/{metric}: {values[metric]} vs {want}")
+    if mismatches:
+        raise ValueError("Differences from results8.json (local vs recorded)\n" + "\n".join(mismatches))
+    print(f"Verified {pool['n']} rows and {len(pool['subsets'])} public subsets from the saved scores")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path, help="New directory for scores and metrics")
-    parser.add_argument("--download", action="store_true", help="Fetch pinned upstream files if absent")
+    parser.add_argument("output", type=Path, help="New score directory, or existing one with --verify")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--download", action="store_true", help="Fetch pinned upstream files if absent")
+    action.add_argument("--verify", action="store_true", help="Check previous scores against results8.json offline")
     args = parser.parse_args()
-    run(args.output, args.download)
+    if args.verify:
+        verify(args.output)
+    else:
+        run(args.output, args.download)
