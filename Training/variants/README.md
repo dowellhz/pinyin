@@ -13,7 +13,7 @@ cmp Resources/Smart/variants.qpv build/reproduce-reading/variants.qpv
 cmp Resources/Smart/model.json build/reproduce-reading/model.json
 ```
 
-导出文件 `variants.qpv`（`QPRDG001`，0 个模型参数）仅包含合法拼音音节表、按音节编号的汉字读音索引以及关联的 8M 模型与词表摘要，共 120,657 字节。构建检查见 [Tools/smart.py](../../Tools/smart.py)，运行流程见[设计说明](../../DESIGN.md#拼音纠错和简写展开)。发布版的[准确率对照](../../README.md#093-公开版准确率)用原生引擎回放。
+导出文件 `variants.qpv`（`QPRDG001`，0 个模型参数）仅包含合法拼音音节表、按音节编号的汉字读音索引以及关联的 8M 模型与词表摘要，共 120,657 字节。构建检查见 [Tools/smart.py](../../Tools/smart.py)，运行流程见[设计说明](../../DESIGN.md#拼音纠错和简写展开)。发布版的[准确率对照](../../README.md#离线准确率对比)用原生引擎回放。
 
 ## 数据来源
 
