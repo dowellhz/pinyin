@@ -3,6 +3,10 @@
 #import <Cocoa/Cocoa.h>
 #import <Security/Security.h>
 #import <sys/stat.h>
+#import <sys/xattr.h>
+
+static NSString *const bundleID = @"local.inputmethod.QingPin";
+static const char *const quarantine = "com.apple.quarantine";
 
 static NSURL *inputFolder(NSSearchPathDomainMask domain) {
     NSURL *library = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory
@@ -27,7 +31,7 @@ static BOOL isQingPin(NSURL *app) {
     if (lstat(app.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return NO;
     NSURL *info = [app URLByAppendingPathComponent:@"Contents/Info.plist"];
     NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL:info error:nil];
-    return [plist[@"CFBundleIdentifier"] isEqual:@"local.inputmethod.QingPin"] &&
+    return [plist[@"CFBundleIdentifier"] isEqual:bundleID] &&
            [plist[@"CFBundleExecutable"] isEqual:@"QingPin"];
 }
 
@@ -39,6 +43,63 @@ static BOOL validCopy(NSURL *app) {
     OSStatus result = SecStaticCodeCheckValidity(code, kSecCSStrictValidate, NULL);
     CFRelease(code);
     return result == errSecSuccess;
+}
+
+// Only a release signed with our Developer ID may lose its download flag. Any
+// other build keeps it, so Gatekeeper still decides whether that build can run.
+static BOOL isRelease(NSURL *app) {
+    NSString *text = @"anchor apple generic and identifier \"local.inputmethod.QingPin\" and "
+        "certificate 1[field.1.2.840.113635.100.6.2.6] exists and "
+        "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and "
+        "certificate leaf[subject.OU] = \"T84BKD53ZD\"";
+    SecRequirementRef requirement = NULL;
+    SecStaticCodeRef code = NULL;
+    BOOL valid = SecRequirementCreateWithString((__bridge CFStringRef)text, kSecCSDefaultFlags,
+                                                &requirement) == errSecSuccess &&
+        SecStaticCodeCreateWithPath((__bridge CFURLRef)app, kSecCSDefaultFlags, &code) == errSecSuccess &&
+        SecStaticCodeCheckValidity(code, kSecCSStrictValidate | kSecCSCheckNestedCode, requirement) == errSecSuccess;
+    if (code) CFRelease(code);
+    if (requirement) CFRelease(requirement);
+    return valid;
+}
+
+BOOL ClearQuarantine(NSURL *app) {
+    __block BOOL ok = YES;
+    BOOL (^clear)(NSURL *) = ^BOOL(NSURL *item) {
+        return removexattr(item.fileSystemRepresentation, quarantine, XATTR_NOFOLLOW) == 0 || errno == ENOATTR;
+    };
+    if (!clear(app)) ok = NO;
+    NSDirectoryEnumerator *items = [NSFileManager.defaultManager enumeratorAtURL:app
+        includingPropertiesForKeys:nil options:0 errorHandler:^BOOL(NSURL *url, NSError *error) {
+            (void)url; (void)error;
+            ok = NO;
+            return YES;
+        }];
+    for (NSURL *item in items) if (!clear(item)) ok = NO;
+    return items && ok;
+}
+
+static BOOL waitForExit(NSArray<NSRunningApplication *> *apps, NSTimeInterval timeout) {
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    for (;;) {
+        BOOL running = NO;
+        for (NSRunningApplication *app in apps) if (!app.terminated) running = YES;
+        if (!running) return YES;
+        if (limit.timeIntervalSinceNow <= 0) return NO;
+        // NSRunningApplication updates its state from the run loop.
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+}
+
+BOOL StopRunningApps(NSString *identifier, NSTimeInterval timeout) {
+    NSMutableArray<NSRunningApplication *> *apps = [NSMutableArray array];
+    // QingPin.app can run this installer itself and has the same bundle ID.
+    for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier])
+        if (app.processIdentifier != getpid()) [apps addObject:app];
+    for (NSRunningApplication *app in apps) [app terminate];
+    if (waitForExit(apps, timeout)) return YES;
+    for (NSRunningApplication *app in apps) if (!app.terminated) [app forceTerminate];
+    return waitForExit(apps, timeout);
 }
 
 // Stage on the destination volume. An incomplete or damaged copy must never
@@ -56,6 +117,11 @@ BOOL CopyQingPin(NSURL *source, NSURL *folder, BOOL replace, NSURL **backup, NSE
     @try {
         if (![fm copyItemAtURL:source toURL:staged error:error]) return NO;
         if (!validCopy(staged)) return fail(error, @"应用签名验证失败，原安装未更改。请重新下载轻拼。");
+        // macOS runs a quarantined app from a temporary path. There QingPin starts
+        // its installer instead of the input method, so typing stops working.
+        if (getxattr(staged.fileSystemRepresentation, quarantine, NULL, 0, 0, XATTR_NOFOLLOW) >= 0 &&
+            isRelease(staged) && !ClearQuarantine(staged))
+            return fail(error, @"无法清除下载隔离标记，原安装未更改。请重试。");
         struct stat st;
         if (lstat(dest.fileSystemRepresentation, &st) != 0)
             return [fm moveItemAtURL:staged toURL:dest error:error];
@@ -105,14 +171,20 @@ int RunQingPinInstaller(NSURL *source) {
         return 1;
     }
     BOOL keptBackup = backup && ![fm trashItemAtURL:backup resultingItemURL:nil error:nil];
+    // macOS keeps the old process across an update. It starts the new version
+    // when QingPin is next used.
+    BOOL stopped = StopRunningApps(bundleID, 3);
     BOOL enabled = RegisterQingPin(dest);
+    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL:
+        [dest URLByAppendingPathComponent:@"Contents/Info.plist"] error:nil];
+    NSString *installed = plist[@"CFBundleShortVersionString"] ?: version;
     NSString *details = enabled ?
         @"从菜单栏的输入法列表选择「轻拼」，输入 nhsj 并按空格即可试用。" :
         @"请打开「系统设置 → 键盘 → 文字输入 → 编辑」，点 ＋，在简体中文中添加「轻拼」。若未显示，请注销后重新登录。";
-    if (update && enabled)
-        details = [details stringByAppendingString:@"\n\n如果仍在使用旧版，请注销后重新登录。"];
+    if (!stopped)
+        details = [details stringByAppendingString:@"\n\n旧版仍在运行，请注销后重新登录以使用新版。"];
     if (keptBackup)
         details = [details stringByAppendingFormat:@"\n\n旧版备份保留在 %@。", backup.path];
-    prompt(enabled ? @"轻拼已安装并启用" : @"轻拼已安装，还需添加输入法", details, @"完成", NO);
+    prompt([NSString stringWithFormat:enabled ? @"轻拼 %@ 已安装并启用" : @"轻拼 %@ 已安装，还需添加输入法", installed], details, @"完成", NO);
     return 0;
 }

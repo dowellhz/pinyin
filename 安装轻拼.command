@@ -17,11 +17,13 @@ if [[ -e "$dest" ]]; then
     fi
     backup="$HOME/.Trash/QingPin-$(date +%Y%m%d-%H%M%S).app"
     mv "$dest" "$backup"
-    echo "旧版已移入废纸篓。请注销后重新登录以载入新版。"
+    echo "旧版已移入废纸篓。"
 fi
 ditto "$source_app" "$dest"
 codesign --verify --strict "$dest"
 echo "已安装到 $dest"
+# macOS keeps the old process across an update and starts the new one on next use.
+pkill -U "$UID" -x QingPin || true
 if build/register "$dest" && build/register --check; then
     echo "已启用。请从菜单栏的输入法列表选择「轻拼」。"
 else
