@@ -28,8 +28,7 @@ NAMES_8M = "3c4256519ca9e9d2753390d93f24b9ddb52969bb7984097918efcf5886aeaf9f"
 VOCAB_8M = "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289"
 PAIRS_8M = "51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"
 SHORT_WORDS = "e229500ea6a694635a2f05755d842b12709e36eaf57b2f53bebad25a54545a6e"
-CHANNEL = "a09a3ed18fc183c08251680514d375157c32bc6b66675e25ec52610362bfbe3f"
-VARIANTS = "7abf89bd32192b105c4fc2bbe0ca571ca5a37dd0331e6c73f8ab83d4cc3060ee"
+VARIANTS = "8455acacddc26223db345b146370062f9e38b4a1a3f7d5dace8a08e30d089c32"
 
 
 def fetch(relative, url, digest, offline=False):
@@ -94,13 +93,14 @@ def standalone_files(folder):
     spelling = source / "variants.qpv"
     if "variants" in meta or spelling.exists():
         if (graph != "lm.qpc" or meta["size"] != "8m" or meta.get("quantization") != INT8
-                or meta.get("variants_parameters") != 66752 or not spelling.is_file()
+                or meta.get("variants_parameters") not in (0, 66752) or not spelling.is_file()
                 or not 0 < spelling.stat().st_size <= 1024 * 1024):
-            raise ValueError("Missing or invalid spelling model")
+            raise ValueError("Missing or invalid spelling resource")
         data = spelling.read_bytes()
-        binding = b"QPVAR001" + bytes.fromhex(meta["graph"] + meta["vocabulary"])
+        tag = b"QPRDG001" if meta.get("variants_parameters") == 0 else b"QPVAR001"
+        binding = tag + bytes.fromhex(meta["graph"] + meta["vocabulary"])
         if not data.startswith(binding) or hashlib.sha256(data).hexdigest() != meta.get("variants"):
-            raise ValueError("Mismatched spelling model")
+            raise ValueError("Mismatched spelling resource")
         paths.append(spelling)
     if not all(path.is_file() for path in paths):
         raise ValueError("Missing model attribution or resource")
@@ -121,8 +121,8 @@ def default_files(folder):
             meta.get("graph"), meta.get("vocabulary")) != (
             "8m", 7905280, INT8, GRAPH_8M, VOCAB_8M):
         raise ValueError("Expected the pinned QingPin 8M INT8 export")
-    if (meta.get("variants"), meta.get("variants_source")) != (VARIANTS, CHANNEL):
-        raise ValueError("Expected the pinned QingPin spelling model")
+    if (meta.get("variants"), meta.get("variants_parameters")) != (VARIANTS, 0) or "variants_source" in meta:
+        raise ValueError("Expected the pinned QingPin reading index")
     if set(folder.iterdir()) != set(files):
         raise ValueError("Unexpected files in the default model directory")
     return files

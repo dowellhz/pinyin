@@ -28,6 +28,12 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 FOUNDATION_EXPORT NSArray<Candidate *> *QPCandidatesForDisplay(NSArray<Candidate *> *ranked,
                                                               NSUInteger inputLength);
 
+@class Engine;
+// Extract unique complete Hanzi candidates shared by runtime and offline tools.
+FOUNDATION_EXPORT NSArray<NSString *> *QPCompleteCandidates(Engine *engine, NSString *input,
+                                                            NSArray<Candidate *> *items,
+                                                            NSUInteger limit);
+
 @interface Engine : NSObject
 @property(nonatomic) BOOL disableCorrections;
 @property(nonatomic) BOOL disableEnglish;
@@ -36,6 +42,8 @@ FOUNDATION_EXPORT NSArray<Candidate *> *QPCandidatesForDisplay(NSArray<Candidate
 - (BOOL)loadVocabulary:(NSURL *)file error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger vocabularyCount;
 - (NSArray<Candidate *> *)lookup:(NSString *)input;
+// Fast full-pinyin Viterbi path cost without allocating candidates. Returns INT_MAX if unparseable.
+- (int)fullPathCost:(const char *)key length:(int)length;
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input;
 // Costs are the decoder's excess cost over its best path, in hundredths
 // of a log unit. They are useful only within the same full spelling.

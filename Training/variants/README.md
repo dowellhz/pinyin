@@ -1,21 +1,19 @@
-# 轻拼拼音纠错与简写模型
+# 轻拼拼音纠错、简写与读音索引
 
-本目录把原始拼音、正确全拼和目标中文分开保留。先学习如何修改拼音，再比较中文候选。0.9.2（构建 16.3）采用第 16 轮按键模型和 0.9.1 的中文 8M 权重。续训中文模型的 `rank-2` 仅用于对照实验，未随包发布。输入法在本机推理，无需 Python、训练数据或网络连接。
+0.9.3（构建 16.4）已将运行时简化为**单模型结构**：由确定性音节/键盘单次编辑候选、词库最短路初筛与原有的 7,905,280 参数中文 8M 模型统一比较，简拼与混拼使用确定性音节动态规划加 8M 受约束束搜索，不再打包或运行第二个神经网络。本目录保留合成变体生成、读音索引导出及历史对照实验代码。输入法在本机推理，无需 Python、训练数据或网络连接。
 
-## 从公开权重导出
+## 导出纯读音索引
 
-在仓库根目录运行，使用 Python 3.12、pypinyin 0.55.0、NumPy、PyTorch 和 safetensors。导出目录必须尚不存在。
+在仓库根目录运行，使用 Python 3.12 与 pypinyin 0.55.0（无需 PyTorch 或第二模型权重）。导出目录必须尚不存在。
 
 ```bash
-export PYTHONPATH="$PWD/Training:$PWD"
-python -m unittest discover -s Training/variants
-python Training/variants/native_export.py --native Resources/Smart \
-  --channel Training/weights/qingpin-channel.safetensors --out build/reproduce-channel
-cmp Resources/Smart/variants.qpv build/reproduce-channel/variants.qpv
-cmp Resources/Smart/model.json build/reproduce-channel/model.json
+export PYTHONPATH="$PWD/Training/variants:$PWD/Training:$PWD"
+python Training/variants/native_export.py --native Resources/Smart --out build/reproduce-reading
+cmp Resources/Smart/variants.qpv build/reproduce-reading/variants.qpv
+cmp Resources/Smart/model.json build/reproduce-reading/model.json
 ```
 
-按键模型共有 66,752 个参数。导出文件 `variants.qpv` 包含计算权重、按音节编号的读音索引和关联的 8M 模型、词表摘要，共 387,665 字节。构建检查见 [Tools/smart.py](../../Tools/smart.py)，运行流程见[设计说明](../../DESIGN.md#拼音纠错和简写展开)。发布版的[准确率对照](../../README.md#092-公开版准确率)用原生引擎回放。
+导出文件 `variants.qpv`（`QPRDG001`，0 个模型参数）仅包含合法拼音音节表、按音节编号的汉字读音索引以及关联的 8M 模型与词表摘要，共 120,657 字节。构建检查见 [Tools/smart.py](../../Tools/smart.py)，运行流程见[设计说明](../../DESIGN.md#拼音纠错和简写展开)。发布版的[准确率对照](../../README.md#093-公开版准确率)用原生引擎回放。
 
 ## 数据来源
 

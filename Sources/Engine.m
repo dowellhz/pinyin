@@ -35,6 +35,33 @@ NSArray<Candidate *> *QPCandidatesForDisplay(NSArray<Candidate *> *ranked, NSUIn
     return result;
 }
 
+static BOOL isHanPoolText(NSString *s) {
+    if (!s.length || s.length > 12) return NO;
+    for (NSUInteger i = 0; i < s.length; ++i) {
+        unichar ch = [s characterAtIndex:i];
+        if (ch < 0x4e00 || ch > 0x9fff) return NO;
+    }
+    return YES;
+}
+
+NSArray<NSString *> *QPCompleteCandidates(Engine *engine, NSString *input,
+                                          NSArray<Candidate *> *items, NSUInteger limit) {
+    NSMutableOrderedSet<NSString *> *unique = [NSMutableOrderedSet orderedSet];
+    for (Candidate *c in items) {
+        if (c.consumed == input.length && !c.personalName && isHanPoolText(c.text))
+            [unique addObject:c.text];
+        if (unique.count >= limit) break;
+    }
+    if (unique.count < limit && items.firstObject.consumed == input.length &&
+        items.firstObject.sentencePrefixLength) {
+        for (NSString *s in [engine sentenceAlternatives:input]) {
+            if (isHanPoolText(s)) [unique addObject:s];
+            if (unique.count >= limit) break;
+        }
+    }
+    return unique.array;
+}
+
 // See Tools/lexicon.py. Both macOS architectures are little-endian.
 // Unaligned fields are read from packed records in the mapped file.
 typedef struct __attribute__((packed)) {
@@ -356,6 +383,13 @@ static NSString *sentence(const Path *path, int end) {
     }
 }
 
+- (int)fullPathCost:(const char *)key length:(int)n {
+    if (n <= 0 || n > MaxInput) return INT_MAX;
+    Path path = {0};
+    [self decode:&path key:key length:n breaks:0];
+    return path.best[n] ? path.costs[n] : INT_MAX;
+}
+
 static uint64_t boundaries(const Path *path, int n) {
     uint64_t cuts = 1ULL << n;
     for (int end = n; end; end = path->prev[end])
@@ -622,6 +656,26 @@ static const Rule rules[] = {
     best->homophoneIndex = path.tail.start;
 }
 
+// Unified deduplication and consumed-length handling for repair candidates.
+// Replaces an existing matching candidate only when the repair consumes an
+// extra trailing key (nasal g or repeated letter) or promotes an existing repair.
+static BOOL insertRepair(NSMutableArray<Candidate *> *out, Candidate *choice, NSUInteger slot,
+                         BOOL replaceTrailing, BOOL replaceCorrected) {
+    for (NSUInteger i = 0; i < out.count; ++i) {
+        Candidate *item = out[i];
+        if (![item.text isEqual:choice.text]) continue;
+        if (item == out.firstObject && item.consumed == choice.consumed) return NO;
+        BOOL canReplace = (replaceTrailing && item.consumed + 1 == choice.consumed) ||
+                          (replaceCorrected && item.corrected);
+        if (!canReplace) return NO;
+        [out removeObjectAtIndex:i];
+        break;
+    }
+    choice.corrected = YES;
+    [out insertObject:choice atIndex:MIN(slot, out.count)];
+    return YES;
+}
+
 // A repair still has homophones. Offer one close alternative on the first
 // page, without replacing a literal choice or duplicating a prefix.
 static void addRepairReading(NSMutableArray<Candidate *> *out, NSString *text, int used) {
@@ -701,17 +755,7 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
     }
     if (!best.text.length) return;
     if (!best.single && path->best[n] && best.score > path->costs[n]+375) return;
-    // A terminal nasal repair (e.g. pian + g) can already exist as a
-    // partial prefix. Selecting the repaired word must consume the extra g.
-    for (NSUInteger i=0; i<out.count; ++i) {
-        Candidate *item=out[i];
-        if (![item.text isEqual:best.text]) continue;
-        if (!best.wholeWord || item.consumed+1!=(NSUInteger)used || key[n-1]!='g' || breaks) return;
-        [out removeObjectAtIndex:i];
-        break;
-    }
     Candidate *choice = [Candidate new];
-    choice.corrected=YES;
     choice.text = best.text;
     choice.consumed = used;
     NSUInteger slot = 0;
@@ -728,7 +772,10 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
         slot = !best.single && best.score <= path->costs[n]+100 ? 1 : PageSize-1;
         while (slot > 1 && (slot > out.count || out[slot-1].consumed != (NSUInteger)used)) --slot;
     }
-    [out insertObject:choice atIndex:MIN(slot,out.count)];
+    // A terminal nasal repair (e.g. pian + g) can already exist as a
+    // partial prefix. Selecting the repaired word must consume the extra g.
+    BOOL trailingG = best.wholeWord && key[n-1] == 'g' && !breaks;
+    if (!insertRepair(out, choice, slot, trailingG, NO)) return;
     if (![choice.text isEqual:best.text]) addRepairReading(out,best.text,used);
     else if (best.wholeWord && slot<=1)
         [self addHomophone:best.homophoneIndex used:used into:out];
@@ -816,9 +863,7 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
     NSString *prefix=sentence(path,bestStart);
     NSString *suffix=bestEnd<n ? [self exactChinese:@(key+bestEnd)] : @"";
     NSString *text=[NSString stringWithFormat:@"%@%@%@",prefix,word(winner),suffix];
-    for (Candidate *c in out) if ([c.text isEqual:text]) return;
     Candidate *choice=[Candidate new];
-    choice.corrected=YES;
     choice.text=text;
     choice.consumed=n;
     BOOL whole=!bestStart && bestEnd==n;
@@ -828,7 +873,7 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
         preferLiteral(&_short, literal, KeyboardPenalty, winner, choice, out)) promote = NO;
     // Keep a good literal or abbreviation, and any strong phonetic fix.
     NSUInteger slot=promote && out.count && ![self frequentWord:key length:n] ? 0 : 1;
-    [out insertObject:choice atIndex:MIN(slot,out.count)];
+    if (!insertRepair(out, choice, slot, NO, NO)) return;
     if (![choice.text isEqual:text]) addRepairReading(out,text,n);
     else if (whole) [self addHomophone:[self firstIndex:winner->data length:winner->keySize] used:n into:out];
 }
@@ -855,24 +900,14 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
         BOOL promote = !i && !full && !correction && found.scores[i] >= PairFloor;
         if (added && (full || correction) && out.count >= PageSize &&
             out[PageSize-1].consumed == (NSUInteger)n) break;
-        NSString *text = shortText(found.items[i]);
-        Candidate *match = nil;
-        for (Candidate *item in out) if ([item.text isEqual:text]) { match = item; break; }
-        if (match) {
-            if (match == first && complete) continue;
-            // Consume a repeated last key together with the word. Keep
-            // other partial matches available for stepwise selection.
-            BOOL repeat = key[n-1] == key[n-2] && match.consumed+1 == (NSUInteger)n;
-            if (!promote || (!match.corrected && !repeat)) continue;
-            [out removeObjectIdenticalTo:match];
-        } else {
-            match = [Candidate new];
-            match.text = text;
-        }
-        match.corrected = YES;
-        match.consumed = n;
-        NSUInteger slot = promote ? 0 : MIN((NSUInteger)(5+added),out.count);
-        [out insertObject:match atIndex:slot];
+        Candidate *choice = [Candidate new];
+        choice.text = shortText(found.items[i]);
+        choice.consumed = n;
+        NSUInteger slot = promote ? 0 : (NSUInteger)(5+added);
+        // Consume a repeated last key together with the word. Keep
+        // other partial matches available for stepwise selection.
+        BOOL repeat = promote && key[n-1] == key[n-2];
+        if (!insertRepair(out, choice, slot, repeat, promote)) continue;
         ++added;
     }
 }

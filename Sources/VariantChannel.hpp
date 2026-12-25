@@ -1,18 +1,17 @@
 #pragma once
 #import "Engine.h"
 #include "NativeRanker.hpp"
+#include <array>
 #include <map>
-#include <numeric>
 #include <set>
 
-// Optional QPVAR001. This network sees only the letters of the current
-// composition. All model and dictionary access runs on the ranker's worker.
+// Pure pronunciation index (no second neural network). Reads the syllable and
+// Hanzi reading table and precomputes the 8M LM's context-free root state once.
 namespace qp_variant {
 using namespace qp_native;
 using Key=std::string;
-using Proposal=std::pair<Key,double>;
-using Options=std::vector<Proposal>;
-constexpr size_t dim=48, actions=54, classes=405, maxLetters=40, cutoff=6000;
+constexpr size_t classes=405, maxLetters=40, cutoff=6000;
+constexpr size_t legacyChannelParams=66752;
 constexpr unsigned hanStart=0x4e00, hanEnd=0xa000;
 
 inline bool digraph(const Key &s) {
@@ -20,12 +19,20 @@ inline bool digraph(const Key &s) {
 }
 
 inline void check(bool ok) {
-    if (!ok) throw std::runtime_error("Invalid QingPin spelling model");
+    if (!ok) throw std::runtime_error("Invalid QingPin reading index");
+}
+
+inline uint32_t encodeSyllable(const char *s,size_t len) {
+    uint32_t code=0;
+    for (size_t i=0;i<len;i++) code=(code<<5)|uint32_t(s[i]-'a'+1);
+    return code;
 }
 
 struct Readings {
     std::vector<Key> syllables{""};
     std::set<Key> legal;
+    std::vector<uint32_t> legalCodes;
+    std::array<bool,26> validInitial{};
     std::map<Key,std::vector<uint16_t>> tokens;
     std::array<unichar,cutoff> chars{};
     // The start symbol is independent of input. Compute its logits and
@@ -34,6 +41,48 @@ struct Readings {
     Floats rootScores;
     std::vector<uint32_t> start;
     std::vector<uint16_t> ids;
+
+    bool isLegalCode(uint32_t code) const {
+        return std::binary_search(legalCodes.begin(),legalCodes.end(),code);
+    }
+
+    // Fast 64-bit bitmask reachability for up to 40 letters.
+    bool canParse(const char *s,size_t n) const {
+        if (!n || n>MaxInput) return false;
+        uint64_t reach=1;
+        for (size_t i=0;i<n;i++) {
+            if (!((reach>>i)&1)) continue;
+            uint32_t code=0;
+            for (size_t j=i;j<n && j<i+6;j++) {
+                code=(code<<5)|uint32_t(s[j]-'a'+1);
+                if (isLegalCode(code)) reach|=1ULL<<(j+1);
+            }
+        }
+        return (reach>>n)&1;
+    }
+
+    void reachMasks(const char *s,size_t n,uint64_t &left,uint64_t &right) const {
+        left=1;
+        for (size_t i=0;i<n;i++) {
+            if (!((left>>i)&1)) continue;
+            uint32_t code=0;
+            for (size_t j=i;j<n && j<i+6;j++) {
+                code=(code<<5)|uint32_t(s[j]-'a'+1);
+                if (isLegalCode(code)) left|=1ULL<<(j+1);
+            }
+        }
+        right=1ULL<<n;
+        for (size_t i=n;i--;) {
+            uint32_t code=0;
+            for (size_t j=i;j<n && j<i+6;j++) {
+                code=(code<<5)|uint32_t(s[j]-'a'+1);
+                if (((right>>(j+1))&1) && isLegalCode(code)) {
+                    right|=1ULL<<i;
+                    break;
+                }
+            }
+        }
+    }
 
     void prepare(Model &net) {
         Tree root;
@@ -47,12 +96,19 @@ struct Readings {
         auto number=[&]() { uint16_t v; src.get(&v,2); return v; };
         const auto count=number(), total=number();
         check(classes-1<=count && count<=total && total<=512);
+        legalCodes.reserve(count);
         for (unsigned i=1;i<=total;i++) {
             char value[7]; src.get(value,7);
-            check(!value[6] && value[0] && std::strspn(value,"abcdefghijklmnopqrstuvwxyz")==std::strlen(value));
-            syllables.emplace_back(value);
-            if (i<=count) check(legal.insert(value).second);
+            const size_t len=std::strlen(value);
+            check(!value[6] && len && std::strspn(value,"abcdefghijklmnopqrstuvwxyz")==len);
+            syllables.emplace_back(value,len);
+            if (i<=count) {
+                check(legal.insert(syllables.back()).second);
+                legalCodes.push_back(encodeSyllable(value,len));
+                if (len>1) validInitial[value[0]-'a']=true;
+            }
         }
+        std::sort(legalCodes.begin(),legalCodes.end());
         start.reserve(hanEnd-hanStart+1);
         ids.reserve(32768);
         for (unsigned ch=hanStart;ch<hanEnd;ch++) {
@@ -114,184 +170,32 @@ struct Readings {
     }
 };
 
-struct Linear {
-    Floats w,b;
-    void read(Reader &src,size_t in,size_t out) {
-        w=src.numbers(in*out);
-        b=src.numbers(out);
-    }
-    void run(const float *x,size_t n,float *y) const {
-        int out=int(b.size()),in=int(w.size()/out);
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        cblas_sgemm(CblasRowMajor,CblasNoTrans,CblasNoTrans,int(n),out,in,1.f,x,in,w.data(),out,0.f,y,out);
-#pragma clang diagnostic pop
-        for (size_t i=0;i<n;i++,y+=out)
-            for (int j=0;j<out;j++) y[j]+=b[j];
-    }
-};
-
-struct Block {
-    Norm norm;
-    Linear conv;
-    void run(Floats &x,size_t n,size_t dilation,Floats &tmp,Floats &taps) const {
-        norm.apply(n,x.data(),tmp.data());
-        for (size_t i=0;i<n;i++) {
-            float *dest=taps.data()+3*i*dim;
-            if (i>=dilation) std::copy_n(tmp.data()+(i-dilation)*dim,dim,dest);
-            else std::fill_n(dest,dim,0.f);
-            std::copy_n(tmp.data()+i*dim,dim,dest+dim);
-            if (i+dilation<n) std::copy_n(tmp.data()+(i+dilation)*dim,dim,dest+2*dim);
-            else std::fill_n(dest+2*dim,dim,0.f);
-        }
-        conv.run(taps.data(),n,tmp.data());
-        for (size_t i=0;i<n*dim;i++) {
-            const float z=tmp[i];
-            x[i]+=.5f*z*(1.f+std::erf(z*.7071067812f));
-        }
-    }
-};
-
-inline void softmax(float *v,size_t n) {
-    const float peak=*std::max_element(v,v+n);
-    float sum=0;
-    for (size_t i=0;i<n;i++) sum+=(v[i]=std::exp(v[i]-peak));
-    check(sum>0 && std::isfinite(sum));
-    for (size_t i=0;i<n;i++) v[i]/=sum;
-}
-
-inline std::vector<size_t> top(const float *values,size_t n,size_t keep) {
-    std::vector<size_t> ids(n);
-    std::iota(ids.begin(),ids.end(),0);
-    std::partial_sort(ids.begin(),ids.begin()+keep,ids.end(),[&](size_t a,size_t b) {
-        return values[a]>values[b] || (values[a]==values[b] && a<b);
-    });
-    ids.resize(keep);
-    return ids;
-}
-
-inline Options best(const std::map<Key,double> &pool,size_t limit) {
-    Options items(pool.begin(),pool.end());
-    limit=std::min(limit,items.size());
-    std::partial_sort(items.begin(),items.begin()+limit,items.end(),[](const Proposal &a,const Proposal &b) {
-        return a.second>b.second || (a.second==b.second && a.first<b.first);
-    });
-    items.resize(limit);
-    return items;
-}
-
-struct Prediction {
-    float modes[5]{};
-    Floats state,copy;
-    Options edits,expansions;
-    double abbr() const { return double(modes[1])+modes[2]; }
-    double error() const { return double(modes[3])+modes[4]; }
-};
-
 struct Channel {
-    Floats embedding;
-    std::array<Block,6> blocks;
-    Norm norm;
-    Linear kind,repair,expand;
     Readings index;
 
     Channel(NSData *data,NSDictionary *meta,const Model &model) {
         check(data.length<1024*1024 && model.d==256 && !model.four &&
-              [meta[@"variants"] isEqual:checksum(data)] && [meta[@"variants_parameters"] isEqual:@66752]);
+              [meta[@"variants"] isEqual:checksum(data)]);
         Reader src(data);
         char magic[8]; src.get(magic,8);
-        check(!std::memcmp(magic,"QPVAR001",8));
+        const bool legacy=!std::memcmp(magic,"QPVAR001",8);
+        const bool tableOnly=!std::memcmp(magic,"QPRDG001",8);
+        check(legacy || tableOnly);
         for (NSString *key in @[@"graph",@"vocabulary"]) {
             uint8_t bytes[32]; src.get(bytes,sizeof(bytes));
             NSMutableString *hash=[NSMutableString stringWithCapacity:64];
             for (auto b:bytes) [hash appendFormat:@"%02x",b];
             check([meta[key] isEqual:hash]);
         }
-        embedding=src.numbers(28*dim);
-        for (auto &block:blocks) {
-            block.norm.read(src,dim);
-            block.conv.read(src,3*dim,dim);
+        if (legacy) {
+            // Skip legacy Conv1d weights; no second neural model is loaded or run.
+            const size_t skip=legacyChannelParams*sizeof(float);
+            check(src.left>=skip);
+            src.data+=skip;
+            src.left-=skip;
         }
-        norm.read(src,dim);
-        kind.read(src,dim*2,5);
-        repair.read(src,dim,actions);
-        expand.read(src,dim,classes);
         index.read(src,model);
         check(!src.left);
-    }
-
-    Prediction classify(const Key &key) const {
-        check(key.size()>=3 && key.size()<=maxLetters && key.find_first_not_of("abcdefghijklmnopqrstuvwxyz")==Key::npos);
-        const size_t n=key.size()+1;
-        Floats x(n*dim),tmp(n*dim),taps(n*dim*3);
-        for (size_t i=0;i<n;i++) {
-            size_t id=i==key.size() ? 27 : size_t(key[i]-'a'+1);
-            std::copy_n(embedding.data()+id*dim,dim,x.data()+i*dim);
-        }
-        static constexpr size_t dilations[]={1,1,2,4,2,1};
-        for (size_t i=0;i<blocks.size();i++) blocks[i].run(x,n,dilations[i],tmp,taps);
-        norm.apply(n,x.data(),tmp.data());
-        float pooled[dim*2]{};
-        std::copy_n(tmp.data(),dim,pooled+dim);
-        for (size_t i=0;i<n;i++) for (size_t j=0;j<dim;j++) {
-            pooled[j]+=tmp[i*dim+j];
-            pooled[j+dim]=std::max(pooled[j+dim],tmp[i*dim+j]);
-        }
-        for (size_t j=0;j<dim;j++) pooled[j]/=n;
-        Prediction p;
-        kind.run(pooled,1,p.modes);
-        softmax(p.modes,5);
-        p.state=std::move(tmp);
-        return p;
-    }
-
-    void repairs(const Key &key,Prediction &p) const {
-        size_t n=key.size()+1;
-        Floats values(n*actions);
-        repair.run(p.state.data(),n,values.data());
-        softmax(values.data(),values.size());
-        std::map<Key,double> pool;
-        for (size_t label:top(values.data(),values.size(),20)) {
-            size_t at=label/actions,op=label%actions;
-            Key s=key;
-            if (op==0 && at<key.size()) s.erase(at,1);
-            else if (op==1 && at+1<key.size()) std::swap(s[at],s[at+1]);
-            else if (op>=2 && op<28) s.insert(at,1,char('a'+op-2));
-            else if (op>=28 && at<key.size()) s[at]=char('a'+op-28);
-            if (s!=key && s.size()>=2 && s.size()<=MaxInput) pool[s]+=values[label];
-        }
-        p.edits=best(pool,3);
-    }
-
-    void expansions(const Key &key,Prediction &p) const {
-        Floats values(key.size()*classes);
-        expand.run(p.state.data(),key.size(),values.data());
-        Options beam{{"",0.}};
-        for (size_t i=0;i<key.size();i++) {
-            auto row=values.data()+i*classes;
-            softmax(row,classes);
-            p.copy.push_back(row[0]);
-            if (beam.empty()) continue;
-            std::map<Key,double> pool;
-            for (size_t label:top(row,classes,10)) {
-                const Key &part=label ? index.syllables[label] : key.substr(i,1);
-                const bool joined=i && digraph(part) && !key.compare(i-1,2,part,0,2);
-                if (!row[label] || (!joined && part[0]!=key[i])) continue;
-                for (const auto &[prefix,total]:beam) {
-                    if (joined && (prefix.empty() || prefix.back()!=part[0])) continue;
-                    auto s=prefix+part.substr(joined ? 1 : 0);
-                    if (s.size()>MaxInput) continue;
-                    double score=total+std::log(double(row[label]));
-                    auto found=pool.emplace(s,score);
-                    if (!found.second) found.first->second=std::max(found.first->second,score);
-                }
-            }
-            beam=best(pool,6);
-        }
-        for (const auto &[s,score]:beam) {
-            if (s!=key) p.expansions.emplace_back(s,std::exp(score));
-            if (p.expansions.size()==3) break;
-        }
     }
 };
 } // namespace qp_variant

@@ -1,44 +1,50 @@
 #pragma once
 #include "VariantChannel.hpp"
 
-// Match the training decoder's segmentation and width constraints. LM inputs
-// are the actual prefix tokens, with no target text or global text history.
+// Deterministic syllable/initial segmentation paired with the 8M LM's
+// constrained beam search. No second neural network is used.
 namespace qp_variant {
 using Parts=std::vector<Key>;
 using Path=std::pair<double,Parts>;
 constexpr size_t beamWidth=12, maxParts=8;
 
-inline std::vector<Path> segments(const Key &key,const Prediction &p,const Readings &index) {
-    if (key.size()>35 || p.abbr()<=.75 || key.size()!=p.copy.size()) return {};
+inline std::vector<Path> segments(const Key &key,const Readings &index) {
+    if (key.size()<3 || key.size()>35) return {};
     std::vector<std::vector<Path>> paths(key.size()+1);
     paths[0].emplace_back(0.,Parts{});
-    auto logProb=[](double x) { return std::log(std::max(1e-6,x)); };
     for (size_t i=0;i<key.size();i++) {
         auto &heads=paths[i];
         if (heads.empty()) continue;
         std::sort(heads.rbegin(),heads.rend());
         if (heads.size()>10) heads.resize(10);
-        double literal=0.;
+        uint32_t code=0;
         for (size_t j=i;j<std::min(i+6,key.size());j++) {
-            auto append=[&](const Key &label,double bias) {
+            code=(code<<5)|uint32_t(key[j]-'a'+1);
+            const size_t len=j+1-i;
+            auto append=[&](const Key &label,double reward) {
                 for (const auto &[score,prev]:heads) {
                     if (prev.size()>=maxParts) continue;
-                    auto &next=paths[j+1].emplace_back(score+bias,prev);
+                    auto &next=paths[j+1].emplace_back(score+reward,prev);
                     next.second.push_back(label);
                 }
             };
-            const Key part=key.substr(i,j+1-i);
-            literal+=logProb(p.copy[j]);
-            if (index.legal.count(part)) append(part,literal);
-            if (j==i || (j==i+1 && digraph(part)))
-                append("*"+part,logProb(1.-p.copy[j])+(j>i ? logProb(p.copy[i]) : 0.));
+            if (index.isLegalCode(code)) {
+                // Full syllables are strongly preferred over splitting into initials.
+                const double reward=(len==1) ? -1.6 : (-1.0+0.05*double(len));
+                append(key.substr(i,len),reward);
+            }
+            if (len==1 && index.validInitial[key[i]-'a']) {
+                append("*"+key.substr(i,1),-2.4);
+            } else if (len==2 && key[j]=='h' && (key[i]=='z' || key[i]=='c' || key[i]=='s')) {
+                append("*"+key.substr(i,2),-2.1);
+            }
         }
     }
     std::vector<Path> result;
     for (const auto &[score,path]:paths.back()) {
         if (path.size()<3 || path.size()>maxParts) continue;
-        size_t count=std::count_if(path.begin(),path.end(),[](const Key &s){ return s[0]=='*'; });
-        if (count) result.emplace_back(score+logProb(p.modes[count==path.size()?1:2]),path);
+        const size_t abbrCount=std::count_if(path.begin(),path.end(),[](const Key &s){ return s[0]=='*'; });
+        if (abbrCount) result.emplace_back(score,path);
     }
     if (result.empty()) return {};
     std::sort(result.rbegin(),result.rend());
@@ -46,7 +52,7 @@ inline std::vector<Path> segments(const Key &key,const Prediction &p,const Readi
     const double peak=result.front().first;
     for (auto &entry:result) entry.first-=peak;
     result.erase(std::remove_if(result.begin(),result.end(),[&](const Path &entry) {
-        if (entry.first< -3.) return true;
+        if (entry.first<-3.) return true;
         for (const auto &part:entry.second) if (!index.tokens.count(part)) return true;
         return false;
     }),result.end());
@@ -145,7 +151,7 @@ struct Search {
         const size_t n=path.second.size();
         for (const auto &item:steps[n-1].kept) {
             double average=double(item.total)/n;
-            if (average< -6.75) break;
+            if (average<-6.75) break;
             unichar chars[maxParts];
             for (size_t i=0;i<n;i++) chars[i]=index.chars[item.ids[i]];
             NSString *word=[NSString stringWithCharacters:chars length:n];

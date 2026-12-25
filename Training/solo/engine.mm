@@ -62,9 +62,10 @@ static int collect(Engine *engine,bool boundaries) {
         Candidate *first=list.firstObject;
         model.group=nil;
         model.left=nil;
+        BOOL strongContext=NO;
         if (list.count>1 && first.consumed==key.length && first.sentencePrefixLength &&
             first.text.length>=3 && han(first.text))
-            rerank(engine,model,@"",key,list);
+            rerank(engine,model,@"",key,list,&strongContext);
         if (!model.left.length && model.group.count>1) {
             if (boundaries) {
                 if (boundaryCase(list,model.group)) putchar('1');
@@ -115,7 +116,8 @@ int main(int argc,char **argv) {
             Candidate *first=items.firstObject;
             bool use=(first.sentencePrefixLength || (key.length<=24 && (context.length || (key.length>=4 && key.length<=8))))
                 && items.count>1 && first.consumed==key.length && han(first.text);
-            NSArray<Candidate *> *result=use ? rerank(engine,model,context,key,items) : items;
+            BOOL strongContext=NO;
+            NSArray<Candidate *> *result=use ? rerank(engine,model,context,key,items,&strongContext) : items;
             double latency=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
             NSMutableDictionary *costs=[NSMutableDictionary dictionary];
             if (first.sentencePrefixLength) [engine sentenceAlternatives:key excessCosts:costs];

@@ -17,4 +17,4 @@ https://opendatacommons.org/licenses/by/1-0/
 候选由轻拼公开词库生成。词库来源、修改说明和许可见 Data/NOTICE.md、Data/COPYING 和 Data/THUOCL-LICENSE。
 上游数据各自适用的许可见以上链接。仓库不分发原始语料、个人输入记录或第三方模型权重。
 
-拼音输入模型使用 LCCC 对话合成的 12 万组拼音变体训练。读音索引来自 pypinyin 0.55.0，许可见上级目录的 pypinyin-LICENSE。
+拼音纠错与简写搜索复用上述 8M 中文模型。汉字读音索引来自 pypinyin 0.55.0，许可见上级目录的 pypinyin-LICENSE。

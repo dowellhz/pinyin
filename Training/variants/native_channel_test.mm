@@ -1,12 +1,7 @@
-// Development harness, never linked into the input method.
+// Development harness verifying the native reading index (no second neural model).
 #import <Foundation/Foundation.h>
 #include "VariantChannel.hpp"
-
-static NSArray *proposals(const qp_variant::Options &options) {
-    NSMutableArray *rows=[NSMutableArray array];
-    for (const auto &[s,score]:options) [rows addObject:@[@(s.c_str()),@(score)]];
-    return rows;
-}
+#include "VariantSearch.hpp"
 
 int main(int argc,char **argv) {
     @autoreleasepool {
@@ -22,14 +17,17 @@ int main(int argc,char **argv) {
             qp_variant::Channel channel(read(@"variants.qpv"),meta,*rank.network);
             char line[128];
             while (fgets(line,sizeof(line),stdin)) @autoreleasepool {
-                line[strcspn(line,"\r\n")]=0;
-                auto p=channel.classify(line);
-                channel.repairs(line,p);
-                channel.expansions(line,p);
-                NSMutableArray *modes=[NSMutableArray array];
-                for (auto x:p.modes) [modes addObject:@(x)];
-                NSDictionary *record=@{@"modes":modes,@"edits":proposals(p.edits),
-                                       @"expansions":proposals(p.expansions)};
+                size_t len=strcspn(line,"\r\n");
+                line[len]=0;
+                bool full=channel.index.canParse(line,len);
+                auto paths=qp_variant::segments(line,channel.index);
+                NSMutableArray *segs=[NSMutableArray array];
+                for (const auto &[cost,parts]:paths) {
+                    NSMutableArray *arr=[NSMutableArray array];
+                    for (const auto &p:parts) [arr addObject:@(p.c_str())];
+                    [segs addObject:@{@"cost":@(cost),@"parts":arr}];
+                }
+                NSDictionary *record=@{@"parseable":@(full),@"segments":segs};
                 NSData *data=[NSJSONSerialization dataWithJSONObject:record options:0 error:nil];
                 if (!data || fwrite(data.bytes,1,data.length,stdout)!=data.length) return 4;
                 putchar('\n');

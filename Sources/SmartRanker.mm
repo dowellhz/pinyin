@@ -660,7 +660,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         if (net && variants && self->_channel && !strongContext &&
             (!context.length || result.firstObject==items.firstObject)) {
             try {
-                result=qp_variant::rank(*self->_channel,*net,self->_fragments,key,items,result,
+                result=qp_variant::rank(*self->_channel,*net,self->_fragments,context,key,items,result,
                                         allowEdits,state ? &state->search : nullptr);
             } catch (const std::exception &) { /* Keep the completed lexical ranking. */ }
         }
