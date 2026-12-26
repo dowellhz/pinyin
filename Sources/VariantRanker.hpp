@@ -878,7 +878,12 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     index.reachMasks(key.c_str(), n, leftMask, rightMask);
     const bool parseable = ((leftMask >> n) & 1) != 0;
 
-    if (parseable && full && !first.rawLetters && !interiorShortAscii && first.text.length <= 2) return base;
+    if (parseable && full && !first.rawLetters && !interiorShortAscii) {
+        if (first.text.length <= 1) return base;
+        if (first.text.length == 2 && !first.sentencePrefixLength && !context.length &&
+            [literal fullPathCost:key.c_str() length:int(n)] < 720)
+            return base;
+    }
 
     bool hasVowel = false, hasDigraph = false, hasRepeat = false;
     for (size_t i = 0; i < n; ++i) {
@@ -888,8 +893,8 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         if (i > 0 && c == 'h' && (key[i - 1] == 'z' || key[i - 1] == 'c' || key[i - 1] == 's')) hasDigraph = true;
     }
 
-    auto paths = (!parseable && (!first.corrected || (hasVowel && hasDigraph)) && n <= 35)
-                     ? segments(key, index, hasVowel, 3)
+    auto paths = (!parseable && (!first.corrected || (hasVowel && hasDigraph)) && n <= 38)
+                     ? segments(key, index, hasVowel, 4)
                      : std::vector<Path>{};
 
     bool wholeShortMixed = false;
@@ -905,6 +910,13 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         if (!digraphOverSplit && !interiorRepeatTypo && !stitchedRepeatAbbrev && !mixedThreeFour && !ctxTwoMixed)
             return base;
     }
+    auto isVowelCh = [](char c) {
+        return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'v';
+    };
+    const bool leadingAbbrevMixed = !parseable && full && !first.rawLetters && !first.corrected &&
+                                    first.sentencePrefixLength > 0 && hasVowel && n >= 5 &&
+                                    !isVowelCh(key[0]) && !isVowelCh(key[1]) &&
+                                    !(key[1] == 'h' && (key[0] == 'z' || key[0] == 'c' || key[0] == 's') && isVowelCh(key[2]));
     if (parseable && full && !first.rawLetters && first.text.length <= 4 && index.matches(first.text, key, true))
         return base;
     if (parseable && !allowEdits) return base;
@@ -963,10 +975,12 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         }
     }
 
+    bool hasAnyEditProposal = false;
     if (allowEdits && !cancelled()) {
         const bool repeatBypass = parseable && hasRepeat && !(lastCh == 'a' || lastCh == 'o' || lastCh == 'e');
         auto proposals = proposeRepairs(key, index, literal, parseable, leftMask, rightMask,
                                         repeatBypass, original ? original.length : 0, &parseOrigCost);
+        hasAnyEditProposal = !proposals.empty();
         const int bestPropLex = proposals.empty() ? 0 : proposals.front().lexCost;
         for (size_t idx = 0; idx < proposals.size() && options.size() < 20; ++idx) {
             if (cancelled()) return base;
@@ -985,9 +999,22 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
             NSUInteger j = 0;
             for (NSString *s in QPCompleteCandidates(literal, query, [literal lookup:query], perProp)) {
                 if (s.length < 2 || s.length > 10 || !index.matches(s, prop.spelling, false)) continue;
-                if (s.length >= 3 || (!parseable && s.length == 2))
+                const bool allowParseableTwo = parseable && s.length == 2 && j == 0 && prop.lexCost < 480 &&
+                                               first.sentencePrefixLength > 0 && parseOrigCost >= 900 &&
+                                               prop.lexCost + 320 < parseOrigCost;
+                if (s.length >= 3 || (!parseable && s.length == 2) || allowParseableTwo)
                     pushOpt(s, Source::edit, ev - .65 * std::log1p(double(j)), isPhon);
                 ++j;
+            }
+            if (!parseable && idx == 0 && query.length >= 10) {
+                int altAdded = 0;
+                for (NSString *alt in [literal sentenceAlternatives:query]) {
+                    if (altAdded >= 2) break;
+                    if (alt.length >= 4 && alt.length <= 10 && index.matches(alt, prop.spelling, false)) {
+                        pushOpt(alt, Source::edit, ev - .35 - .35 * double(altAdded), isPhon);
+                        ++altAdded;
+                    }
+                }
             }
             const bool skipCleanLongBigram = parseable && !hasRepeat && original && original.length >= 5 &&
                                              parseOrigCost <= int(original.length) * 270;
@@ -1092,6 +1119,12 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     NSString *winner = nil;
     Source source = Source::direct;
     auto offer = [&](NSString *s, double score, double evidence, Source kind, bool isPhon) {
+        if (wholeShortMixed && original && !hasRepeat && !(hasVowel && hasDigraph && s.length < original.length)) {
+            // Protect whole 3-4 char mixed-pinyin dictionary phrases (e.g. 代码评审, 跟进一下) from
+            // being shattered into longer multi-char beam splits (都没拍摄呢) or random beam stitches (根据一些)!
+            if (s.length != original.length) return;
+            if (kind == Source::beam) evidence -= 1.35;
+        }
         const bool brokeCompound = parseable && !hasRepeat && breaksProtectedCompound(s);
         const double basePrior = (parseable && isPhon && !brokeCompound) ? phonPrior : prior;
         const double guard = (brokeCompound ? 0.40 : 0.0) + (strongCleanLex && isPhon ? 0.18 : 0.0);
@@ -1139,7 +1172,14 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
             });
         }
     }
-    const double promoteThresh = wholeShortMixed ? 2.65 : 2.0;
+    double promoteThresh = wholeShortMixed ? 2.40 : 2.0;
+    if (leadingAbbrevMixed && !hasAnyEditProposal && (source == Source::direct || source == Source::beam) &&
+        winner && (!original || winner.length == original.length) &&
+        scores[winner] && scores[winner].doubleValue >= -4.25) {
+        // When the input starts with consonant abbreviations before a full-pinyin tail (e.g. hdmwti -> 好的没问题,
+        // fjdjdian -> 附近的酒店) and has no competing 1-edit typo proposal, relax Engine's blind stitch handicap.
+        promoteThresh = 1.35;
+    }
     return top >= promoteThresh ? promote(base, input.length, winner, source) : base;
 }
 } // namespace qp_variant

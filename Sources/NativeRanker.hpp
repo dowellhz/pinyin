@@ -927,8 +927,7 @@ struct Model {
                 auto eosCell = i * tree.width + charLen;
                 float eosSc = tokenScore(tree.steps[eosCell], tree.choices[eosCell]);
                 if (!std::isfinite(charSum) || !std::isfinite(eosSc)) return @[];
-                const float eosPen = std::min(0.0f, eosSc + 3.65f);
-                [result addObject:@((double(charSum) + v1Beta * double(eosPen)) / double(charLen))];
+                [result addObject:@((double(charSum) + v1Beta * double(eosSc)) / (double(charLen) + v1Beta))];
                 continue;
             }
             float sum = 0.f;

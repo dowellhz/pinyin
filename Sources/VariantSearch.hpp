@@ -6,7 +6,7 @@
 namespace qp_variant {
 using Parts = std::vector<Key>;
 using Path = std::pair<double, Parts>;
-constexpr size_t beamWidth = 12, maxParts = 10;
+constexpr size_t beamWidth = 12, maxParts = 12;
 constexpr size_t jointBeamWidth = 5, jointMaxSteps = 8;
 
 inline bool acceptable(NSString *s) {
@@ -419,7 +419,7 @@ inline bool isRareStandaloneSyllable(const Key &s) {
 }
 
 inline std::vector<Path> segments(const Key &key, const Readings &index, bool allowTwoMixed = false, size_t maxPaths = 2) {
-    if (key.size() < 3 || key.size() > 35) return {};
+    if (key.size() < 3 || key.size() > 38) return {};
     size_t vowelCount = 0;
     bool hasIUV = false;
     for (char c : key) {

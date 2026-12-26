@@ -189,9 +189,9 @@ python -m solo.recipe8 --execute /path/to/prepared-data --start base --end edge8
 ### 文件校验
 
 ```text
-4f02a742d6506852d6eaf219e9c6dd9477521f2374d17df9c8d1c1d7a0a30b75  Training/weights/qingpin-8m.safetensors
-82a7fec7602d49f37adf7f7f68ea7c1415d78783a25771ddb9031989793f03af  Resources/Smart/lm.qpc
+a01e9b8091b4b9ea9c32db8c5be8d336d518686d4c4b8aa466acda22f096294f  Training/weights/qingpin-8m.safetensors
+13cc40d0be9fb749c40366206d135c39b8a15c57c5e58c459bf2b8da14444495  Resources/Smart/lm.qpc
 88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289  Resources/Smart/vocab.json
-d601df62557313d6642a2861e4a1ef9aa80090cbca1c7f013eeeef7032c1d9a7  Resources/name-scores.json
+8a9c2c26e7f2994b9e7de677af93cac2e41f8336d5bd0ab486e50ad97042daaf  Resources/name-scores.json
 51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d  Resources/pairs.qpl
 ```

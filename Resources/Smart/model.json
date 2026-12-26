@@ -4,11 +4,11 @@
   "parameters": 7905280,
   "context_chars": 20,
   "vocabulary": "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289",
-  "graph": "82a7fec7602d49f37adf7f7f68ea7c1415d78783a25771ddb9031989793f03af",
+  "graph": "13cc40d0be9fb749c40366206d135c39b8a15c57c5e58c459bf2b8da14444495",
   "graph_bytes": 8132640,
   "quantization": "int8-weights-fp16-matmul",
-  "source": "4f02a742d6506852d6eaf219e9c6dd9477521f2374d17df9c8d1c1d7a0a30b75",
+  "source": "a01e9b8091b4b9ea9c32db8c5be8d336d518686d4c4b8aa466acda22f096294f",
   "version": 1,
-  "variants": "32669b3a21ca2ba87df16f1a94b201ced8b54a26611770b368d9f847844c8501",
+  "variants": "8088c20fc63bb9e7a62bff6471a6bf8a600d3fbcec4d04f3c1e67054067ebb78",
   "variants_parameters": 0
 }

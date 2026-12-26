@@ -410,11 +410,13 @@ static int parse(NSString *input, char *key, int *rawEnd, uint64_t *breaks) {
     return n;
 }
 
-// Search several segmentations with the same syllable count. The normal
-// decoder and the literal/abbreviation paths don't pay for this search.
-enum { BeamWidth=16, SentenceLimit=24 };
+// Search alternative multi-word segmentations across the full syllable lattice
+// (including cross-boundary word splits like 游戏+安+活 -> 有+现货, 看到底+一半 -> 看到+第一版,
+// 喝水+背 -> 和+水杯). Normal lookup and abbreviation paths don't pay for this search.
+enum { BeamWidth=20, SentenceLimit=24 };
 typedef struct {
     int cost;
+    uint8_t chars;
     char text[3*SentenceLimit];
 } Reading;
 typedef struct {
@@ -422,30 +424,34 @@ typedef struct {
     Reading top[BeamWidth];
 } Beam;
 
-static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, int end) {
-    int cost=prefix->cost+row->cost;
+static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars) {
+    int nextChars = (int)prefix->chars + wchars;
+    if (wchars <= 0 || nextChars > SentenceLimit) return;
+    int cost = prefix->cost + row->cost;
     // Keep reduplicated verbs in reach even in dictionaries without a
     // dedicated two-character entry. This only affects the search pool.
-    if (start && end==start+1 && !memcmp(prefix->text+3*(start-1),row->data+row->keySize,3))
-        cost-=120;
-    if (dest->count==BeamWidth && cost>=dest->top[BeamWidth-1].cost) return;
-    Reading next={.cost=cost};
-    memcpy(next.text,prefix->text,3*start);
-    memcpy(next.text+3*start,row->data+row->keySize,3*(end-start));
-    int slot=0;
-    for (int i=0; i<dest->count; i++) {
-        if (!memcmp(dest->top[i].text,next.text,3*end)) {
-            if (cost>=dest->top[i].cost) return;
-            memmove(dest->top+i,dest->top+i+1,(dest->count-i-1)*sizeof(Reading));
+    if (prefix->chars && wchars == 1 &&
+        !memcmp(prefix->text + 3 * (prefix->chars - 1), row->data + row->keySize, 3))
+        cost -= 120;
+    if (dest->count == BeamWidth && cost >= dest->top[BeamWidth - 1].cost) return;
+    Reading next = {.cost = cost, .chars = (uint8_t)nextChars};
+    memcpy(next.text, prefix->text, 3 * prefix->chars);
+    memcpy(next.text + 3 * prefix->chars, row->data + row->keySize, 3 * wchars);
+    int slot = 0;
+    for (int i = 0; i < dest->count; i++) {
+        if (dest->top[i].chars == next.chars &&
+            !memcmp(dest->top[i].text, next.text, 3 * nextChars)) {
+            if (cost >= dest->top[i].cost) return;
+            memmove(dest->top + i, dest->top + i + 1, (dest->count - i - 1) * sizeof(Reading));
             --dest->count;
             break;
         }
-        if (cost>=dest->top[i].cost) slot=i+1;
+        if (cost >= dest->top[i].cost) slot = i + 1;
     }
-    int last=MIN(dest->count,BeamWidth-1);
-    memmove(dest->top+slot+1,dest->top+slot,(last-slot)*sizeof(Reading));
-    dest->top[slot]=next;
-    dest->count=last+1;
+    int last = MIN(dest->count, BeamWidth - 1);
+    memmove(dest->top + slot + 1, dest->top + slot, (last - slot) * sizeof(Reading));
+    dest->top[slot] = next;
+    dest->count = last + 1;
 }
 
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input {
@@ -465,66 +471,68 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, 
     uint64_t cuts=boundaries(&path,n);
     int size=__builtin_popcountll(cuts)-1;
     if (size<3 || size>SentenceLimit) return @[];
-    // A nasal final can instead start the following syllable (fang/an,
-    // fan/gan). Give each reachable split its own beam before paths merge.
-    // Explicit apostrophes never reach this search.
-    int depth[MaxInput+1]={0};
-    uint64_t allowed=cuts;
-    for (int i=1,d=0; i<=n; ++i) {
-        if (!(cuts & (1ULL<<i))) continue;
-        depth[i]=++d;
-        if (i==n) break;
-        for (int j=MAX(1,i-1); j<=i && j+1<n; ++j) {
-            if (!strchr("ng",key[j]) || !strchr("aeiou",key[j+1])) continue;
-            int alt=j==i ? i+1 : i-1;
-            if (allowed & (1ULL<<alt)) continue;
-            depth[alt]=d;
-            allowed|=1ULL<<alt;
-        }
-    }
+    const BOOL lockShortCuts = (size <= 4);
+
     Beam beams[MaxInput+1]={0};
     beams[0].count=1;
     for (int start=0; start<n; ++start) {
         if (!beams[start].count) continue;
+        if (lockShortCuts && !(cuts & (1ULL << start))) continue;
         Path suffix={0};
         [self extend:&suffix from:0 key:key+start length:n-start breaks:0 abbreviated:NO];
         for (int end=start+1; end<=n; ++end) {
-            int width=depth[end]-depth[start];
-            if (width<=0) continue;
+            if (lockShortCuts && !(cuts & (1ULL << end))) continue;
             Matches range=suffix.heads[end-start];
+            if (range.start>=range.end) continue;
             int found=0;
-            // Retain the previous seven readings when 都 joins the du beam.
-            int limit=end-start==2 && key[start]=='d' && key[start+1]=='u' ? 8 : 7;
+            int baseLim = lockShortCuts ? 5 : 6;
+            int limit=end-start==2 && key[start]=='d' && key[start+1]=='u' ? 8 : baseLim;
             for (uint32_t i=range.start; i<range.end && found<limit; i++) {
                 const Row *r=[self row:i];
-                if (!r || r->textSize!=3*width || __builtin_popcountll(r->breaks)!=width-1 ||
-                    (r->breaks & ~(allowed>>start))) continue;
+                if (!r || !r->textSize || (r->textSize % 3) != 0) continue;
+                int wchars = r->textSize / 3;
+                if (__builtin_popcountll(r->breaks) != wchars - 1) continue;
+                // Skip non-CJK rows (e.g. mixed ASCII/English entries) so UTF-8 3*wchars invariant holds
+                BOOL allCjk = YES;
+                const unsigned char *utf8 = (const unsigned char *)(r->data + r->keySize);
+                for (int b = 0; b < r->textSize; b += 3) {
+                    if (utf8[b] < 0xe4 || utf8[b] > 0xe9) { allCjk = NO; break; }
+                }
+                if (!allCjk) continue;
                 ++found;
-                for (int j=0;j<beams[start].count;j++)
-                    offer(&beams[end],&beams[start].top[j],r,depth[start],depth[end]);
+                for (int j=0; j<beams[start].count; j++)
+                    offer(&beams[end], &beams[start].top[j], r, wchars);
             }
         }
     }
     NSMutableArray *result=[NSMutableArray array];
-    for (int i=0; i<beams[n].count; ++i) {
-        NSString *text=[[NSString alloc] initWithBytes:beams[n].top[i].text length:3*size encoding:NSUTF8StringEncoding];
-        if (text.length==(NSUInteger)size) {
+    for (int i=0; i<beams[n].count && result.count<16; ++i) {
+        int csize = (int)beams[n].top[i].chars;
+        if (csize != size && !(size >= 5 && csize == size - 1 && beams[n].top[i].cost <= path.costs[n] + 220))
+            continue;
+        NSString *text=[[NSString alloc] initWithBytes:beams[n].top[i].text length:3*csize encoding:NSUTF8StringEncoding];
+        if (text.length==(NSUInteger)csize) {
             [result addObject:text];
             if (costs) {
-                // An isolated syllable often needs the model's help. Only
-                // protect a common compound before an unchanged suffix.
-                const char *candidate=beams[n].top[i].text;
-                int right=size;
-                for (int end=n; end; end=path.prev[end]) {
-                    const Row *r=path.best[end];
-                    int left=right-r->textSize/3;
-                    if (left<0) break;
-                    if (memcmp(candidate+3*left,r->data+r->keySize,r->textSize)) {
-                        if (size-right>=2 && r->breaks && r->cost<=750)
-                            costs[text]=@(MAX(0,beams[n].top[i].cost-path.costs[n]));
-                        break;
+                int excess = MAX(0, beams[n].top[i].cost - path.costs[n]);
+                if (csize != size) {
+                    costs[text] = @(excess);
+                } else {
+                    // An isolated syllable often needs the model's help. Only
+                    // protect a common compound before an unchanged suffix.
+                    const char *candidate=beams[n].top[i].text;
+                    int right=size;
+                    for (int end=n; end; end=path.prev[end]) {
+                        const Row *r=path.best[end];
+                        int left=right-r->textSize/3;
+                        if (left<0) break;
+                        if (memcmp(candidate+3*left,r->data+r->keySize,r->textSize)) {
+                            if (size-right>=2 && r->breaks && r->cost<=750)
+                                costs[text]=@(excess);
+                            break;
+                        }
+                        right=left;
                     }
-                    right=left;
                 }
             }
         }

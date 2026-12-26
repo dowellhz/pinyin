@@ -317,35 +317,37 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
 #endif
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithObject:first.text];
     // Bound attention work on long sentences even when the graph can fit more.
-    const NSUInteger maxPool = 24;
-    const NSUInteger baseBudget = 96;
+    const NSUInteger maxPool = 28;
+    const NSUInteger baseBudget = 144;
     NSUInteger budget=(baseBudget-MIN(context.length,64u)/2)-MIN(length-1, baseBudget/2);
     // The network only stores a shared prefix once. Charge each additional
     // branch for new nodes, excluding the last token, which is only scored.
-    auto addReading = [&](NSString *s, NSUInteger shared) {
-        if (pool.count>=maxPool || s.length!=length || !han(s) || [pool containsObject:s]) return;
+    auto addReading = [&](NSString *s, NSUInteger shared, BOOL allowOneShorter) {
+        if (pool.count>=maxPool || !han(s) || [pool containsObject:s]) return;
+        if (s.length!=length && !(allowOneShorter && length>=5 && s.length+1==length)) return;
         for (NSString *prior in pool) {
-            if (shared+1==length) break;
+            NSUInteger lim=MIN(s.length, prior.length);
+            if (shared+1>=lim) break;
             NSUInteger i=0;
-            while (i+1<length && [s characterAtIndex:i]==[prior characterAtIndex:i]) ++i;
+            while (i+1<lim && [s characterAtIndex:i]==[prior characterAtIndex:i]) ++i;
             shared=MAX(shared,i);
         }
-        NSUInteger extra=length-1-shared;
+        NSUInteger extra=(s.length>shared+1) ? (s.length-1-shared) : 0;
         if (extra>budget) return;
         budget-=extra;
         [pool addObject:s];
     };
     for (Candidate *c in list)
         if (c.sentencePrefixLength==first.sentencePrefixLength && c.consumed==key.length)
-            addReading(c.text,first.sentencePrefixLength);
+            addReading(c.text,first.sentencePrefixLength,NO);
     NSUInteger tailCount=pool.count;
     NSMutableDictionary<NSString *,NSNumber *> *costs=[NSMutableDictionary dictionary];
     // Compare newly available whole words in the same bounded scoring pass.
     for (Candidate *c in list)
         if ((c.personalName || c.shortFullWord) && !c.corrected && c.consumed==key.length && length>=3)
-            addReading(c.text,0);
+            addReading(c.text,0,NO);
     for (NSString *s in [engine sentenceAlternatives:key excessCosts:costs])
-        addReading(s,0);
+        addReading(s,0,!context.length);
     if (pool.count<=tailCount && (!model.pairs || length<=4)) return rankTails(model,context,key,list);
     ExtraReading extra;
     NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,first,pool.array,extra);
@@ -359,15 +361,16 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
         double excess=costs[pool[best]].doubleValue;
         if (excess>180) margin+=MIN(3.0,excess*0.010);
     }
-    if (length-first.sentencePrefixLength==1 &&
+    if (length-first.sentencePrefixLength==1 && pool[best].length>0 &&
         [@"吗呢吧啊嘛" containsString:[first.text substringFromIndex:length-1]] &&
-        [first.text characterAtIndex:length-1]!=[pool[best] characterAtIndex:length-1])
+        [first.text characterAtIndex:length-1]!=[pool[best] characterAtIndex:pool[best].length-1])
         margin=MAX(margin,2.0);
     BOOL promote=best && lead>=margin;
     // Preserve the final dictionary compound when an unfamiliar phrase
     // would change only its last character to a speculative split.
     const BOOL usedJointSentence = isJoint && (context.length > 0 || length >= 7);
     if (promote && !context.length && best>=tailCount && length-first.sentencePrefixLength>=2 &&
+        pool[best].length==length &&
         scores[best].doubleValue < (usedJointSentence ? -2.2 : -6.0) &&
         [pool[best] hasPrefix:[first.text substringToIndex:length-1]]) {
         BOOL known=NO;

@@ -121,12 +121,35 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     if (words.count == 1 && n < 63 && protectedWords == ((1ULL << n) - 1)) return nil;
     Letters parts[24];
     constexpr float omissionCost = 2.0f;
-    uint32_t ambiguous = 0;
+    uint32_t ambiguousDu = 0, ambiguousLiao = 0, ambiguousZhao = 0;
     for (int j = 0; j < n; ++j) {
         if (!letters(engine, model, sounds[j], parts[j])) return nil;
-        if ([sounds[j] isEqual:@"du"] && [first.text characterAtIndex:j] != u'都')
-            ambiguous |= 1u << j;
+        unichar fc = [first.text characterAtIndex:j];
+        if ([sounds[j] isEqual:@"du"] && fc != u'都')
+            ambiguousDu |= 1u << j;
+        else if ([sounds[j] isEqual:@"liao"] && fc != u'了')
+            ambiguousLiao |= 1u << j;
+        else if ([sounds[j] isEqual:@"zhao"] && fc != u'着')
+            ambiguousZhao |= 1u << j;
     }
+    const uint32_t anyAmbiguous = ambiguousDu | ambiguousLiao | ambiguousZhao;
+    auto polyphonePenalty = [&](NSString *s) -> float {
+        if (!anyAmbiguous) return 0.f;
+        float pen = 0.f;
+        for (uint32_t bits = ambiguousDu; bits; bits &= bits - 1)
+            if ([s characterAtIndex:__builtin_ctz(bits)] == u'都') pen += omissionCost;
+        for (uint32_t bits = ambiguousLiao; bits; bits &= bits - 1)
+            if ([s characterAtIndex:__builtin_ctz(bits)] == u'了') pen += 2.8f;
+        for (uint32_t bits = ambiguousZhao; bits; bits &= bits - 1)
+            if ([s characterAtIndex:__builtin_ctz(bits)] == u'着') pen += 2.2f;
+        return pen;
+    };
+    auto endingPenalty = [&](unichar ch) -> float {
+        if ((ambiguousDu & (1u << (n - 1))) && ch == u'都') return omissionCost;
+        if ((ambiguousLiao & (1u << (n - 1))) && ch == u'了') return 2.8f;
+        if ((ambiguousZhao & (1u << (n - 1))) && ch == u'着') return 2.2f;
+        return 0.f;
+    };
     qp_native::Model &net = *model.network;
     // Hybrid Single-Model Dispatch:
     // - For uncontextualized <=8-char phrases, every candidate already matches exact Pinyin syllables;
@@ -166,7 +189,7 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
 
     if (useFastEosLeaves) {
         const float eosW = useJointKey ? 1.0f : float(v1Beta);
-        const double outDenom = double(n);
+        const double outDenom = useJointKey ? double(n) : (double(n) + v1Beta);
         std::array<qp_native::Halves, qp_native::layers> localKV;
         const size_t totalNodes = tree.nodes.size();
         const size_t maxWithLeaves = totalNodes + original + 4;
@@ -204,17 +227,11 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
                 s += net.tokenScore(tree.steps[cell], tree.choices[cell]);
             }
             if (!std::isfinite(s)) return @[];
-            if (ambiguous) {
-                unsigned changes = 0;
-                for (uint32_t bits = ambiguous; bits; bits &= bits - 1)
-                    if ([batch[i] characterAtIndex:__builtin_ctz(bits)] == u'都') ++changes;
-                if (changes) s -= omissionCost * changes;
-            }
+            s -= polyphonePenalty(batch[i]);
             charSums[i] = s;
         }
 
         const Letters &last = parts[n - 1];
-        bool duEnding = ambiguous & (1u << (n - 1));
         uint32_t seen[CandidateTree::maxNodes]{};
         bool visited[CandidateTree::maxNodes]{};
         for (NSUInteger i = 0; i < original; ++i) {
@@ -236,12 +253,10 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             for (int j = 0; j < n - 1; ++j)
                 if (parts[j].find(tree.choices[i * n + j]) < 0) { matches = false; break; }
             if (!matches || tree.choices[cell] < 4) continue;
-            float prefix = charSums[i] - net.tokenScore(node, tree.choices[cell]);
-            if (duEnding && [batch[i] characterAtIndex:n - 1] == u'都') prefix += omissionCost;
+            float prefix = charSums[i] - net.tokenScore(node, tree.choices[cell]) + endingPenalty([batch[i] characterAtIndex:n - 1]);
             for (int j = 0; j < last.count; ++j) {
                 if (seen[node] & (1u << j)) continue;
-                float value = prefix + net.tokenScore(node, last.ids[j]);
-                if (duEnding && last.chars[j] == u'都') value -= omissionCost;
+                float value = prefix + net.tokenScore(node, last.ids[j]) - endingPenalty(last.chars[j]);
                 if (topNovels.size() < 3 || value > topNovels.back().charSum) {
                     auto pos = std::find_if(topNovels.begin(), topNovels.end(),
                                             [&](const NovelCand &c) { return value > c.charSum; });
@@ -295,18 +310,13 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             if (!net.update(tree, totalNodes, &localKV)) return @[];
         }
 
-        const float rawBaseEos = (origLeaf[0] >= 0) ? net.tokenScore(size_t(origLeaf[0]), CandidateTree::tokEos) : -1.0f;
-        const float baseEos = useJointKey ? rawBaseEos : std::min(0.0f, rawBaseEos + 3.65f);
+        const float baseEos = (origLeaf[0] >= 0) ? net.tokenScore(size_t(origLeaf[0]), CandidateTree::tokEos) : -2.0f;
         NSMutableArray<NSNumber *> *outScores = [NSMutableArray arrayWithCapacity:original];
         float highest = -INFINITY;
         for (NSUInteger i = 0; i < original; ++i) {
-            float eosSc;
-            if (origLeaf[i] >= 0) {
-                float rawE = net.tokenScore(size_t(origLeaf[i]), CandidateTree::tokEos);
-                eosSc = useJointKey ? rawE : std::min(0.0f, rawE + 3.65f);
-            } else {
-                eosSc = useJointKey ? (baseEos - 1.0f) : std::min(0.0f, baseEos - 0.5f);
-            }
+            float eosSc = (origLeaf[i] >= 0)
+                              ? net.tokenScore(size_t(origLeaf[i]), CandidateTree::tokEos)
+                              : (baseEos - 1.0f);
             float tot = charSums[i] + eosW * eosSc;
             if (!std::isfinite(tot)) return @[];
             highest = std::max(highest, tot);
@@ -319,7 +329,6 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
         for (size_t k = 0; k < topNovels.size(); ++k) {
             if (novelLeaf[k] < 0) continue;
             float nEos = net.tokenScore(size_t(novelLeaf[k]), CandidateTree::tokEos);
-            if (!useJointKey) nEos = std::min(0.0f, nEos + 3.65f);
             float tot = topNovels[k].charSum + eosW * nEos;
             if (tot > best) {
                 best = tot;
@@ -344,19 +353,16 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
 
     NSArray<NSNumber *> *scores = [model scores:batch context:context tree:&tree];
     if (scores.count != batch.count) return @[];
-    if (ambiguous) {
+    if (anyAmbiguous) {
         NSMutableArray<NSNumber *> *adjusted = [scores mutableCopy];
         for (NSUInteger i = 0; i < batch.count; ++i) {
-            unsigned changes = 0;
-            for (uint32_t bits = ambiguous; bits; bits &= bits - 1)
-                if ([batch[i] characterAtIndex:__builtin_ctz(bits)] == u'都') ++changes;
-            if (changes) adjusted[i] = @(scores[i].doubleValue - omissionCost * changes / n);
+            float pen = polyphonePenalty(batch[i]);
+            if (pen > 0.f) adjusted[i] = @(scores[i].doubleValue - double(pen) / n);
         }
         scores = adjusted;
     }
 
     const Letters &last = parts[n - 1];
-    bool duEnding = ambiguous & (1u << (n - 1));
     float best = -INFINITY, highest = -INFINITY;
     uint32_t seen[CandidateTree::maxNodes]{};
     bool visited[CandidateTree::maxNodes]{};
@@ -378,12 +384,10 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
         for (int j = 0; j < n - 1; ++j)
             if (parts[j].find(tree.choices[i * n + j]) < 0) { matches = false; break; }
         if (!matches || tree.choices[cell] < 4) continue;
-        float prefix = n * scores[i].floatValue - net.tokenScore(node, tree.choices[cell]);
-        if (duEnding && [batch[i] characterAtIndex:n - 1] == u'都') prefix += omissionCost;
+        float prefix = n * scores[i].floatValue - net.tokenScore(node, tree.choices[cell]) + endingPenalty([batch[i] characterAtIndex:n - 1]);
         for (int j = 0; j < last.count; ++j) {
             if (seen[node] & (1u << j)) continue;
-            float value = prefix + net.tokenScore(node, last.ids[j]);
-            if (duEnding && last.chars[j] == u'都') value -= omissionCost;
+            float value = prefix + net.tokenScore(node, last.ids[j]) - endingPenalty(last.chars[j]);
             if (value > best) { best = value; chosen = i; ending = last.chars[j]; }
         }
     }
