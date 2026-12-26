@@ -537,6 +537,14 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, 
 }
 
 - (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)mask {
+    return [self syllables:input wordsMask:mask includeTwoCharCompounds:NO];
+}
+
+- (NSArray<NSString *> *)syllables:(NSString *)input compoundWords:(uint64_t *)mask {
+    return [self syllables:input wordsMask:mask includeTwoCharCompounds:YES];
+}
+
+- (NSArray<NSString *> *)syllables:(NSString *)input wordsMask:(uint64_t *)mask includeTwoCharCompounds:(BOOL)twoChar {
     if (mask) *mask=0;
     char key[MaxInput+1] = {0};
     int rawEnd[MaxInput+1] = {0};
@@ -551,7 +559,7 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int start, 
     if (mask) {
         for (int end=n; end; end=path.prev[end]) {
             uint64_t inside=path.best[end]->breaks;
-            if (__builtin_popcountll(inside)>=2)
+            if (__builtin_popcountll(inside)>=2 || (twoChar && inside && path.best[end]->cost<=560))
                 protectedStarts|=(inside|1ULL)<<path.prev[end];
         }
     }

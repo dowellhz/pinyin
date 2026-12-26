@@ -220,6 +220,22 @@ static NSArray<NSNumber *> *scoreReadings(Engine *engine, LocalRank *model, NSSt
         NSArray *scores=qp_readings::extend(engine,model,context,key,first,words,extra);
         if (scores) return scores;
     } catch (const std::exception &) { return @[]; }
+    if (words.count>1 && model.network && model.network->joint) {
+        BOOL hasVowel=[key rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"aeiouv"]].location!=NSNotFound;
+        if (hasVowel) {
+            NSArray<NSNumber *> *raw=[model scores:words context:context key:key includeEos:YES];
+            if (raw.count!=words.count) return @[];
+            NSMutableArray<NSNumber *> *normed=[NSMutableArray arrayWithCapacity:raw.count];
+            for (NSUInteger i=0; i<raw.count; ++i) {
+                NSUInteger wl=MAX((NSUInteger)1, words[i].length);
+                double seqSum=raw[i].doubleValue*std::pow(double(wl+1), qp_native::eosLengthAlpha);
+                [normed addObject:@(seqSum/double(wl))];
+            }
+            return normed;
+        }
+    }
+    if (words.count>1 && model.network && !model.network->joint && qp_native::v1EosBeta() > 0.0)
+        return [model scores:words context:context key:nil includeEos:YES];
 #else
     (void)engine; (void)key; (void)first; (void)extra;
 #endif
@@ -229,13 +245,10 @@ static NSArray<NSNumber *> *scoreReadings(Engine *engine, LocalRank *model, NSSt
 // Use the decoder's word boundary, not the longest common string: e.g. two
 // homophones might also share the first character of the ambiguous word.
 static NSArray<Candidate *> *rankTails(LocalRank *model, NSString *context,
-                                       NSArray<Candidate *> *list) {
+                                       NSString *key, NSArray<Candidate *> *list) {
     Candidate *first=list.firstObject;
     NSUInteger cut=first.sentencePrefixLength;
     if (cut>=first.text.length) return list;
-    // A short key can have a cheaper two-single-character path than the
-    // complete word. When both are present, allow the first character to
-    // change too. Keep the usual tail-only comparison for longer phrases.
     if (!context.length && cut==1 && first.text.length==2) {
         for (Candidate *item in list) {
             if (item.sentencePrefixLength || item.consumed!=first.consumed ||
@@ -248,6 +261,7 @@ static NSArray<Candidate *> *rankTails(LocalRank *model, NSString *context,
     NSString *prefix=[first.text substringToIndex:cut];
     NSMutableArray<Candidate *> *choices=[NSMutableArray array];
     NSMutableArray<NSString *> *tails=[NSMutableArray array];
+    NSMutableArray<NSString *> *fullWords=[NSMutableArray array];
     for (Candidate *item in list) {
         if (cut && (item.sentencePrefixLength!=cut || ![item.text hasPrefix:prefix])) continue;
         if (!cut && (item.corrected || item.personalName || item.composedInitials)) continue;
@@ -256,10 +270,31 @@ static NSArray<Candidate *> *rankTails(LocalRank *model, NSString *context,
         if (!han(tail)) continue;
         [choices addObject:item];
         [tails addObject:tail];
+        [fullWords addObject:item.text];
         if (choices.count>=16) break;
     }
     if (choices.count<2 || choices.firstObject!=first) return list;
+#ifdef QP_NATIVE_ONLY
+    if (model.network && model.network->joint && (context.length > 0 || first.text.length >= 7)) {
+        NSArray<NSNumber *> *scores=[model scores:fullWords context:context key:key includeEos:YES];
+        if (scores.count!=choices.count) return list;
+        NSUInteger best=bestIndex(scores);
+        double lead=(scores[best].doubleValue-scores[0].doubleValue)*std::pow(double(first.text.length+1),0.15);
+        if (!best || lead<0.30) return list;
+        NSMutableArray *ranked=[list mutableCopy];
+        [ranked removeObjectIdenticalTo:choices[best]];
+        [ranked insertObject:choices[best] atIndex:0];
+        return ranked;
+    }
+#endif
+    (void)key;
+#ifdef QP_NATIVE_ONLY
+    const BOOL v1UseEos = model.network && !model.network->joint && qp_native::v1EosBeta() > 0.0 &&
+                          (context.length > 0 || first.text.length >= 7);
+    NSArray<NSNumber *> *scores=[model scores:tails context:[context stringByAppendingString:prefix] key:nil includeEos:v1UseEos];
+#else
     NSArray<NSNumber *> *scores=[model scores:tails context:[context stringByAppendingString:prefix]];
+#endif
     if (scores.count!=choices.count) return list;
     NSUInteger best=bestIndex(scores);
     if (!best || scores[best].doubleValue-scores[0].doubleValue<0.2) return list;
@@ -275,14 +310,20 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
                                            NSString *key, NSArray<Candidate *> *list) {
     Candidate *first=list.firstObject;
     NSUInteger length=first.text.length;
-    if (length<3) return rankTails(model,context,list);
+    if (length<3) return rankTails(model,context,key,list);
+    BOOL isJoint=NO;
+#ifdef QP_NATIVE_ONLY
+    isJoint=model.network && model.network->joint;
+#endif
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithObject:first.text];
     // Bound attention work on long sentences even when the graph can fit more.
-    NSUInteger budget=(72-MIN(context.length,64u)/2)-(length-1);
+    const NSUInteger maxPool = 24;
+    const NSUInteger baseBudget = 96;
+    NSUInteger budget=(baseBudget-MIN(context.length,64u)/2)-MIN(length-1, baseBudget/2);
     // The network only stores a shared prefix once. Charge each additional
     // branch for new nodes, excluding the last token, which is only scored.
     auto addReading = [&](NSString *s, NSUInteger shared) {
-        if (pool.count>=24 || s.length!=length || !han(s) || [pool containsObject:s]) return;
+        if (pool.count>=maxPool || s.length!=length || !han(s) || [pool containsObject:s]) return;
         for (NSString *prior in pool) {
             if (shared+1==length) break;
             NSUInteger i=0;
@@ -305,10 +346,10 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
             addReading(c.text,0);
     for (NSString *s in [engine sentenceAlternatives:key excessCosts:costs])
         addReading(s,0);
-    if (pool.count<=tailCount) return rankTails(model,context,list);
+    if (pool.count<=tailCount && (!model.pairs || length<=4)) return rankTails(model,context,key,list);
     ExtraReading extra;
     NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,first,pool.array,extra);
-    if (scores.count!=pool.count) return list;
+    if (scores.count!=pool.count) return pool.count<=tailCount ? rankTails(model,context,key,list) : list;
     NSUInteger best=bestIndex(scores);
     double lead=(scores[best].doubleValue-scores[0].doubleValue)*length;
     // A text-only model can replace a reliable phrase with unrelated
@@ -324,10 +365,10 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
         margin=MAX(margin,2.0);
     BOOL promote=best && lead>=margin;
     // Preserve the final dictionary compound when an unfamiliar phrase
-    // would change only its last character to a speculative split. Require
-    // at least 2:1 odds against the other readings combined in this case.
+    // would change only its last character to a speculative split.
+    const BOOL usedJointSentence = isJoint && (context.length > 0 || length >= 7);
     if (promote && !context.length && best>=tailCount && length-first.sentencePrefixLength>=2 &&
-        scores[best].doubleValue < -6.0 &&
+        scores[best].doubleValue < (usedJointSentence ? -2.2 : -6.0) &&
         [pool[best] hasPrefix:[first.text substringToIndex:length-1]]) {
         BOOL known=NO;
         for (Candidate *item in list) {
@@ -343,6 +384,15 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
                 rivals+=std::exp((scores[i].doubleValue-scores[best].doubleValue)*length);
                 if (rivals>0.5) { promote=NO; break; }
             }
+        }
+    }
+    if (promote && !context.length && best<tailCount && length-first.sentencePrefixLength>=2 &&
+        scores[best].doubleValue < -6.8) {
+        double rivals=0.;
+        for (NSUInteger i=0; i<scores.count; ++i) {
+            if (i==best) continue;
+            rivals+=std::exp((scores[i].doubleValue-scores[best].doubleValue)*length);
+            if (rivals>0.5) { promote=NO; break; }
         }
     }
     if (promote) list=placeCandidate(list,pool[best],key.length,0);
@@ -519,7 +569,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         if (![NSFileManager.defaultManager fileExistsAtPath:_runtime]) return nil;
 #endif
         _queue=dispatch_queue_create("local.inputmethod.QingPin.rank",
-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
         _gate=dispatch_semaphore_create(1);
         return self;
     }
@@ -607,9 +657,15 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
             (key.length<4 || key.length>8 || items.firstObject.text.length!=key.length ||
              items.firstObject.personalName))) ordinary=NO;
     }
-    BOOL variants=self.supportsVariants && key.length>=3 && key.length<=40 &&
+    BOOL interiorShortAscii = NO;
+#ifdef QP_NATIVE_ONLY
+    interiorShortAscii = items.firstObject.consumed==key.length && !items.firstObject.rawLetters &&
+                         qp_variant::hasAccidentalInteriorAscii(items.firstObject.text);
+#endif
+    BOOL variants=self.supportsVariants && key.length>=3 && key.length<=42 &&
         !items.firstObject.personalName && (items.firstObject.consumed!=key.length ||
-        items.firstObject.rawLetters || (items.firstObject.text.length<=10 && han(items.firstObject.text)));
+        items.firstObject.rawLetters || interiorShortAscii ||
+        (items.firstObject.text.length<=10 && han(items.firstObject.text)));
     if (!self.ready || (!ordinary && !variants) || key.length>MaxInput ||
         [key rangeOfCharacterFromSet:NSCharacterSet.lowercaseLetterCharacterSet.invertedSet].location!=NSNotFound)
         return items;
@@ -660,7 +716,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         if (net && variants && self->_channel && !strongContext &&
             (!context.length || result.firstObject==items.firstObject)) {
             try {
-                result=qp_variant::rank(*self->_channel,*net,self->_fragments,context,key,items,result,
+                result=qp_variant::rank(*self->_channel,*net,self->_model,self->_fragments,context,key,items,result,
                                         allowEdits,state ? &state->search : nullptr);
             } catch (const std::exception &) { /* Keep the completed lexical ranking. */ }
         }

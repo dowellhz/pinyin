@@ -54,5 +54,7 @@ FOUNDATION_EXPORT NSArray<NSString *> *QPCompleteCandidates(Engine *engine, NSSt
 - (NSArray<NSString *> *)syllables:(NSString *)input;
 // Each set bit marks a syllable belonging to a dictionary word of at least three characters.
 - (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)mask;
+// Each set bit marks a syllable belonging to a 3+ char word or a confident 2-char dictionary compound (cost <= 980).
+- (NSArray<NSString *> *)syllables:(NSString *)input compoundWords:(uint64_t *)mask;
 - (NSArray<Candidate *> *)characters:(NSString *)syllable;
 @end

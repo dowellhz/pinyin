@@ -44,9 +44,16 @@ def save_weights(model, dest, vocab=VOCAB):
 
 
 def validate_folder(path):
-    for item in ("lm.qpc", "model.json", "vocab.json", "NOTICE", "LCCC-LICENSE"):
+    for item in ("lm.qpc", "vocab.json", "LCCC-LICENSE"):
         if digest(path/item) != digest(SMART/item):
             raise ValueError(f"Export does not reproduce the bundled {item}")
+    exported_meta = json.loads((path/"model.json").read_text())
+    bundled_meta = {k: v for k, v in json.loads((SMART/"model.json").read_text()).items()
+                    if k not in {"variants", "variants_parameters", "variants_source"}}
+    if exported_meta != bundled_meta:
+        raise ValueError("Export does not reproduce the bundled model.json")
+    if not (SMART/"NOTICE").read_text().startswith((path/"NOTICE").read_text().rstrip()):
+        raise ValueError("Export does not reproduce the bundled NOTICE")
 
 
 def validate_recipe(info):

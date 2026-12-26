@@ -2,23 +2,22 @@
 #include "VariantSearch.hpp"
 #include <climits>
 
-// Single-model noisy-channel spelling repair and abbreviation ranking.
-// Deterministic syllable/keyboard proposals -> dictionary lookup -> 8M LM comparison.
-// Only the winning whole reading is inserted; real offsets, prefix choices,
-// user learning and final pagination remain owned by the normal session.
+// Unified spelling repair, mixed-pinyin, and abbreviation ranking.
+// For v2 Joint Pinyin+Hanzi models, scores all variable-length candidates
+// (2..10 chars + <eos>) and direct neural beam outputs under P(word, <eos> | ctx, keys).
 namespace qp_variant {
-inline std::unique_ptr<Channel> load(NSString *folder,Model &model) {
-    auto read=[&](NSString *name) {
+inline std::unique_ptr<Channel> load(NSString *folder, Model &model) {
+    auto read = [&](NSString *name) {
         return [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:name]
                                       options:NSDataReadingMappedIfSafe error:nil];
     };
-    NSData *data=read(@"variants.qpv");
-    if (!data || data.length>1024*1024) return {};
-    NSData *metadata=read(@"model.json");
-    id meta=metadata ? [NSJSONSerialization JSONObjectWithData:metadata options:0 error:nil] : nil;
+    NSData *data = read(@"variants.qpv");
+    if (!data || data.length > 1024 * 1024) return {};
+    NSData *metadata = read(@"model.json");
+    id meta = metadata ? [NSJSONSerialization JSONObjectWithData:metadata options:0 error:nil] : nil;
     if (![meta isKindOfClass:NSDictionary.class]) return {};
     try {
-        auto channel=std::make_unique<Channel>(data,meta,model);
+        auto channel = std::make_unique<Channel>(data, meta, model);
         channel->index.prepare(model);
         return channel;
     }
@@ -40,36 +39,38 @@ struct Option {
     double evidence;
 };
 
-inline bool isAdjacentKey(char a,char b) {
-    static constexpr const char *kAdj[26]={
+inline bool isAdjacentKey(char a, char b) {
+    static constexpr const char *kAdj[26] = {
         "qwsz","vghn","xdfv","serfcx","wrsd","drtgvc","ftyhbv","gyujnb",
         "uojk","huikmn","jiolm","kop","njk","bhjm","ipkl","ol","wa",
         "etdf","awedxz","ryfg","yihj","cfgb","qeas","zsdc","tugh","asx"
     };
-    if (a<'a' || a>'z' || b<'a' || b>'z') return false;
-    return std::strchr(kAdj[a-'a'],b)!=nullptr;
+    if (a < 'a' || a > 'z' || b < 'a' || b > 'z') return false;
+    return std::strchr(kAdj[a - 'a'], b) != nullptr;
 }
 
 inline const char *adjacentKeys(char a) {
-    static constexpr const char *kAdj[26]={
+    static constexpr const char *kAdj[26] = {
         "qwsz","vghn","xdfv","serfcx","wrsd","drtgvc","ftyhbv","gyujnb",
         "uojk","huikmn","jiolm","kop","njk","bhjm","ipkl","ol","wa",
         "etdf","awedxz","ryfg","yihj","cfgb","qeas","zsdc","tugh","asx"
     };
-    return (a>='a' && a<='z') ? kAdj[a-'a'] : "";
+    return (a >= 'a' && a <= 'z') ? kAdj[a - 'a'] : "";
 }
 
-inline bool isPhoneticInsertOrDelete(const char *s,size_t n,size_t pos,char ch,bool inserting) {
-    // Check h after z/c/s (retroflex confusion) or g after an/en/in (nasal confusion).
-    if (ch=='h' && pos>0) {
-        const char prev=s[pos-1];
-        if (prev=='z' || prev=='c' || prev=='s') return true;
+inline bool isPhoneticInsertOrDelete(const char *s, size_t n, size_t pos, char ch, bool inserting) {
+    if (ch == 'h' && pos > 0) {
+        const char prev = s[pos - 1];
+        if (prev == 'z' || prev == 'c' || prev == 's') return true;
     }
-    if (ch=='g' && pos>=2 && s[pos-1]=='n') {
-        const char prev2=s[pos-2];
-        if (prev2=='a' || prev2=='e' || prev2=='i') {
-            // Avoid mistaking e.g. 'ang' + vowel when deleting? canParse validates syllable structure.
-            (void)n; (void)inserting;
+    if (ch == 'g' && pos >= 2 && s[pos - 1] == 'n') {
+        const char prev2 = s[pos - 2];
+        if (prev2 == 'a' || prev2 == 'e' || prev2 == 'i') {
+            // Inserting 'g' before a/e/o/u (shen+ao -> shen+gao) or deleting 'g' before a/e/o/u (zhen+gei -> zhe+nei)
+            // alters a g-initial syllable, NEVER a nasal -ng coda!
+            const size_t nextIdx = inserting ? pos : (pos + 1);
+            if (nextIdx < n && (s[nextIdx] == 'a' || s[nextIdx] == 'e' || s[nextIdx] == 'o' || s[nextIdx] == 'u'))
+                return false;
             return true;
         }
     }
@@ -87,10 +88,8 @@ inline int lexBias(EditKind k) {
     }
 }
 
-inline double repairEvidence(EditKind k,bool parseable) {
+inline double repairEvidence(EditKind k, bool parseable) {
     if (!parseable) {
-        // Input is not valid full pinyin; a 1-edit full spelling is strongly
-        // preferred over an accidental fallback abbreviation.
         switch (k) {
             case EditKind::phonetic: return 1.9;
             case EditKind::repeat:   return 2.0;
@@ -100,8 +99,6 @@ inline double repairEvidence(EditKind k,bool parseable) {
             case EditKind::omit:     return 0.6;
         }
     }
-    // Parseable input already has a valid literal reading; require a clear LM gain.
-    // (top >= 2.0 means total LM gain must exceed 2.0 - evidence.)
     switch (k) {
         case EditKind::phonetic: return -0.4;
         case EditKind::repeat:   return 0.0;
@@ -112,261 +109,1037 @@ inline double repairEvidence(EditKind k,bool parseable) {
     }
 }
 
-inline std::vector<RepairProposal> proposeRepairs(const Key &key,const Readings &index,
-                                                  Engine *literal,bool parseable,
-                                                  uint64_t leftMask,uint64_t rightMask) {
-    const size_t n=key.size();
-    size_t lo=0, hi=n;
+inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings &index,
+                                                  Engine *literal, bool parseable,
+                                                  uint64_t leftMask, uint64_t rightMask,
+                                                  bool allowRepeatBypass = false,
+                                                  size_t origChars = 0,
+                                                  int *outOrigCost = nullptr) {
+    const size_t n = key.size();
+    size_t lo = 0, hi = n;
     if (!parseable) {
-        const size_t maxL=63-size_t(__builtin_clzll(leftMask));
-        const size_t minR=size_t(__builtin_ctzll(rightMask));
-        if (minR>maxL+13) return {};
-        lo=minR>7 ? minR-7 : 0;
-        hi=std::min(n,maxL+6);
+        const size_t maxL = 63 - size_t(__builtin_clzll(leftMask));
+        const size_t minR = size_t(__builtin_ctzll(rightMask));
+        if (minR > maxL + 13) return {};
+        lo = minR > 7 ? minR - 7 : 0;
+        hi = std::min(n, maxL + 6);
     }
 
-    std::map<Key,EditKind> unique;
-    auto record=[&](const char *buf,size_t len,EditKind kind) {
-        if (len<2 || len>MaxInput) return;
-        if (!index.canParse(buf,len)) return;
-        Key cand(buf,len);
-        if (cand==key) return;
-        auto it=unique.find(cand);
-        if (it==unique.end() || int(kind)<int(it->second)) unique[std::move(cand)]=kind;
+    bool hasRepeat = false;
+    for (size_t i = 1; i < n; ++i) if (key[i] == key[i - 1]) { hasRepeat = true; break; }
+    const int origCost = parseable ? [literal fullPathCost:key.c_str() length:int(n)] : INT_MAX;
+    if (outOrigCost) *outOrigCost = origCost;
+    if (parseable && origCost < 680 && !(allowRepeatBypass && hasRepeat)) return {};
+    // On clean multi-word parseable sentences with strong per-char lexical support (<= 298/char),
+    // skip the 700-neighbor keyboard scan and only check phonetic confusables!
+    bool hasOrphanVowel = (n >= 4 && (key[0] == 'a' || key[0] == 'e' || key[0] == 'o'));
+    for (size_t i = 1; i + 1 < n && !hasOrphanVowel; ++i) {
+        if ((key[i] == 'a' || key[i] == 'e') && (key[i - 1] == 'e' || key[i - 1] == 'o'))
+            hasOrphanVowel = true;
+    }
+    const bool phoneticOnly = parseable && !hasRepeat && !hasOrphanVowel &&
+                              ((origChars >= 4 && origCost <= int(origChars) * 255) ||
+                               (origChars >= 6 && origCost <= int(origChars) * 280));
+
+    std::vector<std::pair<Key, EditKind>> rawCands;
+    rawCands.reserve(phoneticOnly ? 16 : 160);
+    auto record = [&](const char *buf, size_t len, EditKind kind) {
+        if (len < 2 || len > MaxInput) return;
+        if (!index.canParse(buf, len)) return;
+        if (len == n && !std::memcmp(buf, key.c_str(), n)) return;
+        rawCands.emplace_back(Key(buf, len), kind);
     };
 
-    char buf[MaxInput+2];
-    const char *raw=key.c_str();
+    char buf[MaxInput + 2];
+    const char *raw = key.c_str();
 
-    // 1. Single-character deletion (phonetic h/g drop, repeated key, or neighbor insert)
-    for (size_t i=lo;i<hi;i++) {
-        const bool phon=isPhoneticInsertOrDelete(raw,n,i,raw[i],false);
-        const bool rep=(i>0 && raw[i]==raw[i-1]) || (i+1<n && raw[i]==raw[i+1]);
-        const bool ins=(i>0 && isAdjacentKey(raw[i],raw[i-1])) ||
-                       (i+1<n && isAdjacentKey(raw[i],raw[i+1]));
+    for (size_t i = lo; i < hi; i++) {
+        const bool phon = isPhoneticInsertOrDelete(raw, n, i, raw[i], false);
+        if (phoneticOnly && !phon) continue;
+        bool rep = (i > 0 && raw[i] == raw[i - 1]) || (i + 1 < n && raw[i] == raw[i + 1]);
+        // Protect intentional trailing modal particle 'o'/'a' after '...o'/'...a' (e.g. buyaoxianmuwo+o -> 不要羡慕我哦)
+        if (parseable && !allowRepeatBypass && rep && i + 1 >= n - 1 && (raw[n - 1] == 'o' || raw[n - 1] == 'a'))
+            rep = false;
+        const bool ins = (i > 0 && isAdjacentKey(raw[i], raw[i - 1])) ||
+                         (i + 1 < n && isAdjacentKey(raw[i], raw[i + 1]));
         if (!phon && !rep && !ins && parseable) continue;
-        EditKind kind=phon ? EditKind::phonetic : (rep ? EditKind::repeat : EditKind::insert);
-        std::memcpy(buf,raw,i);
-        std::memcpy(buf+i,raw+i+1,n-i-1);
-        record(buf,n-1,kind);
+        // On unparseable full-head mixed pinyin (e.g. zheniyekande+j -> 这你也看得见),
+        // never delete a non-adjacent trailing consonant initial (which truncates the final character!).
+        const bool trailingMixedInitial = !parseable && (i + 1 == n) && !phon && !rep && !ins &&
+                                          ((leftMask >> (n - 1)) & 1) && index.validInitial[raw[i] - 'a'];
+        if (trailingMixedInitial) continue;
+        EditKind kind = phon ? EditKind::phonetic : (rep ? EditKind::repeat : EditKind::insert);
+        std::memcpy(buf, raw, i);
+        std::memcpy(buf + i, raw + i + 1, n - i - 1);
+        record(buf, n - 1, kind);
     }
 
-    // 2. Adjacent character swap
-    for (size_t i=lo;i+1<hi && i+1<n;i++) {
-        if (raw[i]==raw[i+1]) continue;
-        std::memcpy(buf,raw,n);
-        std::swap(buf[i],buf[i+1]);
-        record(buf,n,EditKind::swap);
-    }
-
-    // 3. Keyboard-adjacent substitution
-    for (size_t i=lo;i<hi;i++) {
-        std::memcpy(buf,raw,n);
-        for (const char *p=adjacentKeys(raw[i]);*p;++p) {
-            buf[i]=*p;
-            record(buf,n,EditKind::adjacent);
+    if (!phoneticOnly) {
+        for (size_t i = lo; i + 1 < hi && i + 1 < n; i++) {
+            if (raw[i] == raw[i + 1]) continue;
+            std::memcpy(buf, raw, n);
+            std::swap(buf[i], buf[i + 1]);
+            record(buf, n, EditKind::swap);
         }
-    }
 
-    // 4. Single-character insertion (phonetic h/g add, or omitted key)
-    const size_t insHi=std::min(n,hi);
-    for (size_t i=lo;i<=insHi;i++) {
-        std::memcpy(buf,raw,i);
-        std::memcpy(buf+i+1,raw+i,n-i);
-        for (char c='a';c<='z';c++) {
-            const bool phon=isPhoneticInsertOrDelete(raw,n,i,c,true);
-            buf[i]=c;
-            record(buf,n+1,phon ? EditKind::phonetic : EditKind::omit);
-        }
-    }
-
-    if (unique.empty()) return {};
-
-    const int origCost=parseable ? [literal fullPathCost:raw length:int(n)] : INT_MAX;
-    if (parseable && origCost<680) return {};
-    std::vector<RepairProposal> phonetics, keyboards;
-    for (const auto &[cand,kind]:unique) {
-        const int cost=[literal fullPathCost:cand.c_str() length:int(cand.size())];
-        if (cost==INT_MAX) continue;
-        if (kind==EditKind::phonetic) {
-            if (parseable && origCost!=INT_MAX && cost>origCost+40) continue;
-            phonetics.push_back({cand,kind,cost});
-        } else {
-            if (parseable && origCost!=INT_MAX) {
-                // On already-parseable full pinyin, only consider keyboard edits that
-                // genuinely improve lexical segmentation (or fix a doubled letter).
-                const int maxCost=(kind==EditKind::repeat) ? origCost+350 :
-                                  (kind==EditKind::swap)   ? origCost-100 :
-                                  (kind==EditKind::omit)   ? origCost-550 : origCost-300;
-                if (cost>maxCost) continue;
+        for (size_t i = lo; i < hi; i++) {
+            std::memcpy(buf, raw, n);
+            for (const char *p = adjacentKeys(raw[i]); *p; ++p) {
+                buf[i] = *p;
+                record(buf, n, EditKind::adjacent);
             }
-            keyboards.push_back({cand,kind,cost});
         }
     }
 
-    auto rankByLex=[](const RepairProposal &a,const RepairProposal &b) {
-        const int sa=a.lexCost+lexBias(a.kind), sb=b.lexCost+lexBias(b.kind);
-        return sa!=sb ? sa<sb : a.spelling<b.spelling;
+    const size_t insHi = std::min(n, hi);
+    for (size_t i = lo; i <= insHi; i++) {
+        std::memcpy(buf, raw, i);
+        std::memcpy(buf + i + 1, raw + i, n - i);
+        if (phoneticOnly) {
+            for (char c : {'h', 'g'}) {
+                if (isPhoneticInsertOrDelete(raw, n, i, c, true)) {
+                    buf[i] = c;
+                    record(buf, n + 1, EditKind::phonetic);
+                }
+            }
+            continue;
+        }
+        for (char c = 'a'; c <= 'z'; c++) {
+            const bool phon = isPhoneticInsertOrDelete(raw, n, i, c, true);
+            if (parseable && !phon && n > 26) continue;
+            buf[i] = c;
+            record(buf, n + 1, phon ? EditKind::phonetic : EditKind::omit);
+        }
+    }
+
+    if (rawCands.empty()) return {};
+    std::sort(rawCands.begin(), rawCands.end(), [](const auto &a, const auto &b) {
+        return a.first != b.first ? a.first < b.first : int(a.second) < int(b.second);
+    });
+    rawCands.erase(std::unique(rawCands.begin(), rawCands.end(), [](const auto &a, const auto &b) {
+        return a.first == b.first;
+    }), rawCands.end());
+
+    std::vector<RepairProposal> phonetics, keyboards;
+    for (const auto &[cand, kind] : rawCands) {
+        const int cost = [literal fullPathCost:cand.c_str() length:int(cand.size())];
+        if (cost == INT_MAX) continue;
+        if (kind == EditKind::phonetic) {
+            if (parseable && origCost != INT_MAX && cost > origCost + (allowRepeatBypass ? 80 : 40)) continue;
+            phonetics.push_back({cand, kind, cost});
+        } else {
+            if (parseable && origCost != INT_MAX) {
+                const int maxCost = (kind == EditKind::repeat) ? origCost + (allowRepeatBypass ? 500 : 350) :
+                                    (kind == EditKind::swap)   ? origCost - 90 :
+                                    (kind == EditKind::omit)   ? origCost - 400 : origCost - 240;
+                if (cost > maxCost) continue;
+            }
+            keyboards.push_back({cand, kind, cost});
+        }
+    }
+
+    auto rankByLex = [](const RepairProposal &a, const RepairProposal &b) {
+        const int sa = a.lexCost + lexBias(a.kind), sb = b.lexCost + lexBias(b.kind);
+        return sa != sb ? sa < sb : a.spelling < b.spelling;
     };
-    std::sort(phonetics.begin(),phonetics.end(),rankByLex);
-    std::sort(keyboards.begin(),keyboards.end(),rankByLex);
+    std::sort(phonetics.begin(), phonetics.end(), rankByLex);
+    std::sort(keyboards.begin(), keyboards.end(), rankByLex);
 
     std::vector<RepairProposal> result;
     if (!parseable) {
-        result=std::move(phonetics);
-        result.insert(result.end(),keyboards.begin(),keyboards.end());
-        std::sort(result.begin(),result.end(),rankByLex);
-        if (result.size()>4) result.resize(4);
+        std::vector<RepairProposal> nonOmits, omits;
+        for (const auto &p : phonetics) nonOmits.push_back(p);
+        for (const auto &k : keyboards) {
+            if (k.kind == EditKind::omit) omits.push_back(k);
+            else nonOmits.push_back(k);
+        }
+        std::sort(nonOmits.begin(), nonOmits.end(), rankByLex);
+        std::sort(omits.begin(), omits.end(), rankByLex);
+        const size_t nMain = std::min<size_t>(nonOmits.size(), 4);
+        const size_t nOmit = std::min<size_t>(omits.size(), 2);
+        result.insert(result.end(), nonOmits.begin(), nonOmits.begin() + nMain);
+        result.insert(result.end(), omits.begin(), omits.begin() + nOmit);
+        std::sort(result.begin(), result.end(), rankByLex);
+        if (result.size() > 6) result.resize(6);
     } else {
-        const size_t np=std::min<size_t>(phonetics.size(),2);
-        const size_t nk=std::min<size_t>(keyboards.size(),1);
-        result.reserve(np+nk);
-        result.insert(result.end(),phonetics.begin(),phonetics.begin()+np);
-        result.insert(result.end(),keyboards.begin(),keyboards.begin()+nk);
+        const size_t np = std::min<size_t>(phonetics.size(), 2);
+        const size_t nk = std::min<size_t>(keyboards.size(), hasRepeat ? 3 : 2);
+        result.reserve(np + nk);
+        result.insert(result.end(), phonetics.begin(), phonetics.begin() + np);
+        result.insert(result.end(), keyboards.begin(), keyboards.begin() + nk);
     }
     return result;
 }
 
-inline NSArray<Candidate *> *promote(NSArray<Candidate *> *list,NSUInteger consumed,
-                                    NSString *winner,Source source) {
-    if (!winner || ([winner isEqual:list.firstObject.text] && list.firstObject.consumed==consumed)) return list;
+inline NSArray<Candidate *> *promote(NSArray<Candidate *> *list, NSUInteger consumed,
+                                    NSString *winner, Source source) {
+    if (!winner || ([winner isEqual:list.firstObject.text] && list.firstObject.consumed == consumed)) return list;
     for (Candidate *item in list) {
         if (![item.text isEqual:winner]) continue;
-        // Never turn a partial choice with the same text into a whole pick.
-        if (item.consumed!=consumed) return list;
-        return placeCandidate(list,winner,consumed,0);
+        if (item.consumed != consumed) return list;
+        return placeCandidate(list, winner, consumed, 0);
     }
-    Candidate *item=[Candidate new];
-    item.text=winner;
-    item.consumed=consumed;
-    item.corrected=source==Source::edit;
-    item.composedInitials=source==Source::beam;
-    NSMutableArray *ranked=[list mutableCopy];
+    Candidate *item = [Candidate new];
+    item.text = winner;
+    item.consumed = consumed;
+    item.corrected = source == Source::edit;
+    item.composedInitials = source == Source::beam;
+    NSMutableArray *ranked = [list mutableCopy];
     [ranked insertObject:item atIndex:0];
     return ranked;
 }
 
-inline NSArray<Candidate *> *rank(const Channel &channel,Model &net,Engine *literal,
-                                 NSString *context,NSString *input,NSArray<Candidate *> *items,
-                                 NSArray<Candidate *> *base,bool allowEdits,
-                                 std::unique_ptr<SearchState> *cache) {
-    auto cancelled=[&]() { return net.prefix && net.prefix->abandoned.load(std::memory_order_relaxed); };
-    Candidate *first=base.firstObject;
-    const bool full=first.consumed==input.length;
+// ==================== v2 Joint Pinyin+Hanzi End-to-End Unified Ranker ====================
+
+inline double jointEditPrior(EditKind k, bool parseable) {
+    if (parseable) {
+        switch (k) {
+            case EditKind::repeat:   return  0.00;
+            case EditKind::phonetic: return -0.40;
+            case EditKind::swap:     return -0.80;
+            case EditKind::insert:   return -1.40;
+            case EditKind::adjacent: return -1.80;
+            case EditKind::omit:     return -2.40;
+        }
+    }
+    switch (k) {
+        case EditKind::repeat:   return  2.00;
+        case EditKind::phonetic: return  1.85;
+        case EditKind::swap:     return  1.75;
+        case EditKind::insert:   return  1.35;
+        case EditKind::adjacent: return  1.35;
+        case EditKind::omit:     return  0.55;
+    }
+}
+
+template<class Append>
+inline void bigramAbbrevProposals(const qp_readings::Transitions &table, const Parts &parts,
+                                  const Readings &index, unichar begin, Append add) {
+    const int n = int(parts.size());
+    if (n < 2 || n > int(maxParts)) return;
+    constexpr int kBeam0 = 56, kBeam = 22, kBreadth = 56, kOut = 3;
+    struct BPath { int cost; unichar text[maxParts]; };
+    BPath paths[2][kBeam0]{};
+    int live = 1;
+    for (int i = 0; i < n; ++i) {
+        auto it = index.tokens.find(parts[i]);
+        if (it == index.tokens.end() || it->second.empty()) return;
+        const auto &allowed = it->second;
+        const int choices = std::min<int>(int(allowed.size()), (parts[i][0] == '*') ? kBreadth : 28);
+        unichar candChars[kBreadth];
+        for (int j = 0; j < choices; ++j) candChars[j] = index.chars[allowed[j]];
+
+        auto *src = paths[i % 2], *dst = paths[(i + 1) % 2];
+        // At step 0 (before any char-to-char bigram is seen), retain all `choices` starters so step 1 ranks by true bigram!
+        const int capBeam = (i == 0) ? kBeam0 : kBeam;
+        int kept = 0;
+        unichar previous[kBeam0];
+        int costs[kBeam0][kBreadth], rows = 0;
+        for (int a = 0; a < live; ++a) {
+            const auto &path = src[a];
+            unichar prev = i ? path.text[i - 1] : begin;
+            int row = 0;
+            while (row < rows && previous[row] != prev) ++row;
+            if (row == rows) {
+                previous[rows++] = prev;
+                for (int j = 0; j < choices; ++j) costs[row][j] = table.cost(prev, candChars[j]);
+            }
+            int first = 0;
+            if (i + 1 == n)
+                first = int(std::min_element(costs[row], costs[row] + choices) - costs[row]);
+            for (int j = first; j < choices; ++j) {
+                int cost = path.cost + costs[row][j];
+                if (kept < capBeam || cost < dst[capBeam - 1].cost) {
+                    int k = kept < capBeam ? kept++ : capBeam - 1;
+                    while (k && dst[k - 1].cost > cost) { dst[k] = dst[k - 1]; --k; }
+                    dst[k] = path;
+                    dst[k].text[i] = candChars[j];
+                    dst[k].cost = cost;
+                }
+                if (i + 1 == n) break;
+            }
+        }
+        live = kept;
+        if (!live) return;
+    }
+    for (int i = 0; i < std::min(live, kOut); ++i) {
+        NSString *w = [NSString stringWithCharacters:paths[n % 2][i].text length:n];
+        if (acceptable(w)) add(w, i);
+    }
+}
+
+inline bool hasAccidentalInteriorAscii(NSString *s) {
+    if (!s.length || s.length > 12) return false;
+    NSUInteger asciiRun = 0, maxAsciiRun = 0;
+    bool seenAscii = false, hanAfterAscii = false;
+    for (NSUInteger i = 0; i < s.length; ++i) {
+        unichar c = [s characterAtIndex:i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            ++asciiRun;
+            maxAsciiRun = std::max(maxAsciiRun, asciiRun);
+            seenAscii = true;
+        } else if (c >= 0x4e00 && c <= 0x9fff) {
+            if (seenAscii) hanAfterAscii = true;
+            asciiRun = 0;
+        } else {
+            return false;
+        }
+    }
+    return seenAscii && hanAfterAscii && maxAsciiRun <= 2;
+}
+
+inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, LocalRank *localModel,
+                                       Engine *literal, NSString *context, NSString *input,
+                                       NSArray<Candidate *> *items, NSArray<Candidate *> *base,
+                                       bool allowEdits, std::unique_ptr<SearchState> *cache) {
+    auto cancelled = [&]() { return net.prefix && net.prefix->abandoned.load(std::memory_order_relaxed); };
+    Candidate *first = base.firstObject;
+    const bool full = first.consumed == input.length;
     if (!literal || first.personalName || first.modelName || first.customWord || cancelled()) return base;
-    if (full && !first.rawLetters && (!han(first.text) || first.text.length>10)) return base;
-    // Protect complete 2-character words (literal or already repaired by Engine).
-    if (full && !first.rawLetters && first.text.length<=2) return base;
+    const bool interiorAscii = full && !first.rawLetters && !han(first.text) && hasAccidentalInteriorAscii(first.text);
+    if (full && !first.rawLetters && !interiorAscii && (!han(first.text) || first.text.length > 10)) return base;
 
-    const Key key=input.UTF8String;
-    const auto &index=channel.index;
-    uint64_t leftMask=0, rightMask=0;
-    index.reachMasks(key.c_str(),key.size(),leftMask,rightMask);
-    const bool parseable=((leftMask>>key.size())&1)!=0;
+    const Key key = input.UTF8String;
+    const size_t n = key.size();
+    if (n < 3 || n > 42) return base;
 
-    // Protect short exact abbreviations (3-4 chars matching the shortened input).
-    if (full && !first.rawLetters && first.text.length<=4 && index.matches(first.text,key,true))
-        return base;
+    const auto &index = channel.index;
+    uint64_t leftMask = 0, rightMask = 0;
+    index.reachMasks(key.c_str(), n, leftMask, rightMask);
+    const bool parseable = ((leftMask >> n) & 1) != 0;
+
+    bool hasRepeat = false, hasVowel = false, hasDigraph = false;
+    for (size_t i = 0; i < n; ++i) {
+        if (i > 0 && key[i] == key[i - 1]) hasRepeat = true;
+        if (i + 1 < n && key[i + 1] == 'h' && (key[i] == 'z' || key[i] == 'c' || key[i] == 's')) hasDigraph = true;
+        char c = key[i];
+        if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'v') hasVowel = true;
+    }
+    const char lastCh = key.back();
+    const bool hasTrailingPrefixVowel = (n >= 4 && n <= 9 && (lastCh == 'a' || lastCh == 'e' || lastCh == 'o'));
+
+    // Protect ALL clean 2-character full-pinyin words (unless repeated letter like nihaao);
+    // for unparseable 2-char outputs, unlock stitched fallbacks, repeated letters, and zh/ch/sh 1-edit mis-repairs (shji->设计).
+    if (full && !first.rawLetters && first.text.length <= 2) {
+        const bool unlockTwo = !parseable && ((first.sentencePrefixLength > 0 && !first.shortFullWord) || hasRepeat || (hasVowel && hasDigraph && first.corrected));
+        if (!unlockTwo) return base;
+    }
+
+    auto paths = (!parseable && (!first.corrected || (hasVowel && hasDigraph)) && n <= 35)
+                     ? segments(key, index, hasVowel, 3)
+                     : std::vector<Path>{};
+
+    // Protect <=4-char pure abbreviations (1 letter == 1 char, or vowelless), while allowing
+    // 3-4 char mixed-pinyin candidates (hasVowel && first.text.length < n, e.g. xtenglil->心疼丽丽, zyixw->注意希望)
+    // to compete under the Joint model (with extra threshold protection when short.qps matched whole-phrase)!
+    bool wholeShortMixed = false;
+    if (!parseable && full && !first.rawLetters && !first.corrected &&
+        first.text.length <= 4 && index.matches(first.text, key, true)) {
+        const bool digraphOverSplit = hasVowel && hasDigraph && !paths.empty() &&
+                                      paths.front().second.size() < first.text.length;
+        const bool interiorRepeatTypo = hasVowel && hasRepeat && first.text.length < n;
+        const bool stitchedRepeatAbbrev = !hasVowel && hasRepeat && first.sentencePrefixLength > 0;
+        const bool mixedThreeFour = hasVowel && first.text.length >= 3 && first.text.length < n;
+        const bool ctxTwoMixed = hasVowel && context.length > 0 && first.text.length == 2 && first.text.length < n;
+        if (mixedThreeFour && first.sentencePrefixLength == 0) wholeShortMixed = true;
+        if (!digraphOverSplit && !interiorRepeatTypo && !stitchedRepeatAbbrev && !mixedThreeFour && !ctxTwoMixed)
+            return base;
+    }
+
     if (parseable && !allowEdits) return base;
 
-    NSString *original=full && !first.rawLetters ? first.text : nil;
-    std::vector<Option> options;
-    bool hasStrongEditKind=false;
+    NSString *original = (full && !first.rawLetters && han(first.text)) ? first.text : nil;
+    NSMutableOrderedSet<NSString *> *pool = [NSMutableOrderedSet orderedSetWithCapacity:24];
+    std::vector<Source> sources;
+    std::vector<double> priors;
+    std::vector<bool> isPhoneticEdit;
 
-    if (!parseable) {
-        NSMutableOrderedSet<NSString *> *direct=[NSMutableOrderedSet orderedSet];
-        NSUInteger shown=0;
-        for (Candidate *item in QPCandidatesForDisplay(base,input.length)) {
-            if (item.consumed==input.length && item.text.length<=16 && han(item.text) &&
-                !item.personalName) [direct addObject:item.text];
-            if (++shown==PageSize) break;
+    auto addWord = [&](NSString *w, Source src, double prior, bool phon = false) {
+        const NSUInteger cap = (src == Source::beam) ? 34 : 18;
+        if (!w || w.length < 2 || w.length > 10 || !han(w) || pool.count >= cap) return;
+        NSUInteger existing = [pool indexOfObject:w];
+        if (existing == NSNotFound) {
+            [pool addObject:w];
+            sources.push_back(src);
+            priors.push_back(prior);
+            isPhoneticEdit.push_back(phon);
+        } else if (prior > priors[existing]) {
+            priors[existing] = prior;
+            sources[existing] = src;
+            isPhoneticEdit[existing] = isPhoneticEdit[existing] || phon;
         }
-        for (NSString *word in QPCompleteCandidates(literal,input,items,10)) [direct addObject:word];
-        for (NSUInteger j=0;j<std::min<NSUInteger>(direct.count,PageSize);j++) {
-            NSString *word=direct[j];
-            if (word.length>=3 && (!original || word.length==original.length))
-                options.push_back({word,Source::direct,-.32*std::log1p(double(j))-.65});
+    };
+
+    if (original && original.length >= 2)
+        addWord(original, first.corrected ? Source::edit : Source::direct, 0.0);
+
+    // 1. Direct & display whole-input candidates
+    if (!parseable) {
+        NSMutableOrderedSet<NSString *> *direct = [NSMutableOrderedSet orderedSetWithCapacity:16];
+        NSUInteger shown = 0;
+        for (Candidate *item in QPCandidatesForDisplay(base, input.length)) {
+            if (item.consumed == input.length && !item.rawLetters && !item.personalName && han(item.text))
+                [direct addObject:item.text];
+            if (++shown == PageSize) break;
+        }
+        for (NSString *w in QPCompleteCandidates(literal, input, items, 10))
+            if (han(w)) [direct addObject:w];
+        for (NSUInteger j = 0; j < std::min<NSUInteger>(direct.count, PageSize); ++j) {
+            NSString *w = direct[j];
+            const bool okLen = (w.length >= 3 || (hasVowel && (!original || original.length == 2) && w.length == 2));
+            if (okLen && (!original || w.length == original.length))
+                addWord(w, Source::direct, -0.32 * std::log1p(double(j)) - 0.55);
         }
     }
 
-    if (allowEdits && !cancelled()) {
-        auto proposals=proposeRepairs(key,index,literal,parseable,leftMask,rightMask);
-        for (size_t idx=0;idx<proposals.size();++idx) {
-            if (cancelled()) return base;
-            const auto &prop=proposals[idx];
-            if (!parseable && prop.kind!=EditKind::omit) hasStrongEditKind=true;
-            const double ev=repairEvidence(prop.kind,parseable);
-            // Give more homophone slots to the highest-ranked lexical repairs.
-            const NSUInteger perProp=parseable ? 3 : (idx<2 ? 5 : 3);
-            NSString *query=@(prop.spelling.c_str());
-            NSUInteger j=0;
-            for (NSString *s in QPCompleteCandidates(literal,query,[literal lookup:query],perProp)) {
-                if (s.length<2 || s.length>10 || !index.matches(s,prop.spelling,false)) continue;
-                if (s.length>=3) options.push_back({s,Source::edit,ev-.60*std::log1p(double(j))});
-                ++j;
+    // 2. Trailing vowel syllable-prefix completions ONLY for unparseable mixed pinyin
+    if (!parseable && hasTrailingPrefixVowel) {
+        static const char *kSufA[] = {"n", "ng", nullptr};
+        static const char *kSufE[] = {"n", "ng", nullptr};
+        static const char *kSufO[] = {"ng", "u", nullptr};
+        const char **sufs = (lastCh == 'a') ? kSufA : (lastCh == 'e') ? kSufE : kSufO;
+        for (const char **sp = sufs; *sp; ++sp) {
+            Key ext = key + *sp;
+            if (!index.canParse(ext.c_str(), ext.size())) continue;
+            NSString *q = @(ext.c_str());
+            for (Candidate *c in [literal lookup:q]) {
+                if (c.consumed == ext.size() && !c.sentencePrefixLength && !c.composedInitials &&
+                    c.text.length == 2) {
+                    addWord(c.text, Source::direct, parseable ? -0.40 : 0.60);
+                    break;
+                }
             }
         }
     }
 
-    const bool tryAbbrev=!parseable && !first.corrected && (!original || original.length>=3);
-    auto paths=tryAbbrev ? segments(key,index) : std::vector<Path>{};
+    // 3. 1-edit lexical repair candidates (2..10 chars)
+    bool hasStrongEditKind = false, hasParseablePhonetic = false;
+    int parseOrigCost = INT_MAX;
+    const unichar ctxLast = context.length ? [context characterAtIndex:context.length - 1] : 0;
+    if (allowEdits && !cancelled()) {
+        const bool trailingModalVowel = (lastCh == 'a' || lastCh == 'o' || lastCh == 'e');
+        const bool repeatBypass = parseable && hasRepeat && !trailingModalVowel;
+        auto proposals = proposeRepairs(key, index, literal, parseable, leftMask, rightMask,
+                                        repeatBypass, original ? original.length : 0, &parseOrigCost);
+        for (size_t idx = 0; idx < proposals.size() && pool.count < 18; ++idx) {
+            if (cancelled()) return base;
+            const auto &prop = proposals[idx];
+            if (!parseable && prop.kind != EditKind::omit) hasStrongEditKind = true;
+            if (parseable && prop.kind == EditKind::phonetic) hasParseablePhonetic = true;
+            const double ev = jointEditPrior(prop.kind, parseable);
+            const NSUInteger perProp = parseable ? 3 : (idx < 2 ? 4 : 3);
+            NSString *query = @(prop.spelling.c_str());
+            NSUInteger j = 0;
+            for (NSString *s in QPCompleteCandidates(literal, query, [literal lookup:query], perProp)) {
+                if (s.length >= 2 && s.length <= 10 && index.matches(s, prop.spelling, false)) {
+                    addWord(s, Source::edit, ev - 0.70 * std::log1p(double(j)), prop.kind == EditKind::phonetic);
+                    ++j;
+                }
+            }
+            // Supplement top-2 repair proposals immediately (before idx=2..5 fill pool to 18!)
+            // with 0.015ms pairs.qpl bigram-optimal readings (skipping already well-supported >=5-char clean sentences)!
+            const bool skipCleanLongBigram = parseable && !hasRepeat && original && original.length >= 5 &&
+                                             parseOrigCost <= int(original.length) * 270;
+            if (!skipCleanLongBigram && idx < 2 && localModel && localModel.pairs && pool.count < 18) {
+                NSArray<NSString *> *sounds = [literal syllables:query];
+                const int m = int(sounds.count);
+                if (m >= 3 && m <= 10) {
+                    qp_readings::Letters parts[10];
+                    bool okLetters = true;
+                    for (int si = 0; si < m; ++si) {
+                        if (!qp_readings::letters(literal, localModel, sounds[si], parts[si])) {
+                            okLetters = false;
+                            break;
+                        }
+                    }
+                    if (okLetters) {
+                        int bAdded = 0;
+                        qp_readings::prefixes(qp_readings::Transitions(localModel.pairs), parts, m, ctxLast,
+                                              [&](const unichar *chars) {
+                            if (bAdded >= 2) return;
+                            NSString *bs = [NSString stringWithCharacters:chars length:m];
+                            if (acceptable(bs) && index.matches(bs, prop.spelling, false)) {
+                                addWord(bs, Source::edit, ev - 0.25 - 0.55 * std::log1p(double(bAdded)),
+                                        prop.kind == EditKind::phonetic);
+                                ++bAdded;
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if (cancelled() || (paths.empty() && (pool.count == 0 || (original && pool.count == 1 && [pool.firstObject isEqual:original]))))
+        return base;
+
+    // When a strong 1-edit keyboard/phonetic repair exists on an unparseable typo, cap mixed paths to 2 (or 1)
+    // so 3rd-path mixed hallucinations neither slow down typos nor overwrite valid 1-edit repairs!
+    if (hasStrongEditKind && paths.size() > 2) paths.resize(2);
+
+    // Detect pure initial-only abbreviation paths (even when containing 'a'/'e'/'o' like ojyzznsb or wmxagm)!
+    const bool pureInitialsPath = !paths.empty() &&
+        std::all_of(paths.front().second.begin(), paths.front().second.end(),
+                    [](const Key &p) { return !p.empty() && p[0] == '*'; });
+    const bool useJointScoring = hasVowel && !pureInitialsPath;
+
+    NSMutableDictionary<NSString *, NSNumber *> *keyMap = [NSMutableDictionary dictionaryWithCapacity:32];
+    NSMutableDictionary<NSString *, NSNumber *> *lmMap = [NSMutableDictionary dictionaryWithCapacity:32];
+
+    auto ensureKeyScores = [&]() -> bool {
+        if (!useJointScoring || pool.count == 0) return true;
+        NSMutableArray<NSString *> *missing = [NSMutableArray array];
+        for (NSString *w in pool) if (!keyMap[w]) [missing addObject:w];
+        if (!missing.count) return true;
+        NSArray<NSNumber *> *vals = net.scores(missing, context ?: @"", input, true);
+        if (vals.count != missing.count || cancelled()) return false;
+        for (NSUInteger i = 0; i < missing.count; ++i) keyMap[missing[i]] = vals[i];
+        return true;
+    };
+
+    NSString *rawOrig = (parseable && original && items.firstObject.consumed == input.length &&
+                         !items.firstObject.rawLetters && han(items.firstObject.text) &&
+                         items.firstObject.text.length == original.length &&
+                         ![items.firstObject.text isEqual:original])
+                            ? items.firstObject.text
+                            : nil;
+
+    auto ensureLmScores = [&]() -> bool {
+        if (pool.count == 0) return true;
+        NSMutableArray<NSString *> *missing = [NSMutableArray array];
+        if (parseable || !useJointScoring || pool.count <= 8) {
+            for (NSString *w in pool) if (!lmMap[w]) [missing addObject:w];
+        } else {
+            // Evaluate pure-LM fluency on original + top 6 edit/direct finalists + top 4 beam finalists + phonetic edits!
+            std::vector<std::pair<double, NSUInteger>> editOrder, beamOrder;
+            for (NSUInteger i = (original ? 1 : 0); i < pool.count; ++i) {
+                double ks = keyMap[pool[i]] ? keyMap[pool[i]].doubleValue : -10.0;
+                if (sources[i] == Source::beam) beamOrder.push_back({0.55 * ks + priors[i], i});
+                else editOrder.push_back({0.85 * ks + priors[i], i});
+            }
+            std::sort(editOrder.rbegin(), editOrder.rend());
+            std::sort(beamOrder.rbegin(), beamOrder.rend());
+            std::vector<bool> keep(pool.count, false);
+            if (original) keep[0] = true;
+            for (size_t r = 0; r < std::min<size_t>(7, editOrder.size()); ++r) keep[editOrder[r].second] = true;
+            for (size_t r = 0; r < std::min<size_t>(7, beamOrder.size()); ++r) keep[beamOrder[r].second] = true;
+            for (NSUInteger i = 0; i < pool.count; ++i) if (isPhoneticEdit[i]) keep[i] = true;
+            for (NSUInteger i = 0; i < pool.count; ++i)
+                if (keep[i] && !lmMap[pool[i]]) [missing addObject:pool[i]];
+        }
+        if (hasParseablePhonetic && rawOrig && !lmMap[rawOrig] && ![missing containsObject:rawOrig])
+            [missing addObject:rawOrig];
+        if (!missing.count) return true;
+        const bool reusePurePrefix = parseable && original && (context.length + original.length + 2 <= 44);
+        Prefix *savedPrefix = net.prefix;
+        if (!reusePurePrefix) net.prefix = nullptr;
+        NSArray<NSNumber *> *vals = net.scores(missing, context ?: @"", nil, false);
+        if (!reusePurePrefix) net.prefix = savedPrefix;
+        if (vals.count != missing.count || cancelled()) return false;
+        for (NSUInteger i = 0; i < missing.count; ++i) lmMap[missing[i]] = vals[i];
+        return true;
+    };
+
+    uint64_t origProtectedMask = 0;
+    if (parseable && original && original.length >= 2 && original.length <= 24) {
+        NSArray<NSString *> *origSounds = [literal syllables:input compoundWords:&origProtectedMask];
+        if (origSounds.count != original.length) origProtectedMask = 0;
+    }
+    auto breaksProtectedCompound = [&](NSString *cand) -> bool {
+        if (!origProtectedMask || !original || cand.length != original.length) return false;
+        for (NSUInteger ci = 0; ci < original.length; ++ci) {
+            if (((origProtectedMask >> ci) & 1ULL) && [cand characterAtIndex:ci] != [original characterAtIndex:ci])
+                return true;
+        }
+        return false;
+    };
+
+    // Fast Pure-LM short-circuit on ~88% of clean parseable inputs (skips Joint keyScore pass when no edit is even remotely close),
+    // while letting genuine borderline phonetic/typo repairs (>= 0.85) proceed to full Joint keyScore disambiguation!
+    if (parseable && original && pool.count > 1) {
+        if (!ensureLmScores()) return base;
+        const bool strongCleanLex = !hasRepeat && (key[0] != 'a' && key[0] != 'e' && key[0] != 'o') &&
+                                    (parseOrigCost < int(original.length) * 315);
+        NSUInteger refLen = original.length;
+        for (NSUInteger i = 1; i < pool.count; ++i)
+            if (sources[i] == Source::edit) refLen = std::min(refLen, pool[i].length);
+        const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, 3, 8)), 0.80);
+        const double lmPrior = lmMap[original].doubleValue;
+        const double phonLmPrior = (rawOrig && lmMap[rawOrig] && lmMap[rawOrig].doubleValue < -5.6)
+                                       ? std::min(lmPrior, 0.55 * lmPrior + 0.45 * lmMap[rawOrig].doubleValue)
+                                       : lmPrior;
+        double maxUpper = -INFINITY;
+        for (NSUInteger i = 1; i < pool.count; ++i) {
+            NSString *w = pool[i];
+            if (!lmMap[w]) continue;
+            const double lmVal = lmMap[w].doubleValue;
+            if (sources[i] == Source::edit && lmVal < -7.5) continue;
+            const bool brokeCompound = !hasRepeat && breaksProtectedCompound(w);
+            const double baseLm = (isPhoneticEdit[i] && !brokeCompound) ? phonLmPrior : lmPrior;
+            const double compoundGuard = brokeCompound ? 0.40 : 0.0;
+            maxUpper = std::max(maxUpper, (lmVal - baseLm) * scale + priors[i] - compoundGuard);
+        }
+        if (maxUpper < (strongCleanLex ? 2.0 : 0.85)) return base;
+    }
+
+    auto evaluatePool = [&](double &outTopGain, NSUInteger &outBestIdx, double &outBestEditLm) -> bool {
+        outTopGain = -INFINITY;
+        outBestIdx = 0;
+        outBestEditLm = -INFINITY;
+        if (pool.count == 0 || (original && pool.count == 1 && [pool.firstObject isEqual:original])) return true;
+        if (!ensureKeyScores() || !ensureLmScores()) return false;
+
+        NSUInteger refLen = original ? original.length : 8;
+        for (NSUInteger i = 0; i < pool.count; ++i) {
+            if (sources[i] == Source::edit) refLen = std::min(refLen, pool[i].length);
+        }
+        if (refLen == 8 && !paths.empty()) refLen = paths.front().second.size();
+        const double minClamp = parseable ? 3 : 2;
+        const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, NSUInteger(minClamp), 8)), 0.80);
+
+        const double lmPrior = original ? lmMap[original].doubleValue : -7.25;
+        const double phonLmPrior = (original && rawOrig && lmMap[rawOrig] && lmMap[rawOrig].doubleValue < -5.6)
+                                       ? std::min(lmPrior, 0.55 * lmPrior + 0.45 * lmMap[rawOrig].doubleValue)
+                                       : lmPrior;
+        auto normKeyScore = [&](NSString *w) -> double {
+            double rawKs = keyMap[w].doubleValue;
+            if (w.length == refLen) return rawKs;
+            return rawKs * std::pow(double(w.length + 1), eosLengthAlpha - 1.0) *
+                   std::pow(double(refLen + 1), 1.0 - eosLengthAlpha);
+        };
+        const double origKey = (useJointScoring && original) ? normKeyScore(original) : 0.0;
+        double peakEditKey = -INFINITY, peakBeamKey = -INFINITY;
+        if (useJointScoring && !original) {
+            for (NSUInteger i = 0; i < pool.count; ++i) {
+                const double nk = normKeyScore(pool[i]);
+                if (sources[i] == Source::beam) peakBeamKey = std::max(peakBeamKey, nk);
+                else peakEditKey = std::max(peakEditKey, nk);
+            }
+        }
+
+        const bool strongCleanLex = (parseable && !hasRepeat && (key[0] != 'a' && key[0] != 'e' && key[0] != 'o') &&
+                                     original && parseOrigCost < int(original.length) * 315);
+        for (NSUInteger i = (original ? 1 : 0); i < pool.count; ++i) {
+            NSString *w = pool[i];
+            NSNumber *lmObj = lmMap[w];
+            if (!lmObj) continue;
+            const double lmVal = lmObj.doubleValue;
+            if (sources[i] == Source::edit && lmVal > outBestEditLm) outBestEditLm = lmVal;
+            if (sources[i] == Source::edit && lmVal < (parseable ? -7.5 : -7.6)) continue;
+            double gain;
+            if (original) {
+                const bool parsePhon = parseable && isPhoneticEdit[i];
+                const bool brokeCompound = parseable && !hasRepeat && breaksProtectedCompound(w);
+                const double baseLm = (parsePhon && !brokeCompound) ? phonLmPrior : lmPrior;
+                const bool isMixedBeam = (sources[i] == Source::beam);
+                const double lmWeight = (!useJointScoring || parsePhon || strongCleanLex || isMixedBeam) ? scale : 0.85 * scale;
+                gain = (lmVal - baseLm) * lmWeight + priors[i] - (brokeCompound ? 0.40 : 0.0);
+                if (useJointScoring) {
+                    double kDelta = normKeyScore(w) - origKey;
+                    if (brokeCompound) {
+                        gain += 0.65 * std::clamp(kDelta, -0.80, 0.10);
+                    } else if (strongCleanLex) {
+                        kDelta = std::clamp(kDelta, -0.25, 0.0);
+                        gain += 0.40 * kDelta;
+                    } else if (isMixedBeam) {
+                        gain += 0.35 * std::max(-0.40, kDelta);
+                    } else {
+                        if (parsePhon) kDelta = std::max(-0.20, kDelta);
+                        gain += (sources[i] == Source::edit ? (parsePhon ? 0.65 : 0.85) : 0.65) * kDelta;
+                    }
+                }
+            } else {
+                gain = (lmVal - lmPrior) * scale + priors[i];
+                if (useJointScoring) {
+                    if (sources[i] == Source::beam) {
+                        // Compare mixed-pinyin beam candidates against peakBeamKey (never penalized by 1-edit full-pinyin peakEditKey!)
+                        if (std::isfinite(peakBeamKey))
+                            gain += 0.45 * (normKeyScore(w) - peakBeamKey);
+                    } else {
+                        const double refPeak = std::isfinite(peakEditKey) ? peakEditKey : peakBeamKey;
+                        gain += 0.85 * (normKeyScore(w) - refPeak);
+                    }
+                }
+            }
+            if (gain > outTopGain) {
+                outTopGain = gain;
+                outBestIdx = i;
+            }
+        }
+        return true;
+    };
+
+    double topGain = -INFINITY, bestEditLm = -INFINITY;
+    NSUInteger bestIdx = 0;
+    bool skipBeam = false;
+    if (hasStrongEditKind && !paths.empty()) {
+        // Check prefix-cached keyScores FIRST so we don't wipe net.prefix before runConstrainedJointBeam
+        // unless an edit candidate is clearly dominant enough to skip beam!
+        bool worthPreEval = !useJointScoring;
+        if (useJointScoring && ensureKeyScores()) {
+            if (original) {
+                const double origKey = keyMap[original].doubleValue;
+                for (NSUInteger i = 1; i < pool.count; ++i)
+                    if (sources[i] == Source::edit && 0.85 * (keyMap[pool[i]].doubleValue - origKey) + priors[i] >= 1.0) { worthPreEval = true; break; }
+            } else {
+                for (NSUInteger i = 0; i < pool.count; ++i)
+                    if (sources[i] == Source::edit && priors[i] >= 0.65) { worthPreEval = true; break; }
+            }
+        }
+        if (worthPreEval) {
+            if (!evaluatePool(topGain, bestIdx, bestEditLm)) return base;
+            skipBeam = sources[bestIdx] == Source::edit &&
+                       ((topGain >= 3.0 && bestEditLm >= -4.8) || (topGain >= 4.5 && bestEditLm >= -5.65));
+        }
+    } else if (paths.empty()) {
+        if (hasStrongEditKind || pool.count > (original ? 1u : 0u)) {
+            if (!evaluatePool(topGain, bestIdx, bestEditLm)) return base;
+            skipBeam = hasStrongEditKind && sources[bestIdx] == Source::edit &&
+                       ((topGain >= 3.0 && bestEditLm >= -4.8) || (topGain >= 4.5 && bestEditLm >= -5.65));
+        }
+    }
+
+    const size_t beforeBeam = pool.count;
+    if (!skipBeam && !cancelled()) {
+        if (!paths.empty()) {
+            const double beamBase = hasStrongEditKind ? 0.65 : 0.85;
+            if (localModel && localModel.pairs) {
+                qp_readings::Transitions table(localModel.pairs);
+                for (const auto &p : paths) {
+                    bigramAbbrevProposals(table, p.second, index, ctxLast, [&](NSString *s, int rankIdx) {
+                        addWord(s, Source::beam, 0.55 * p.first + beamBase - 0.06 * double(rankIdx));
+                    });
+                }
+            }
+            if (useJointScoring) {
+                // Combine Joint Pinyin+Hanzi constrained beam (reusing exact <eos> jointSc directly into keyMap!)
+                // AND Pure-LM SearchState (reusing avgScore directly into lmMap!),
+                // then evaluatePool picks the winner with zero redundant forward passes!
+                runConstrainedJointBeam(net, context ?: @"", input, paths, index, [&](NSString *s, double pathCost, double jointSc) {
+                    addWord(s, Source::beam, 0.55 * pathCost + beamBase);
+                    if ([pool containsObject:s]) keyMap[s] = @(jointSc);
+                });
+                std::unique_ptr<SearchState> transient;
+                auto &state = cache ? *cache : transient;
+                if (!state) state = std::make_unique<SearchState>();
+                const size_t purePathsCap = hasStrongEditKind ? 1 : paths.size();
+                std::vector<Path> purePaths(paths.begin(), paths.begin() + purePathsCap);
+                state->run(purePaths, index, net, [&](NSString *s, double avgScore, double pathCost) {
+                    addWord(s, Source::beam, 0.55 * pathCost + beamBase);
+                    if (!context.length && [pool containsObject:s]) lmMap[s] = @(avgScore);
+                });
+            } else {
+                std::unique_ptr<SearchState> transient;
+                auto &state = cache ? *cache : transient;
+                if (!state) state = std::make_unique<SearchState>();
+                const size_t purePathsCap = hasStrongEditKind ? 1 : paths.size();
+                std::vector<Path> purePaths(paths.begin(), paths.begin() + purePathsCap);
+                state->run(purePaths, index, net, [&](NSString *s, double avgScore, double pathCost) {
+                    addWord(s, Source::beam, 0.55 * pathCost + beamBase);
+                    if (!context.length && [pool containsObject:s]) lmMap[s] = @(avgScore);
+                });
+            }
+        } else if (!parseable && allowEdits && !hasStrongEditKind && pool.count <= (original ? 1u : 0u) && n >= 5 && n <= 28) {
+            runJointBeam(net, context ?: @"", input, std::min<size_t>(8, n), [&](NSString *s, double /*beamScore*/) {
+                if (s.length >= 3 && s.length <= 8) addWord(s, Source::edit, 0.50);
+            });
+        }
+        if (pool.count > beforeBeam || lmMap.count < pool.count) {
+            if (!evaluatePool(topGain, bestIdx, bestEditLm)) return base;
+        }
+    }
+
+    const double promoteThresh = wholeShortMixed ? 2.65 : 2.0;
+    return topGain >= promoteThresh ? promote(base, input.length, pool[bestIdx], sources[bestIdx]) : base;
+}
+
+// ==================== Entry Point (dispatches v2 Joint vs v1 Legacy) ====================
+
+inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank *localModel,
+                                 Engine *literal, NSString *context, NSString *input,
+                                 NSArray<Candidate *> *items, NSArray<Candidate *> *base,
+                                 bool allowEdits, std::unique_ptr<SearchState> *cache) {
+    if (net.joint) {
+        return rankJoint(channel, net, localModel, literal, context, input, items, base, allowEdits, cache);
+    }
+
+    auto cancelled = [&]() { return net.prefix && net.prefix->abandoned.load(std::memory_order_relaxed); };
+    Candidate *first = base.firstObject;
+    const bool full = first.consumed == input.length;
+    if (!literal || first.personalName || first.modelName || first.customWord || cancelled()) return base;
+    const bool interiorShortAscii = full && !first.rawLetters && hasAccidentalInteriorAscii(first.text);
+    if (full && !first.rawLetters && !interiorShortAscii && (!han(first.text) || first.text.length > 10)) return base;
+
+    const Key key = input.UTF8String;
+    const size_t n = key.size();
+    if (n < 3 || n > 42) return base;
+    const auto &index = channel.index;
+    uint64_t leftMask = 0, rightMask = 0;
+    index.reachMasks(key.c_str(), n, leftMask, rightMask);
+    const bool parseable = ((leftMask >> n) & 1) != 0;
+
+    if (parseable && full && !first.rawLetters && !interiorShortAscii && first.text.length <= 2) return base;
+
+    bool hasVowel = false, hasDigraph = false, hasRepeat = false;
+    for (size_t i = 0; i < n; ++i) {
+        const char c = key[i];
+        if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'v') hasVowel = true;
+        if (i > 0 && c == key[i - 1]) hasRepeat = true;
+        if (i > 0 && c == 'h' && (key[i - 1] == 'z' || key[i - 1] == 'c' || key[i - 1] == 's')) hasDigraph = true;
+    }
+
+    auto paths = (!parseable && (!first.corrected || (hasVowel && hasDigraph)) && n <= 35)
+                     ? segments(key, index, hasVowel, 3)
+                     : std::vector<Path>{};
+
+    bool wholeShortMixed = false;
+    if (!parseable && full && !first.rawLetters && !first.corrected &&
+        first.text.length <= 4 && index.matches(first.text, key, true)) {
+        const bool digraphOverSplit = hasVowel && hasDigraph && !paths.empty() &&
+                                      paths.front().second.size() < first.text.length;
+        const bool interiorRepeatTypo = hasVowel && hasRepeat && first.text.length < n;
+        const bool stitchedRepeatAbbrev = !hasVowel && hasRepeat && first.sentencePrefixLength > 0;
+        const bool mixedThreeFour = hasVowel && first.text.length >= 3 && first.text.length < n;
+        const bool ctxTwoMixed = hasVowel && context.length > 0 && first.text.length == 2 && first.text.length < n;
+        if (mixedThreeFour && first.sentencePrefixLength == 0) wholeShortMixed = true;
+        if (!digraphOverSplit && !interiorRepeatTypo && !stitchedRepeatAbbrev && !mixedThreeFour && !ctxTwoMixed)
+            return base;
+    }
+    if (parseable && full && !first.rawLetters && first.text.length <= 4 && index.matches(first.text, key, true))
+        return base;
+    if (parseable && !allowEdits) return base;
+
+    NSString *original = (full && !first.rawLetters && han(first.text)) ? first.text : nil;
+    std::vector<Option> options;
+    std::vector<bool> optIsPhonetic;
+    bool hasStrongEditKind = false, hasParseablePhonetic = false;
+    int parseOrigCost = INT_MAX;
+    const unichar ctxLast = context.length ? [context characterAtIndex:context.length - 1] : 0;
+    const char lastCh = key.back();
+    const bool hasTrailingPrefixVowel = (lastCh == 'a' || lastCh == 'e' || lastCh == 'o') &&
+                                        n >= 4 && n <= 12 && index.validInitial[key[n - 2] - 'a'];
+
+    auto pushOpt = [&](NSString *txt, Source src, double ev, bool isPhon = false) {
+        options.push_back({txt, src, ev});
+        optIsPhonetic.push_back(isPhon);
+    };
+
+    if (!parseable) {
+        NSMutableOrderedSet<NSString *> *direct = [NSMutableOrderedSet orderedSet];
+        NSUInteger shown = 0;
+        for (Candidate *item in QPCandidatesForDisplay(base, input.length)) {
+            if (item.consumed == input.length && item.text.length <= 16 && han(item.text) &&
+                !item.personalName) [direct addObject:item.text];
+            if (++shown == PageSize) break;
+        }
+        for (NSString *word in QPCompleteCandidates(literal, input, items, 10))
+            if (han(word)) [direct addObject:word];
+        for (NSUInteger j = 0; j < std::min<NSUInteger>(direct.count, PageSize); j++) {
+            NSString *word = direct[j];
+            const bool okLen = (word.length >= 3 || (hasVowel && (!original || original.length == 2) && word.length == 2));
+            if (okLen && (!original || word.length == original.length)) {
+                const bool exactMixed = hasVowel && index.matches(word, key, true);
+                const double baseEv = exactMixed ? (wholeShortMixed ? 1.15 : 0.75) : -0.60;
+                pushOpt(word, Source::direct, baseEv - .32 * std::log1p(double(j)));
+            }
+        }
+        if (hasTrailingPrefixVowel) {
+            static const char *kSufA[] = {"n", "ng", nullptr};
+            static const char *kSufE[] = {"n", "ng", nullptr};
+            static const char *kSufO[] = {"ng", "u", nullptr};
+            const char **sufs = (lastCh == 'a') ? kSufA : (lastCh == 'e') ? kSufE : kSufO;
+            for (const char **sp = sufs; *sp; ++sp) {
+                Key ext = key + *sp;
+                if (!index.canParse(ext.c_str(), ext.size())) continue;
+                NSString *q = @(ext.c_str());
+                for (Candidate *c in [literal lookup:q]) {
+                    if (c.consumed == ext.size() && !c.sentencePrefixLength && !c.composedInitials &&
+                        c.text.length == 2) {
+                        pushOpt(c.text, Source::direct, 0.55);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (allowEdits && !cancelled()) {
+        const bool repeatBypass = parseable && hasRepeat && !(lastCh == 'a' || lastCh == 'o' || lastCh == 'e');
+        auto proposals = proposeRepairs(key, index, literal, parseable, leftMask, rightMask,
+                                        repeatBypass, original ? original.length : 0, &parseOrigCost);
+        const int bestPropLex = proposals.empty() ? 0 : proposals.front().lexCost;
+        for (size_t idx = 0; idx < proposals.size() && options.size() < 20; ++idx) {
+            if (cancelled()) return base;
+            const auto &prop = proposals[idx];
+            const bool isPhon = (prop.kind == EditKind::phonetic);
+            if (!parseable && prop.kind != EditKind::omit) hasStrongEditKind = true;
+            if (parseable && isPhon) hasParseablePhonetic = true;
+            // Mild lexical-plausibility decay for lower-ranked spelling proposals so rare multi-char parses
+            // don't outscore strong 1-edit lexical words purely on unigram LM log-prob!
+            const double lexLag = (!parseable && prop.lexCost > bestPropLex + 80)
+                                      ? std::min(0.45, 0.0009 * double(prop.lexCost - bestPropLex - 80))
+                                      : 0.0;
+            const double ev = repairEvidence(prop.kind, parseable) - lexLag;
+            const NSUInteger perProp = parseable ? 3 : (idx < 2 ? 5 : 3);
+            NSString *query = @(prop.spelling.c_str());
+            NSUInteger j = 0;
+            for (NSString *s in QPCompleteCandidates(literal, query, [literal lookup:query], perProp)) {
+                if (s.length < 2 || s.length > 10 || !index.matches(s, prop.spelling, false)) continue;
+                if (s.length >= 3 || (!parseable && s.length == 2))
+                    pushOpt(s, Source::edit, ev - .65 * std::log1p(double(j)), isPhon);
+                ++j;
+            }
+            const bool skipCleanLongBigram = parseable && !hasRepeat && original && original.length >= 5 &&
+                                             parseOrigCost <= int(original.length) * 270;
+            if (!skipCleanLongBigram && idx < 2 && localModel && localModel.pairs && options.size() < 20) {
+                NSArray<NSString *> *sounds = [literal syllables:query];
+                const int m = int(sounds.count);
+                if (m >= 3 && m <= 10) {
+                    qp_readings::Letters parts[10];
+                    bool okLetters = true;
+                    for (int si = 0; si < m; ++si) {
+                        if (!qp_readings::letters(literal, localModel, sounds[si], parts[si])) {
+                            okLetters = false;
+                            break;
+                        }
+                    }
+                    if (okLetters) {
+                        int bAdded = 0;
+                        qp_readings::prefixes(qp_readings::Transitions(localModel.pairs), parts, m, ctxLast,
+                                              [&](const unichar *chars) {
+                            if (bAdded >= 2) return;
+                            NSString *bs = [NSString stringWithCharacters:chars length:m];
+                            if (acceptable(bs) && index.matches(bs, prop.spelling, false)) {
+                                pushOpt(bs, Source::edit, ev - .25 - .55 * std::log1p(double(bAdded)), isPhon);
+                                ++bAdded;
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if (hasStrongEditKind && paths.size() > 2) paths.resize(2);
+    if (!paths.empty() && localModel && localModel.pairs) {
+        const double beamBase = hasStrongEditKind ? 0.65 : 0.85;
+        qp_readings::Transitions table(localModel.pairs);
+        for (const auto &p : paths) {
+            bigramAbbrevProposals(table, p.second, index, ctxLast, [&](NSString *s, int rankIdx) {
+                pushOpt(s, Source::beam, 0.55 * p.first + beamBase - 0.06 * double(rankIdx));
+            });
+        }
+    }
+
     if ((paths.empty() && options.empty()) || cancelled()) return base;
 
-    NSMutableOrderedSet<NSString *> *words=[NSMutableOrderedSet orderedSet];
+    NSString *rawOrig = (parseable && original && items.firstObject.consumed == input.length &&
+                         !items.firstObject.rawLetters && han(items.firstObject.text) &&
+                         items.firstObject.text.length == original.length &&
+                         ![items.firstObject.text isEqual:original])
+                            ? items.firstObject.text
+                            : nil;
+
+    NSMutableOrderedSet<NSString *> *words = [NSMutableOrderedSet orderedSet];
     if (original) [words addObject:original];
-    for (const auto &item:options) {
-        if (words.count>=16) break;
+    for (const auto &item : options) {
+        if (words.count >= 24) break;
         [words addObject:item.text];
     }
-    if (paths.empty() && words.count==(original ? 1u : 0u)) return base;
+    if (hasParseablePhonetic && rawOrig && ![words containsObject:rawOrig])
+        [words addObject:rawOrig];
+    if (paths.empty() && words.count <= (original ? 1u : 0u)) return base;
 
-    NSMutableDictionary<NSString *,NSNumber *> *scores=[NSMutableDictionary dictionary];
-    if (words.count) {
-        NSArray *values=net.scores(words.array,context ?: @"");
-        if (values.count!=words.count) return base;
-        for (NSUInteger j=0;j<words.count;j++) scores[words[j]]=values[j];
+    uint64_t origProtectedMask = 0;
+    if (parseable && original && original.length >= 2 && original.length <= 24) {
+        NSArray<NSString *> *origSounds = [literal syllables:input compoundWords:&origProtectedMask];
+        if (origSounds.count != original.length) origProtectedMask = 0;
     }
-
-    // Use a single consistent length scale per query so longer candidates
-    // (e.g. an extra hallucinated syllable from omit/beam) never get an
-    // artificial multiplier advantage over a shorter exact repair.
-    NSUInteger refLen=original ? original.length : 8;
-    for (const auto &item:options) {
-        if (scores[item.text] && item.source==Source::edit)
-            refLen=std::min(refLen,item.text.length);
-    }
-    if (refLen==8 && !paths.empty()) refLen=paths.front().second.size();
-    const double scale=std::pow(double(std::clamp<NSUInteger>(refLen,3,8)),.80);
-
-    const double prior=original ? scores[original].doubleValue : -7.25;
-    double top=-INFINITY, bestEditScore=-INFINITY;
-    NSString *winner=nil;
-    Source source=Source::direct;
-    auto offer=[&](NSString *s,double score,double evidence,Source kind) {
-        double gain=(score-prior)*scale+evidence;
-        if (gain>top) { top=gain; winner=s; source=kind; }
+    auto breaksProtectedCompound = [&](NSString *cand) -> bool {
+        if (!origProtectedMask || !original || cand.length != original.length) return false;
+        for (NSUInteger ci = 0; ci < original.length; ++ci) {
+            if (((origProtectedMask >> ci) & 1ULL) && [cand characterAtIndex:ci] != [original characterAtIndex:ci])
+                return true;
+        }
+        return false;
     };
-    for (const auto &item:options) {
-        NSNumber *val=scores[item.text];
-        if (!val) continue;
-        const double score=val.doubleValue;
-        if (item.source==Source::edit && score>bestEditScore) bestEditScore=score;
-        if (item.source==Source::direct || score>=-7.5)
-            offer(item.text,score,item.evidence,item.source);
+
+    NSMutableDictionary<NSString *, NSNumber *> *scores = [NSMutableDictionary dictionary];
+    const bool v1UseEos = !net.joint && qp_native::v1EosBeta() > 0.0;
+    if (words.count) {
+        NSArray *values = net.scores(words.array, context ?: @"", nil, v1UseEos);
+        if (values.count != words.count) return base;
+        for (NSUInteger j = 0; j < words.count; j++) scores[words[j]] = values[j];
     }
-    // If a high-confidence non-omit 1-edit repair already produced a fluent
-    // Chinese sentence, skip abbreviation beam search (saves latency and
-    // prevents beam from hallucinating extra syllables over a typo).
-    const bool skipBeam=hasStrongEditKind && source==Source::edit && bestEditScore>=-4.6 && top>=3.2;
+
+    NSUInteger refLen = original ? original.length : 8;
+    for (const auto &item : options) {
+        if (scores[item.text] && item.source == Source::edit)
+            refLen = std::min(refLen, item.text.length);
+    }
+    if (refLen == 8 && !paths.empty()) refLen = paths.front().second.size();
+    const double minClamp = parseable ? 3 : 2;
+    const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, NSUInteger(minClamp), 8)), .80);
+
+    const bool strongCleanLex = parseable && !hasRepeat && (key[0] != 'a' && key[0] != 'e' && key[0] != 'o') &&
+                                original && parseOrigCost < int(original.length) * 295;
+    const double prior = original ? scores[original].doubleValue : -7.25;
+    const double phonPrior = (original && prior < -5.35 && !strongCleanLex && rawOrig && scores[rawOrig] &&
+                              scores[rawOrig].doubleValue < -6.05)
+                                 ? std::min(prior, 0.65 * prior + 0.35 * scores[rawOrig].doubleValue)
+                                 : prior;
+    double top = -INFINITY, bestEditScore = -INFINITY;
+    NSString *winner = nil;
+    Source source = Source::direct;
+    auto offer = [&](NSString *s, double score, double evidence, Source kind, bool isPhon) {
+        const bool brokeCompound = parseable && !hasRepeat && breaksProtectedCompound(s);
+        const double basePrior = (parseable && isPhon && !brokeCompound) ? phonPrior : prior;
+        const double guard = (brokeCompound ? 0.40 : 0.0) + (strongCleanLex && isPhon ? 0.18 : 0.0);
+        double gain = (score - basePrior) * scale + evidence - guard;
+        if (gain > top) { top = gain; winner = s; source = kind; }
+    };
+    for (size_t oi = 0; oi < options.size(); ++oi) {
+        const auto &item = options[oi];
+        NSNumber *val = scores[item.text];
+        if (!val) continue;
+        const double score = val.doubleValue;
+        if (item.source == Source::edit && score > bestEditScore) bestEditScore = score;
+        if (item.source != Source::edit || score >= -7.5)
+            offer(item.text, score, item.evidence, item.source, optIsPhonetic[oi]);
+    }
+    const bool skipBeam = hasStrongEditKind && source == Source::edit &&
+                          ((bestEditScore >= -4.8 && top >= 3.0) || (bestEditScore >= -5.65 && top >= 4.5));
     if (!paths.empty() && !skipBeam && !cancelled()) {
         std::unique_ptr<SearchState> transient;
-        auto &state=cache ? *cache : transient;
-        if (!state) state=std::make_unique<SearchState>();
-        const double beamBase=hasStrongEditKind ? 0.65 : 0.85;
-        state->run(paths,index,net,[&](NSString *s,double score,double cost) {
-            offer(s,score,.55*cost+beamBase,Source::beam);
-        });
+        auto &state = cache ? *cache : transient;
+        if (!state) state = std::make_unique<SearchState>();
+        const double beamBase = hasStrongEditKind ? 0.65 : 0.85;
+        const size_t purePathsCap = hasStrongEditKind ? 1 : paths.size();
+        std::vector<Path> purePaths(paths.begin(), paths.begin() + purePathsCap);
+        if (v1UseEos) {
+            struct BeamCand { NSString *word; double avg; double cost; };
+            std::vector<BeamCand> beamCands;
+            NSMutableOrderedSet<NSString *> *novelBeam = [NSMutableOrderedSet orderedSet];
+            state->run(purePaths, index, net, [&](NSString *s, double score, double cost) {
+                beamCands.push_back({s, score, cost});
+                if (!scores[s] && novelBeam.count < 16) [novelBeam addObject:s];
+            });
+            if (novelBeam.count) {
+                NSArray *bVals = net.scores(novelBeam.array, context ?: @"", nil, true);
+                if (bVals.count == novelBeam.count)
+                    for (NSUInteger j = 0; j < novelBeam.count; ++j) scores[novelBeam[j]] = bVals[j];
+            }
+            for (const auto &bc : beamCands) {
+                NSNumber * exactVal = scores[bc.word];
+                offer(bc.word, exactVal ? exactVal.doubleValue : bc.avg, .55 * bc.cost + beamBase, Source::beam, false);
+            }
+        } else {
+            state->run(purePaths, index, net, [&](NSString *s, double score, double cost) {
+                offer(s, score, .55 * cost + beamBase, Source::beam, false);
+            });
+        }
     }
-    return top>=2. ? promote(base,input.length,winner,source) : base;
+    const double promoteThresh = wholeShortMixed ? 2.65 : 2.0;
+    return top >= promoteThresh ? promote(base, input.length, winner, source) : base;
 }
 } // namespace qp_variant
