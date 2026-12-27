@@ -1,0 +1,63 @@
+{
+  "theme": "Pebble",
+  "displayName": "鹅卵石",
+  "referenceLayoutPt": {
+    "width": 393,
+    "height": 260,
+    "candidateZone": 44,
+    "candidateVisual": 36,
+    "keyRow": 54
+  },
+  "colors": {
+    "background": "#85776e",
+    "letter": "#25201b",
+    "function": "#25201b",
+    "select": "#25201b",
+    "confirm": "#ffffff"
+  },
+  "assets": {
+    "letter": {
+      "file": "letter.png",
+      "sizePx": [
+        218,
+        234
+      ]
+    },
+    "function": {
+      "file": "function.png",
+      "sizePx": [
+        257,
+        214
+      ]
+    },
+    "confirm": {
+      "file": "confirm.png",
+      "sizePx": [
+        382,
+        197
+      ]
+    },
+    "select": {
+      "file": "select.png",
+      "sizePx": [
+        412,
+        140
+      ]
+    },
+    "candidate": {
+      "file": "candidate.png",
+      "sizePx": [
+        496,
+        121
+      ]
+    },
+    "background": {
+      "file": "background.png",
+      "sizePx": [
+        301,
+        302
+      ]
+    }
+  },
+  "notes": "Reference points are a design baseline, not an Apple mandated size. Adapt to actual UIInputViewController dimensions."
+}

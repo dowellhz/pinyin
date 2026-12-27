@@ -1,5 +1,13 @@
 #import "AppDelegate.h"
 #import "HomeViewController.h"
+#import "QPKeyboardTheme.h"
+
+static UIColor *QPDynamicThemeColor(UIColor *(^resolver)(QPKeyboardTheme *t)) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        BOOL dark = (tc.userInterfaceStyle == UIUserInterfaceStyleDark);
+        return resolver([QPKeyboardTheme themeForDark:dark]);
+    }];
+}
 
 @implementation SceneDelegate
 
@@ -7,11 +15,14 @@
       options:(UISceneConnectionOptions *)connectionOptions {
     (void)session; (void)connectionOptions;
     if (![scene isKindOfClass:UIWindowScene.class]) return;
+
+    UIColor *bgColor = QPDynamicThemeColor(^UIColor *(QPKeyboardTheme *t) { return t.keyboardBackground; });
+    UIColor *textColor = QPDynamicThemeColor(^UIColor *(QPKeyboardTheme *t) { return t.keyTextColor; });
+
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    HomeViewController *home = [[HomeViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:home];
-    nav.navigationBar.prefersLargeTitles = YES;
-    self.window.rootViewController = nav;
+    self.window.backgroundColor = bgColor;
+    self.window.tintColor = textColor;
+    self.window.rootViewController = [[HomeViewController alloc] init];
     [self.window makeKeyAndVisible];
 }
 

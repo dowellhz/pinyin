@@ -10,6 +10,7 @@
 #import "QPCandidateBarView.h"
 #import "QPExpandedCandidatesView.h"
 #import "KeyboardViewController.h"
+#import "HomeViewController.h"
 
 static double footprintMiB(void) {
     struct task_vm_info info;
@@ -111,6 +112,8 @@ static double footprintMiB(void) {
 
 - (void)insertText:(NSString *)text {
     if (!text.length) return;
+    // Strict W3C / WKWebView ProseMirror invariant: insertText must NEVER fire while an IME composition is unclosed!
+    assert(_markedRange.location == NSNotFound);
     if (_markedRange.location != NSNotFound) {
         [_storage replaceCharactersInRange:_markedRange withString:text];
         _cursor = _markedRange.location + text.length;
@@ -291,7 +294,7 @@ static void renderReferencePreview(NSString *outPath, BOOL dark, Session *s, BOO
     } else {
         QPKeyGridView *grid = [[QPKeyGridView alloc] initWithFrame:CGRectMake(0, barH, W, gridH)];
         grid.theme = theme;
-        grid.showsGlobeKey = YES;
+        grid.showsGlobeKey = NO;
         grid.composing = composing;
         grid.returnTitle = @"确认";
         grid.returnProminent = YES;
@@ -321,6 +324,7 @@ int main(int argc, char *argv[]) {
         NSString *bundleDataLink = [mainBundle.bundlePath stringByAppendingPathComponent:@"QingPinData"];
         [NSFileManager.defaultManager removeItemAtPath:bundleDataLink error:nil];
         [NSFileManager.defaultManager createSymbolicLinkAtPath:bundleDataLink withDestinationPath:dataDir error:nil];
+        QPSharedConfig.themeIdentifier = @"default";
 
         double baseMem = footprintMiB();
         TestableKeyboardVC *vc = [TestableKeyboardVC new];
@@ -491,7 +495,27 @@ int main(int argc, char *argv[]) {
         tapUIButton(bar, @"cand_expand");
         tapUIButton(exp, @"exp_clear"); // '重输'
         assert([proxy.storage isEqualToString:@"世界"] && proxy.markedRange.location == NSNotFound && exp.hidden);
-        printf("11. Expanded candidate drawer (⌄, ⌃, ⌫, 重输, grid pick) verified OK\n");
+        // Verify all UIScrollViews disable automatic safe-area insets and iOS 26+ UIScrollEdgeEffect blur pockets!
+        for (UIView *container in @[bar, exp]) {
+            for (UIView *card in container.subviews) {
+                for (UIView *sub in card.subviews) {
+                    if ([sub isKindOfClass:UIScrollView.class]) {
+                        UIScrollView *sv = (UIScrollView *)sub;
+                        assert(sv.contentInsetAdjustmentBehavior == UIScrollViewContentInsetAdjustmentNever);
+                        assert(UIEdgeInsetsEqualToEdgeInsets(sv.adjustedContentInset, UIEdgeInsetsZero));
+                        SEL topSel = NSSelectorFromString(@"topEdgeEffect");
+                        if ([sv respondsToSelector:topSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                            id eff = [sv performSelector:topSel];
+#pragma clang diagnostic pop
+                            assert([[eff valueForKey:@"hidden"] boolValue] == YES);
+                        }
+                    }
+                }
+            }
+        }
+        printf("11. Expanded candidate drawer & scroll edge-effect suppression verified OK\n");
 
         // TEST 11: Idle quick punctuation bar (including smart quotes “” cursor positioning!) + 123 & #+= pages
         [proxy reset];
@@ -575,7 +599,43 @@ int main(int argc, char *argv[]) {
         assert([proxy.storage isEqualToString:@"你好呀。"]);
         printf("13. Double-space period ('。') & Spacebar trackpad cursor sliding verified OK\n");
 
-        // TEST 13: Globe button ('🌐') input mode switch + preedit commit
+        // TEST 13: Default hides redundant in-keyboard Globe ('🌐'); verify anti-mistouch guard zones & optional Globe single-fire
+        assert(grid.showsGlobeKey == NO);
+        // Verify 'm' vs '⌫' anti-mistouch guard: tapping 1pt left of '⌫' visual border (7pt right of 'm') resolves to 'm', NOT '⌫'!
+        CGRect delFrame = keyFrameInGrid(grid, @"key_backspace");
+        CGRect mFrame = keyFrameInGrid(grid, @"key_m");
+        CGPoint gapNearDel = CGPointMake(CGRectGetMinX(delFrame) - 1.0, CGRectGetMidY(mFrame));
+        FakeTouch *mt = [FakeTouch new];
+        mt->_targetView = grid;
+        mt->_pt = gapNearDel;
+        NSSet *mset = [NSSet setWithObject:mt];
+        mt->_customPhase = UITouchPhaseBegan;
+        [grid touchesBegan:mset withEvent:nil];
+        mt->_customPhase = UITouchPhaseEnded;
+        [grid touchesEnded:mset withEvent:nil];
+        assert(grid.composing); // typed 'm' instead of deleting!
+        tapGridKey(grid, @"key_backspace"); // clean up 'm'
+
+        // Verify Bayesian Touch Pinyin transition arbitration: after 'g', border tap slightly toward 'i' between U|I snaps to 'u'!
+        typeWord(@"g");
+        CGRect uFrame = keyFrameInGrid(grid, @"key_u");
+        CGRect iFrame = keyFrameInGrid(grid, @"key_i");
+        CGFloat uiBorderTowardI = (CGRectGetMaxX(uFrame) + CGRectGetMinX(iFrame)) * 0.5 + 3.0;
+        FakeTouch *bt = [FakeTouch new];
+        bt->_targetView = grid;
+        bt->_pt = CGPointMake(uiBorderTowardI, CGRectGetMidY(uFrame));
+        NSSet *bset = [NSSet setWithObject:bt];
+        bt->_customPhase = UITouchPhaseBegan;
+        [grid touchesBegan:bset withEvent:nil];
+        bt->_customPhase = UITouchPhaseEnded;
+        [grid touchesEnded:bset withEvent:nil];
+        assert([proxy.markedSubstring isEqualToString:@"gu"]);
+        tapGridKey(grid, @"key_backspace");
+        tapGridKey(grid, @"key_backspace");
+
+        // Also test optional showsGlobeKey=YES single-fire deduplication:
+        grid.showsGlobeKey = YES;
+        [grid layoutIfNeeded];
         NSUInteger beforeGlobe = vc.advanceInputModeCount;
         typeWord(@"ok");
         UIButton *globeBtn = nil;
@@ -583,11 +643,144 @@ int main(int argc, char *argv[]) {
             if ([sub isKindOfClass:UIButton.class]) { globeBtn = (UIButton *)sub; break; }
         }
         assert(globeBtn && !globeBtn.hidden);
-        // Trigger real UIButton control action on _globeButton (cursor was right before '。' -> '你好呀ok。')!
+        fireControlEvent(globeBtn, UIControlEventAllTouchEvents);
+        fireControlEvent(globeBtn, UIControlEventAllTouchEvents);
         fireControlEvent(globeBtn, UIControlEventAllTouchEvents);
         assert([proxy.storage isEqualToString:@"你好呀ok。"]);
-        assert(vc.advanceInputModeCount > beforeGlobe);
-        printf("14. Globe ('🌐') keyboard switcher button verified OK\n");
+        assert(vc.advanceInputModeCount == beforeGlobe + 1);
+        grid.showsGlobeKey = NO;
+
+        // Verify viewWillDisappear / viewDidDisappear clean teardown & viewWillAppear recovery:
+        typeWord(@"ni");
+        assert(grid.composing && proxy.markedRange.location != NSNotFound);
+        [vc viewWillDisappear:NO];
+        [vc viewDidDisappear:NO];
+        assert(!grid.composing && proxy.markedRange.location == NSNotFound);
+        [vc viewWillAppear:NO];
+
+        // Verify Email/URL field auto-English -> Default field auto-restores Chinese mode:
+        proxy.keyboardType = UIKeyboardTypeEmailAddress;
+        [vc viewWillAppear:NO];
+        assert(grid.englishMode == YES);
+        proxy.keyboardType = UIKeyboardTypeDefault;
+        [vc viewWillAppear:NO];
+        assert(grid.englishMode == NO);
+        printf("14. Globe single-fire deduplication, disappearance teardown & keyboardType auto-restore verified OK\n");
+
+        // TEST 15: Top-row Q-P swipe-up digits (1-9, 0), Backspace swipe-left clear, Return long-press newline, Candidate Pin/Forget menu!
+        [proxy reset];
+        typeWord(@"nihao");
+        // Swipe up on 'e' while composing 'nihao' -> auto-commits '你好' + '3'!
+        {
+            CGRect eRect = keyFrameInGrid(grid, @"key_e");
+            FakeTouch *ft = [FakeTouch new];
+            ft->_targetView = grid;
+            ft->_pt = CGPointMake(CGRectGetMidX(eRect), CGRectGetMidY(eRect));
+            NSSet *fset = [NSSet setWithObject:ft];
+            ft->_customPhase = UITouchPhaseBegan;
+            [grid touchesBegan:fset withEvent:nil];
+            ft->_pt.y -= 24.0;
+            ft->_customPhase = UITouchPhaseMoved;
+            [grid touchesMoved:fset withEvent:nil];
+            ft->_customPhase = UITouchPhaseEnded;
+            [grid touchesEnded:fset withEvent:nil];
+        }
+        assert([proxy.storage isEqualToString:@"你好3"]);
+
+        // Swipe up across all 10 top-row keys Q..P -> "1234567890"
+        [proxy reset];
+        for (NSString *k in @[@"q",@"w",@"e",@"r",@"t",@"y",@"u",@"i",@"o",@"p"]) {
+            CGRect kr = keyFrameInGrid(grid, [NSString stringWithFormat:@"key_%@", k]);
+            FakeTouch *ft = [FakeTouch new];
+            ft->_targetView = grid;
+            ft->_pt = CGPointMake(CGRectGetMidX(kr), CGRectGetMidY(kr));
+            NSSet *fset = [NSSet setWithObject:ft];
+            ft->_customPhase = UITouchPhaseBegan;
+            [grid touchesBegan:fset withEvent:nil];
+            ft->_pt.y -= 22.0;
+            ft->_customPhase = UITouchPhaseMoved;
+            [grid touchesMoved:fset withEvent:nil];
+            ft->_customPhase = UITouchPhaseEnded;
+            [grid touchesEnded:fset withEvent:nil];
+        }
+        assert([proxy.storage isEqualToString:@"1234567890"]);
+
+        // Backspace swipe-left clears entire unconfirmed pinyin string without touching committed text!
+        typeWord(@"nihaoshijie");
+        assert(grid.composing && proxy.markedRange.location != NSNotFound);
+        {
+            CGRect delRect = keyFrameInGrid(grid, @"key_backspace");
+            FakeTouch *dt = [FakeTouch new];
+            dt->_targetView = grid;
+            dt->_pt = CGPointMake(CGRectGetMidX(delRect), CGRectGetMidY(delRect));
+            NSSet *dset = [NSSet setWithObject:dt];
+            dt->_customPhase = UITouchPhaseBegan;
+            [grid touchesBegan:dset withEvent:nil];
+            dt->_pt.x -= 30.0;
+            dt->_customPhase = UITouchPhaseMoved;
+            [grid touchesMoved:dset withEvent:nil];
+            dt->_customPhase = UITouchPhaseEnded;
+            [grid touchesEnded:dset withEvent:nil];
+        }
+        assert(!grid.composing && proxy.markedRange.location == NSNotFound);
+        assert([proxy.storage isEqualToString:@"1234567890"]);
+
+        // Long-press Return in UIReturnKeySend (WeChat chat box) inserts '\r' newline without double-sending on lift!
+        proxy.returnKeyType = UIReturnKeySend;
+        [vc viewWillAppear:NO];
+        {
+            CGRect retRect = keyFrameInGrid(grid, @"key_return");
+            FakeTouch *rt = [FakeTouch new];
+            rt->_targetView = grid;
+            rt->_pt = CGPointMake(CGRectGetMidX(retRect), CGRectGetMidY(retRect));
+            NSSet *rset = [NSSet setWithObject:rt];
+            rt->_customPhase = UITouchPhaseBegan;
+            [grid touchesBegan:rset withEvent:nil];
+            pumpRunLoop(0.40); // triggers 0.36s hold timer
+            rt->_customPhase = UITouchPhaseEnded;
+            [grid touchesEnded:rset withEvent:nil];
+        }
+        assert([proxy.storage isEqualToString:@"1234567890\r"]);
+        proxy.returnKeyType = UIReturnKeyDefault;
+        [vc viewWillAppear:NO];
+
+        // Candidate long-press [置顶 | 删词] menu:
+        typeWord(@"ceshi");
+        [(id<QPCandidateBarDelegate>)vc candidateBar:bar didLongPressCandidateAtIndex:1 sourceView:bar];
+        tapUIButton(vc.view, @"cand_action_pin");
+        assert([proxy.markedSubstring isEqualToString:@"ce shi"]);
+        [(id<QPCandidateBarDelegate>)vc candidateBar:bar didLongPressCandidateAtIndex:0 sourceView:bar];
+        tapUIButton(vc.view, @"cand_action_forget");
+        tapGridKey(grid, @"key_space");
+        pumpRunLoop(1.35); // allow action toast to dismiss cleanly
+        printf("15. Swipe-up digits (1-0), Backspace swipe-clear, WeChat long-press newline & Pin/Forget menu verified OK\n");
+
+        // TEST 16: Verify Keyboard Extension single-slot theme switching footprint across all 6 textured themes!
+        {
+            double preThemeMem = footprintMiB();
+            NSArray<NSString *> *customThemes = @[@"Typewriter", @"Mechanical", @"Pebble", @"LiquidGlass", @"Washi", @"Timber"];
+            for (NSString *tid in customThemes) {
+                @autoreleasepool {
+                    QPSharedConfig.themeIdentifier = tid;
+                    pumpRunLoop(0.01);
+                    assert([grid.theme.identifier isEqualToString:tid]);
+                    assert(grid.theme.isTextured);
+                    assert(grid.theme.backgroundImage != nil && grid.theme.candidateImage != nil);
+                    assert(grid.theme.letterKeyImage != nil && grid.theme.functionKeyImage != nil);
+                    assert(grid.theme.selectKeyImage != nil && grid.theme.confirmKeyImage != nil);
+                    UIGraphicsBeginImageContextWithOptions(CGSizeMake(393.0, 212.0), YES, 2.0);
+                    [grid drawRect:grid.bounds];
+                    UIGraphicsEndImageContext();
+                }
+            }
+            double extThemedMem = footprintMiB();
+            double themeDelta = extThemedMem - preThemeMem;
+            printf("16. KeyboardViewController across all 6 textured themes: %.2f -> %.2f MiB (delta %+.2f MiB)\n",
+                   preThemeMem, extThemedMem, themeDelta);
+            assert(themeDelta < 8.0);
+            QPSharedConfig.themeIdentifier = @"default";
+            pumpRunLoop(0.01);
+        }
 
         // Render pixel-accurate Light & Dark reference comparison images!
         Engine *engine = [[Engine alloc] initWithPath:[dataDir stringByAppendingPathComponent:@"words.bin"]];
@@ -614,9 +807,107 @@ int main(int argc, char *argv[]) {
         pumpRunLoop(0.04);
         renderReferencePreview([outDir stringByAppendingPathComponent:@"ios-kbd-expanded.png"], NO, s, YES, YES, NO);
 
+        // Verify compact callout layer bounds (< 150x150pt instead of full-grid 5.8 MiB backing store):
+        {
+            CGRect eRect = keyFrameInGrid(grid, @"key_e");
+            FakeTouch *ct = [FakeTouch new];
+            ct->_targetView = grid;
+            ct->_pt = CGPointMake(CGRectGetMidX(eRect), CGRectGetMidY(eRect));
+            NSSet *cset = [NSSet setWithObject:ct];
+            ct->_customPhase = UITouchPhaseBegan;
+            [grid touchesBegan:cset withEvent:nil];
+            for (UIView *sub in grid.subviews) {
+                if ([NSStringFromClass(sub.class) isEqualToString:@"QPCalloutBubbleView"]) {
+                    assert(!sub.hidden);
+                    assert(CGRectGetWidth(sub.bounds) <= 140.0 && CGRectGetHeight(sub.bounds) <= 140.0);
+                }
+            }
+            ct->_customPhase = UITouchPhaseCancelled;
+            [grid touchesCancelled:cset withEvent:nil];
+        }
+
+        // Verify HomeViewController does NOT tear down _trialField on UITextInputCurrentInputModeDidChangeNotification!
+        {
+            HomeViewController *home = [HomeViewController new];
+            home.view.frame = CGRectMake(0, 0, 440, 956);
+            [home.view setNeedsLayout];
+            [home.view layoutIfNeeded];
+            UITextField *tf = (UITextField *)findByID(home.view, @"TrialInputField");
+            assert(tf != nil && tf.superview != nil);
+            UIView *origCard = tf.superview;
+            [NSNotificationCenter.defaultCenter postNotificationName:UITextInputCurrentInputModeDidChangeNotification object:nil];
+            [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillEnterForegroundNotification object:nil];
+            assert(tf.superview == origCard);
+
+            // Verify all 6 custom themes switch live via HomeViewController cards without detaching _trialField and render crisp previews!
+            NSArray<NSString *> *customThemes = @[@"Typewriter", @"Mechanical", @"Pebble", @"LiquidGlass", @"Washi", @"Timber"];
+            for (NSString *tid in customThemes) {
+                @autoreleasepool {
+                    UIView *card = findByID(home.view, [NSString stringWithFormat:@"theme_card_%@", tid]);
+                    assert([card isKindOfClass:UIControl.class]);
+                    fireControlEvent((UIControl *)card, UIControlEventTouchUpInside);
+                    pumpRunLoop(0.02);
+                    assert(tf.superview == origCard);
+                    assert([QPSharedConfig.themeIdentifier isEqualToString:tid]);
+                    assert([grid.theme.identifier isEqualToString:tid]);
+                    assert(grid.theme.isTextured);
+
+                    [proxy reset];
+                    typeWord(@"qbwjcyx");
+                    UIGraphicsImageRendererFormat *kfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    kfmt.scale = 3.0;
+                    kfmt.opaque = YES;
+                    UIGraphicsImageRenderer *kr = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(393.0, 262.0) format:kfmt];
+                    UIImage *kimg = [kr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    NSString *kout = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ios-theme-%@.png", tid]];
+                    assert([UIImagePNGRepresentation(kimg) writeToFile:kout atomically:YES]);
+                    tapGridKey(grid, @"key_space");
+                    assert([proxy.storage isEqualToString:@"请帮我检查一下"]);
+                }
+            }
+            printf("17. HomeViewController live theme switching & all 6 theme renders verified OK\n");
+
+            // Render HomeViewController snapshot showing active theme strip ('Timber' selected, then reset to 'default')
+            @autoreleasepool {
+                UIGraphicsImageRendererFormat *hfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                hfmt.scale = 2.0;
+                hfmt.opaque = YES;
+                UIGraphicsImageRenderer *hr = [[UIGraphicsImageRenderer alloc] initWithSize:home.view.bounds.size format:hfmt];
+                UIImage *himg = [hr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                    [home.view.layer renderInContext:rctx.CGContext];
+                }];
+                assert([UIImagePNGRepresentation(himg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-home-themes.png"] atomically:YES]);
+            }
+
+            UIView *defCard = findByID(home.view, @"theme_card_default");
+            assert([defCard isKindOfClass:UIControl.class]);
+            fireControlEvent((UIControl *)defCard, UIControlEventTouchUpInside);
+            pumpRunLoop(0.02);
+            assert([QPSharedConfig.themeIdentifier isEqualToString:@"default"]);
+            assert(!grid.theme.isTextured);
+        }
+
+        // Verify Chrome ChatGPT ProseMirror streaming textDidChange: mid-composition (> 1.5s pause) never orphans markedRange!
+        {
+            [proxy reset];
+            typeWord(@"nihao");
+            assert(proxy.markedRange.location != NSNotFound);
+            UIView *origCandBtn = findByID(bar, @"cand_0");
+            assert(origCandBtn != nil);
+            for (int i = 0; i < 25; ++i) {
+                [vc textDidChange:nil];
+            }
+            assert(grid.composing && [proxy.markedSubstring isEqualToString:@"ni hao"]);
+            assert(findByID(bar, @"cand_0") == origCandBtn); // zero button teardown churn!
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"你好"] && proxy.markedRange.location == NSNotFound);
+        }
+
         [vc didReceiveMemoryWarning];
         [ranker shutdown];
-        printf("15. Memory warning resilience & preview renders PASSED!\n");
+        printf("16. Compact callout IOSurface bounds, memory warning cooldown & preview renders PASSED!\n");
         return 0;
     }
 }

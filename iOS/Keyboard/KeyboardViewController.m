@@ -8,6 +8,7 @@
 #import "QPKeyGridView.h"
 #import "QPCandidateBarView.h"
 #import "QPExpandedCandidatesView.h"
+#import <CoreFoundation/CoreFoundation.h>
 
 static Engine *gSharedEngine;
 static SmartRanker *gSharedRanker;
@@ -38,6 +39,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 @implementation KeyboardViewController {
     Session *_session;
     UIView *_contentView;
+    UIImageView *_backgroundImageView;
     QPCandidateBarView *_candidateBar;
     QPKeyGridView *_keyGrid;
     QPExpandedCandidatesView *_expandedView;
@@ -49,7 +51,16 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     NSTimeInterval _lastProxyEditTime;
     NSUInteger _virtualCursor;
     NSTimeInterval _lastSpaceTime;
+    NSTimeInterval _lastGlobeSwitchTime;
+    __weak UITouch *_lastGlobeTouch;
+    NSUUID *_lastDocumentID;
+    BOOL _proxyForcedEnglish;
+    BOOL _proxyForcedNumbers;
+    BOOL _isDisappearing;
+    NSTimeInterval _memoryWarningCooldownUntil;
     UIView *_actionToast;
+    UIControl *_candidateMenuOverlay;
+    NSUInteger _managedCandidateIndex;
 }
 
 - (void)viewDidLoad {
@@ -68,16 +79,28 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
     __weak KeyboardViewController *weakSelf = self;
     _session.refreshCandidates = ^(dispatch_block_t apply) {
-        KeyboardViewController *vc = weakSelf;
-        if (!vc || vc->_englishMode) return;
-        apply();
-        [vc refreshCandidateUI];
+        dispatch_block_t work = ^{
+            KeyboardViewController *vc = weakSelf;
+            if (!vc || vc->_englishMode || vc->_isDisappearing || !vc.view.window) return;
+            apply();
+            [vc refreshCandidateUI];
+        };
+        if (NSThread.isMainThread) work();
+        else dispatch_async(dispatch_get_main_queue(), work);
     };
 
     UIView *hostView = self.inputView ?: self.view;
     _contentView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 393, 262)];
     _contentView.translatesAutoresizingMaskIntoConstraints = NO;
+    _contentView.clipsToBounds = YES;
     [hostView addSubview:_contentView];
+
+    _backgroundImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _backgroundImageView.contentMode = UIViewContentModeScaleAspectFill;
+    _backgroundImageView.clipsToBounds = YES;
+    _backgroundImageView.userInteractionEnabled = NO;
+    _backgroundImageView.hidden = YES;
+    [_contentView addSubview:_backgroundImageView];
 
     _heightConstraint = [_contentView.heightAnchor constraintEqualToConstant:[self preferredKeyboardHeight]];
     _heightConstraint.priority = 999;
@@ -95,7 +118,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
     _keyGrid = [[QPKeyGridView alloc] initWithFrame:CGRectZero];
     _keyGrid.delegate = self;
-    _keyGrid.showsGlobeKey = YES;
+    _keyGrid.showsGlobeKey = NO;
     [_contentView addSubview:_keyGrid];
 
     _expandedView = [[QPExpandedCandidatesView alloc] initWithFrame:CGRectZero];
@@ -103,21 +126,95 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     _expandedView.hidden = YES;
     [_contentView addSubview:_expandedView];
 
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(onThemeSettingChanged)
+                                               name:QPThemeDidChangeNotification
+                                             object:nil];
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    (__bridge const void *)self,
+                                    onDarwinThemeNotification,
+                                    (__bridge CFStringRef)QPDarwinThemeChangedNotification,
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+
     [self updateThemeAndProxyTraits];
     if (!_englishMode && gSharedRanker.enabled) [gSharedRanker warmUp];
 }
 
+static void onDarwinThemeNotification(CFNotificationCenterRef center,
+                                      void *observer,
+                                      CFNotificationName name,
+                                      const void *object,
+                                      CFDictionaryRef userInfo) {
+    (void)center; (void)name; (void)object; (void)userInfo;
+    KeyboardViewController *vc = (__bridge KeyboardViewController *)observer;
+    if (!vc) return;
+    if (NSThread.isMainThread) {
+        [vc onThemeSettingChanged];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [vc onThemeSettingChanged];
+        });
+    }
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                       (__bridge const void *)self,
+                                       (__bridge CFStringRef)QPDarwinThemeChangedNotification,
+                                       NULL);
+}
+
+- (void)onThemeSettingChanged {
+    if (_isDisappearing) return;
+    [self updateThemeAndProxyTraits];
+    [self refreshCandidateUI];
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    _isDisappearing = NO;
+    _contentView.hidden = NO;
     _heightConstraint.constant = [self preferredKeyboardHeight];
     [self syncPreferences];
     [self updateThemeAndProxyTraits];
+    [self refreshCandidateUI];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    _isDisappearing = YES;
+    [_keyGrid cancelActiveInteractions];
+    [self dismissCandidateActionMenu];
+    [self collapseExpandedCandidates];
+    [_actionToast removeFromSuperview];
+    _actionToast = nil;
+    if (_session.raw.length || _hasMarkedText) {
+        [_session clear];
+        if (_hasMarkedText) {
+            @try {
+                [self markProxyEdited];
+                [self.textDocumentProxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
+                [self.textDocumentProxy unmarkText];
+            } @catch (NSException *e) { (void)e; }
+            _hasMarkedText = NO;
+        }
+        _keyGrid.composing = NO;
+        [self refreshCandidateUI];
+    }
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    _contentView.hidden = YES;
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat W = CGRectGetWidth(_contentView.bounds);
     CGFloat H = CGRectGetHeight(_contentView.bounds);
+    _backgroundImageView.frame = _contentView.bounds;
     CGFloat targetH = [self preferredKeyboardHeight];
     if (_heightConstraint && fabs(_heightConstraint.constant - targetH) > 0.5) {
         _heightConstraint.constant = targetH;
@@ -131,32 +228,55 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 - (CGFloat)preferredKeyboardHeight {
     BOOL compact = (self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact);
-    if (!compact && self.view.window.windowScene) {
+    CGFloat screenW = CGRectGetWidth(self.view.bounds);
+    if (self.view.window.windowScene) {
         CGSize sz = self.view.window.windowScene.screen.bounds.size;
-        compact = (sz.width > sz.height && MIN(sz.width, sz.height) < 500.0);
+        if (!compact) compact = (sz.width > sz.height && MIN(sz.width, sz.height) < 500.0);
+        screenW = MAX(screenW, MIN(sz.width, sz.height));
+    } else if (screenW < 340.0) {
+        CGSize sz = UIScreen.mainScreen.bounds.size;
+        if (!compact) compact = (sz.width > sz.height && MIN(sz.width, sz.height) < 500.0);
+        screenW = MAX(screenW, MIN(sz.width, sz.height));
     }
-    return compact ? 204.0 : 264.0;
+    if (compact) return 204.0;
+    // Match native iOS keyboard muscle-memory height across device tiers:
+    // Plus / Pro Max (>= 420pt wide) -> 276pt (~46pt keys); Standard (385-419pt) -> 264pt; Mini/SE -> 256pt.
+    if (screenW >= 420.0) return 276.0;
+    if (screenW < 385.0 && screenW > 200.0) return 256.0;
+    return 264.0;
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    [self updateThemeAndProxyTraits];
+    if (!previousTraitCollection) return;
+    if (previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle ||
+        previousTraitCollection.verticalSizeClass != self.traitCollection.verticalSizeClass) {
+        CGFloat targetH = [self preferredKeyboardHeight];
+        if (_heightConstraint && fabs(_heightConstraint.constant - targetH) > 0.5) {
+            _heightConstraint.constant = targetH;
+        }
+        [self updateThemeAndProxyTraits];
+    }
 }
 
 - (void)didReceiveMemoryWarning {
     [super didReceiveMemoryWarning];
-    // Respect iOS Keyboard Extension memory ceiling: release neural KV/weight buffers immediately.
+    // Respect iOS Keyboard Extension memory ceiling: unload neural buffers and hold lexicon fallback for 15s
+    // so heavy host web pages under memory pressure do not thrash-reload the 8M model on every keystroke.
+    _memoryWarningCooldownUntil = NSProcessInfo.processInfo.systemUptime + 15.0;
     if (gSharedRanker.enabled) {
         gSharedRanker.enabled = NO;
-        gSharedRanker.enabled = QPSharedConfig.smartRankingEnabled;
     }
+    [QPKeyboardTheme purgeMemoryCache];
 }
 
 #pragma mark - Preferences & Proxy Inspection
 
 - (void)syncPreferences {
     gSharedEngine.disableCorrections = !QPSharedConfig.correctionsEnabled;
-    gSharedRanker.enabled = QPSharedConfig.smartRankingEnabled;
+    BOOL allowSmart = QPSharedConfig.smartRankingEnabled &&
+                      (NSProcessInfo.processInfo.systemUptime >= _memoryWarningCooldownUntil);
+    gSharedRanker.enabled = allowSmart;
     gSharedLearning.paused = QPSharedConfig.learningPaused;
     _session.predictionsEnabled = QPSharedConfig.predictionsEnabled;
 }
@@ -171,15 +291,17 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ||
                 (proxy.keyboardAppearance == UIKeyboardAppearanceDark);
-    QPKeyboardTheme *theme = [QPKeyboardTheme themeForDark:dark];
+    QPKeyboardTheme *theme = [QPKeyboardTheme currentThemeForDark:dark];
     UIView *container = self.inputView ?: self.view;
     _contentView.backgroundColor = theme.keyboardBackground;
     container.backgroundColor = theme.keyboardBackground;
     self.view.backgroundColor = theme.keyboardBackground;
+    _backgroundImageView.image = theme.backgroundImage;
+    _backgroundImageView.hidden = (theme.backgroundImage == nil);
     _candidateBar.theme = theme;
     _keyGrid.theme = theme;
     _expandedView.theme = theme;
-    _keyGrid.showsGlobeKey = YES;
+    _keyGrid.showsGlobeKey = NO;
 
     UIReturnKeyType rk = proxy.returnKeyType;
     NSString *rTitle = @"换行";
@@ -202,11 +324,23 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
     UIKeyboardType kt = proxy.keyboardType;
     if (!_session.raw.length) {
-        if (kt == UIKeyboardTypeURL || kt == UIKeyboardTypeEmailAddress || kt == UIKeyboardTypeASCIICapable) {
+        BOOL needsAscii = (kt == UIKeyboardTypeURL || kt == UIKeyboardTypeEmailAddress ||
+                           kt == UIKeyboardTypeASCIICapable || kt == UIKeyboardTypeASCIICapableNumberPad);
+        BOOL needsNum = (kt == UIKeyboardTypeNumberPad || kt == UIKeyboardTypeNumbersAndPunctuation ||
+                         kt == UIKeyboardTypeDecimalPad || kt == UIKeyboardTypePhonePad);
+        if (needsAscii) {
+            if (!_englishMode) _proxyForcedEnglish = YES;
             [self setEnglishMode:YES];
-        } else if (kt == UIKeyboardTypeNumberPad || kt == UIKeyboardTypeNumbersAndPunctuation ||
-                   kt == UIKeyboardTypeDecimalPad || kt == UIKeyboardTypePhonePad) {
+        } else if (_proxyForcedEnglish) {
+            _proxyForcedEnglish = NO;
+            [self setEnglishMode:NO];
+        }
+        if (needsNum) {
+            if (_keyGrid.page != QPKeyPageNumbers) _proxyForcedNumbers = YES;
             _keyGrid.page = QPKeyPageNumbers;
+        } else if (_proxyForcedNumbers) {
+            _proxyForcedNumbers = NO;
+            _keyGrid.page = QPKeyPageLetters;
         }
     }
 }
@@ -225,6 +359,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 - (void)textWillChange:(id<UITextInput>)textInput {
     (void)textInput;
+    [self syncPreferences];
 }
 
 - (void)markProxyEdited {
@@ -233,13 +368,36 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 - (void)textDidChange:(id<UITextInput>)textInput {
     (void)textInput;
-    // Ignore asynchronous XPC echoes triggered by our own recent proxy mutations.
-    if ((NSProcessInfo.processInfo.systemUptime - _lastProxyEditTime) < 0.12) {
+    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    NSUUID *docID = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
+    BOOL docChanged = (docID && _lastDocumentID && ![docID isEqual:_lastDocumentID]);
+    if (docID) _lastDocumentID = docID;
+
+    NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - _lastProxyEditTime;
+    // Ignore asynchronous XPC echoes from the same text field (heavy apps/WKWebView can take 150-350ms).
+    if (!docChanged && elapsed < 0.42) {
         return;
     }
-    // External cursor jump or field switch: clear composition and context cleanly.
+    if (!docChanged && _session.raw.length && _hasMarkedText) {
+        // Streaming web pages (e.g. ChatGPT ProseMirror in Chrome/Safari WKWebView) fire textDidChange:
+        // continuously while the user pauses mid-pinyin. Never orphan an active IME composition unless
+        // the host field was actually wiped empty (e.g. tapping a clear 'x' button).
+        BOOL fieldWiped = !proxy.hasText && !proxy.documentContextBeforeInput.length;
+        if (!fieldWiped) {
+            return;
+        }
+    }
+    // External cursor jump, field wipe, or field switch: close any active composition cleanly before reset.
     _virtualCursor = 0;
-    _hasMarkedText = NO;
+    if (_hasMarkedText) {
+        if (!docChanged) {
+            @try {
+                [self markProxyEdited];
+                [proxy unmarkText];
+            } @catch (NSException *e) { (void)e; }
+        }
+        _hasMarkedText = NO;
+    }
     if (_session.raw.length) {
         [_session clear];
         _keyGrid.composing = NO;
@@ -288,6 +446,28 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     return pre;
 }
 
+- (void)commitTextToProxy:(NSString *)text {
+    if (!text.length) return;
+    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    if (!proxy) return;
+    [self markProxyEdited];
+    if (_hasMarkedText) {
+        // Confirm active IME composition via setMarkedText + unmarkText (W3C/WebKit confirmComposition / compositionend).
+        // Calling insertText directly while markedText is open leaves WKWebView contenteditable editors (e.g. ChatGPT
+        // ProseMirror in Chrome/Safari) stuck in composing=true and triggers DOM reconciliation hangs!
+        @try {
+            [proxy setMarkedText:text selectedRange:NSMakeRange(text.length, 0)];
+            [proxy unmarkText];
+        } @catch (NSException *e) {
+            (void)e;
+            [proxy insertText:text];
+        }
+        _hasMarkedText = NO;
+    } else {
+        [proxy insertText:text];
+    }
+}
+
 - (void)deliverSessionToProxy {
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if (!proxy) return;
@@ -297,10 +477,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
     [self markProxyEdited];
     if (commit.length) {
-        // UIKit's -[UITextDocumentProxy insertText:] atomically replaces any active markedTextRange
-        // and clears the mark in one XPC step, avoiding setMarkedText+unmarkText+setMarkedText coalescing races!
-        [proxy insertText:commit];
-        _hasMarkedText = NO;
+        [self commitTextToProxy:commit];
 
         NSUInteger startLoc = _virtualCursor;
         _virtualCursor += commit.length;
@@ -336,25 +513,43 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 - (void)commitRawPreedit {
     if (!_session.raw.length) return;
+    if ([_session key:kVK_Return characters:@"\r" flags:0]) {
+        [self deliverSessionToProxy];
+        return;
+    }
     NSString *raw = [_session.raw hasPrefix:@";xm"] ? [_session.raw substringFromIndex:3] : _session.raw;
     [_session clear];
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     [self markProxyEdited];
     if (raw.length) {
-        [proxy insertText:raw];
+        [self commitTextToProxy:raw];
     } else if (_hasMarkedText) {
         @try {
             [proxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
             [proxy unmarkText];
         } @catch (NSException *e) { (void)e; }
+        _hasMarkedText = NO;
     }
-    _hasMarkedText = NO;
     _keyGrid.composing = NO;
     [self collapseExpandedCandidates];
     [self refreshCandidateUI];
 }
 
 - (void)refreshCandidateUI {
+    [self dismissCandidateActionMenu];
+    NSMutableString *tail = [NSMutableString stringWithCapacity:2];
+    if (!_englishMode && _session.raw.length && ![_session.raw hasPrefix:@";"]) {
+        for (NSInteger i = (NSInteger)_session.raw.length - 1; i >= 0 && tail.length < 2; --i) {
+            unichar c = [_session.raw characterAtIndex:(NSUInteger)i];
+            if (c == '\'') break;
+            if (c >= 'A' && c <= 'Z') c = (unichar)(c - 'A' + 'a');
+            if (c >= 'a' && c <= 'z') {
+                [tail insertString:[NSString stringWithCharacters:&c length:1] atIndex:0];
+            }
+        }
+    }
+    _keyGrid.pinyinTail = tail;
+
     NSArray<Candidate *> *items = _englishMode ? @[] : (_session.items ?: @[]);
     [_candidateBar updateWithCandidates:items predicting:_session.predicting preedit:_session.preedit];
     if (!_expandedView.hidden) {
@@ -417,7 +612,8 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 - (void)insertDirectPunctuationOrSymbol:(NSString *)text {
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if (_session.raw.length) {
-        if ([_session key:0 characters:text flags:0]) {
+        BOOL isDigit = (text.length == 1 && [text characterAtIndex:0] >= '0' && [text characterAtIndex:0] <= '9');
+        if (!isDigit && [_session key:0 characters:text flags:0]) {
             [self deliverSessionToProxy];
             return;
         }
@@ -446,6 +642,47 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     }
     [_session dismissPrediction];
     [self refreshCandidateUI];
+}
+
+- (void)keyGrid:(QPKeyGridView *)grid didTapSwipeUpText:(NSString *)text {
+    (void)grid;
+    _lastSpaceTime = 0;
+    [self dismissCandidateActionMenu];
+    [self verifyContextContinuity];
+    [self insertDirectPunctuationOrSymbol:text];
+}
+
+- (void)keyGridDidSwipeClearBackspace:(QPKeyGridView *)grid {
+    (void)grid;
+    _lastSpaceTime = 0;
+    [self dismissCandidateActionMenu];
+    if (_session.raw.length || _hasMarkedText) {
+        [self keyGridPlayFeedback:_keyGrid isModifier:YES];
+        [_session clear];
+        [self deliverSessionToProxy];
+        [self showToast:@"已清空拼音"];
+    }
+}
+
+- (void)keyGridDidLongPressReturn:(QPKeyGridView *)grid {
+    (void)grid;
+    _lastSpaceTime = 0;
+    [self dismissCandidateActionMenu];
+    if (_session.raw.length) {
+        [self commitRawPreedit];
+    }
+    if (_session.predicting) {
+        [_session dismissPrediction];
+        [self refreshCandidateUI];
+    }
+    [_session resetContext];
+    [_session breakPhrase];
+    [self markProxyEdited];
+    // In IM boxes where Return == Send (e.g. WeChat without independent send button), '\r' inserts
+    // a multi-line break in UITextView without matching shouldChangeText's [text isEqualToString:@"\n"] Send hook!
+    NSString *nl = (self.textDocumentProxy.returnKeyType == UIReturnKeySend) ? @"\r" : @"\n";
+    [self.textDocumentProxy insertText:nl];
+    [self showToast:@"已换行"];
 }
 
 - (void)keyGrid:(QPKeyGridView *)grid didTapText:(NSString *)text {
@@ -549,6 +786,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 - (void)keyGridDidToggleLanguage:(QPKeyGridView *)grid {
     (void)grid;
+    _proxyForcedEnglish = NO;
     [self setEnglishMode:!_englishMode];
 }
 
@@ -558,6 +796,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 - (void)keyGrid:(QPKeyGridView *)grid didChangePage:(QPKeyPage)page {
     (void)grid; (void)page;
+    _proxyForcedNumbers = NO;
 }
 
 - (void)keyGrid:(QPKeyGridView *)grid moveCursorBy:(NSInteger)offset {
@@ -573,8 +812,11 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 - (void)keyGrid:(QPKeyGridView *)grid handleGlobeFromView:(UIView *)view withEvent:(UIEvent *)event {
     (void)grid;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     UITouch *touch = event.allTouches.anyObject;
     if (!touch) {
+        if ((now - _lastGlobeSwitchTime) < 0.35) return;
+        _lastGlobeSwitchTime = now;
         if (_session.raw.length) [self commitRawPreedit];
         [self advanceToNextInputMode];
         return;
@@ -584,7 +826,18 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     }
     if (self.needsInputModeSwitchKey) {
         [self handleInputModeListFromView:view withEvent:event];
-    } else if (touch.phase == UITouchPhaseEnded) {
+        return;
+    }
+    // On Face ID / Dynamic Island devices (needsInputModeSwitchKey == NO), UIControlEventAllTouchEvents
+    // dispatches multiple callbacks during UITouchPhaseEnded. Strictly deduplicate by touch & cooldown
+    // so advanceToNextInputMode never double-fires and wedges UIKit's keyboard switcher transition!
+    if (touch.phase == UITouchPhaseEnded) {
+        CGPoint pt = [touch locationInView:view];
+        if (!CGRectContainsPoint(CGRectInset(view.bounds, -14.0, -14.0), pt)) return;
+        if (touch == _lastGlobeTouch || (now - _lastGlobeSwitchTime) < 0.45) return;
+        _lastGlobeTouch = touch;
+        _lastGlobeSwitchTime = now;
+        [_keyGrid cancelActiveInteractions];
         [self advanceToNextInputMode];
     }
 }
@@ -649,16 +902,93 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     [self deliverSessionToProxy];
 }
 
+- (void)dismissCandidateActionMenu {
+    [_candidateMenuOverlay removeFromSuperview];
+    _candidateMenuOverlay = nil;
+}
+
 - (void)candidateBar:(QPCandidateBarView *)bar didLongPressCandidateAtIndex:(NSUInteger)index sourceView:(UIView *)view {
-    (void)bar; (void)view;
-    if (![_session canManage:(NSInteger)index]) return;
-    NSString *word = _session.items[index].text;
-    if ([_session manage:(NSInteger)index action:WordPin]) {
-        if (QPSharedConfig.hapticsEnabled) {
-            if (!_hapticLight) _hapticLight = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-            [_hapticLight impactOccurred];
-        }
+    (void)bar;
+    if (index >= _session.items.count || ![_session canManage:(NSInteger)index]) return;
+    [self dismissCandidateActionMenu];
+    _managedCandidateIndex = index;
+
+    if (QPSharedConfig.hapticsEnabled) {
+        if (!_hapticLight) _hapticLight = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [_hapticLight impactOccurred];
+    }
+
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ||
+                (self.textDocumentProxy.keyboardAppearance == UIKeyboardAppearanceDark);
+    QPKeyboardTheme *theme = [QPKeyboardTheme currentThemeForDark:dark];
+
+    UIControl *overlay = [[UIControl alloc] initWithFrame:_contentView.bounds];
+    overlay.backgroundColor = UIColor.clearColor;
+    overlay.accessibilityIdentifier = @"cand_menu_overlay";
+    [overlay addTarget:self action:@selector(dismissCandidateActionMenu) forControlEvents:UIControlEventTouchDown];
+
+    CGFloat menuW = 136.0, menuH = 38.0;
+    CGRect srcRect = view ? [view convertRect:view.bounds toView:_contentView] : CGRectMake(24, 6, 60, 36);
+    CGFloat menuX = CGRectGetMidX(srcRect) - menuW * 0.5;
+    menuX = MAX(8.0, MIN(menuX, CGRectGetWidth(_contentView.bounds) - menuW - 8.0));
+    CGFloat menuY = CGRectGetMaxY(srcRect) + 4.0;
+
+    UIView *pill = [[UIView alloc] initWithFrame:CGRectMake(menuX, menuY, menuW, menuH)];
+    pill.backgroundColor = theme.calloutFillColor;
+    pill.layer.cornerRadius = 8.5;
+    pill.layer.cornerCurve = kCACornerCurveContinuous;
+    pill.layer.borderWidth = 0.6;
+    pill.layer.borderColor = theme.calloutBorderColor.CGColor;
+    pill.layer.shadowColor = UIColor.blackColor.CGColor;
+    pill.layer.shadowOpacity = dark ? 0.45 : 0.16;
+    pill.layer.shadowRadius = 8.0;
+    pill.layer.shadowOffset = CGSizeMake(0, 3.0);
+
+    UIButton *pinBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    pinBtn.frame = CGRectMake(0, 0, menuW * 0.5, menuH);
+    [pinBtn setTitle:@"置顶" forState:UIControlStateNormal];
+    [pinBtn setTitleColor:theme.keyTextColor forState:UIControlStateNormal];
+    pinBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    pinBtn.accessibilityIdentifier = @"cand_action_pin";
+    [pinBtn addTarget:self action:@selector(onCandidateMenuPin) forControlEvents:UIControlEventTouchUpInside];
+    [pill addSubview:pinBtn];
+
+    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(menuW * 0.5 - 0.3, 10.0, 0.6, menuH - 20.0)];
+    sep.backgroundColor = theme.dividerColor;
+    [pill addSubview:sep];
+
+    UIButton *delBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    delBtn.frame = CGRectMake(menuW * 0.5, 0, menuW * 0.5, menuH);
+    [delBtn setTitle:@"删词" forState:UIControlStateNormal];
+    [delBtn setTitleColor:theme.keyTextColor forState:UIControlStateNormal];
+    delBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    delBtn.accessibilityIdentifier = @"cand_action_forget";
+    [delBtn addTarget:self action:@selector(onCandidateMenuForget) forControlEvents:UIControlEventTouchUpInside];
+    [pill addSubview:delBtn];
+
+    [overlay addSubview:pill];
+    [_contentView addSubview:overlay];
+    _candidateMenuOverlay = overlay;
+}
+
+- (void)onCandidateMenuPin {
+    NSUInteger idx = _managedCandidateIndex;
+    [self dismissCandidateActionMenu];
+    if (idx >= _session.items.count || ![_session canManage:(NSInteger)idx]) return;
+    NSString *word = _session.items[idx].text;
+    if ([_session manage:(NSInteger)idx action:WordPin]) {
         [self showToast:[NSString stringWithFormat:@"已置顶「%@」", word]];
+        [self refreshCandidateUI];
+    }
+}
+
+- (void)onCandidateMenuForget {
+    NSUInteger idx = _managedCandidateIndex;
+    [self dismissCandidateActionMenu];
+    if (idx >= _session.items.count || ![_session canManage:(NSInteger)idx]) return;
+    NSString *word = _session.items[idx].text;
+    if ([_session manage:(NSInteger)idx action:WordForget]) {
+        [self showToast:[NSString stringWithFormat:@"已移除「%@」", word]];
         [self refreshCandidateUI];
     }
 }

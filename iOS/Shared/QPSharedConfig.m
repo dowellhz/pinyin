@@ -1,6 +1,9 @@
 #import "QPSharedConfig.h"
+#import <CoreFoundation/CoreFoundation.h>
 
 NSString *const QPAppGroupIdentifier = @"group.local.inputmethod.QingPin";
+NSString *const QPThemeDidChangeNotification = @"QPThemeDidChangeNotification";
+NSString *const QPDarwinThemeChangedNotification = @"local.inputmethod.QingPin.themeChanged";
 
 static NSString *const kDisableSmart = @"DisableSmartRanking";
 static NSString *const kDisableCorrections = @"DisableCorrections";
@@ -8,6 +11,7 @@ static NSString *const kEnableHaptics = @"EnableHaptics";
 static NSString *const kDisableDoubleSpace = @"DisableDoubleSpacePeriod";
 static NSString *const kPauseLearning = @"PauseLearning";
 static NSString *const kDisablePredictions = @"DisablePredictions";
+static NSString *const kKeyboardTheme = @"KeyboardTheme";
 
 @implementation QPSharedConfig
 
@@ -16,7 +20,8 @@ static NSString *const kDisablePredictions = @"DisablePredictions";
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSFileManager *fm = NSFileManager.defaultManager;
-        if ([fm containerURLForSecurityApplicationGroupIdentifier:QPAppGroupIdentifier]) {
+        NSURL *groupURL = [fm containerURLForSecurityApplicationGroupIdentifier:QPAppGroupIdentifier];
+        if (groupURL && [fm isWritableFileAtPath:groupURL.path]) {
             defaults = [[NSUserDefaults alloc] initWithSuiteName:QPAppGroupIdentifier];
         }
         if (!defaults) defaults = NSUserDefaults.standardUserDefaults;
@@ -66,10 +71,26 @@ static NSString *const kDisablePredictions = @"DisablePredictions";
     [self.sharedDefaults setBool:!value forKey:kDisablePredictions];
 }
 
++ (NSString *)themeIdentifier {
+    NSString *val = [self.sharedDefaults stringForKey:kKeyboardTheme];
+    return val.length ? val : @"default";
+}
+
++ (void)setThemeIdentifier:(NSString *)value {
+    NSString *norm = value.length ? value : @"default";
+    if ([norm isEqualToString:self.themeIdentifier]) return;
+    [self.sharedDefaults setObject:norm forKey:kKeyboardTheme];
+    [self.sharedDefaults synchronize];
+    [NSNotificationCenter.defaultCenter postNotificationName:QPThemeDidChangeNotification object:norm];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)QPDarwinThemeChangedNotification,
+                                         NULL, NULL, true);
+}
+
 + (NSURL *)learnedDatabaseURL {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *root = [fm containerURLForSecurityApplicationGroupIdentifier:QPAppGroupIdentifier];
-    if (!root) {
+    if (!root || ![fm isWritableFileAtPath:root.path]) {
         root = [fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
     }
     if (!root) return nil;

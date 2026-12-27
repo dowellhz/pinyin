@@ -1,12 +1,56 @@
 #import "QPExpandedCandidatesView.h"
 
+@interface QPSidebarCapButton : UIButton
+@property(nonatomic, strong, nullable) UIImage *capImage;
+@property(nonatomic) BOOL lightPressTint;
+@end
+
+@implementation QPSidebarCapButton
+- (void)setCapImage:(UIImage *)capImage {
+    _capImage = capImage;
+    [self setNeedsDisplay];
+}
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    if (_capImage) [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)rect {
+    (void)rect;
+    if (_capImage) {
+        [QPKeyboardTheme drawSliceImage:_capImage
+                                 inRect:self.bounds
+                              aspectFit:NO
+                            highlighted:self.isHighlighted
+                              lightTint:_lightPressTint];
+    }
+}
+@end
+
+static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
+    sv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    sv.automaticallyAdjustsScrollIndicatorInsets = NO;
+    sv.contentInset = UIEdgeInsetsZero;
+    for (NSString *key in @[@"topEdgeEffect", @"bottomEdgeEffect", @"leftEdgeEffect", @"rightEdgeEffect"]) {
+        SEL sel = NSSelectorFromString(key);
+        if ([sv respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            id effect = [sv performSelector:sel];
+#pragma clang diagnostic pop
+            if (effect && [effect respondsToSelector:@selector(setHidden:)]) {
+                [effect setValue:@YES forKey:@"hidden"];
+            }
+        }
+    }
+}
+
 @implementation QPExpandedCandidatesView {
     UIView *_gridCard;
     UIScrollView *_scrollView;
     UIView *_sidebar;
-    UIButton *_collapseBtn;
-    UIButton *_deleteBtn;
-    UIButton *_clearBtn;
+    QPSidebarCapButton *_collapseBtn;
+    QPSidebarCapButton *_deleteBtn;
+    QPSidebarCapButton *_clearBtn;
     NSArray<Candidate *> *_candidates;
     CGFloat _lastWidth;
 }
@@ -24,27 +68,31 @@
         [self addSubview:_gridCard];
 
         _scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
+        _scrollView.clipsToBounds = YES;
+        _scrollView.showsHorizontalScrollIndicator = NO;
         _scrollView.delaysContentTouches = NO;
+        _scrollView.canCancelContentTouches = YES;
         _scrollView.alwaysBounceVertical = YES;
+        _scrollView.alwaysBounceHorizontal = NO;
+        QPConfigurePlainExpandedScrollView(_scrollView);
         [_gridCard addSubview:_scrollView];
 
         _sidebar = [[UIView alloc] initWithFrame:CGRectZero];
         [self addSubview:_sidebar];
 
-        _collapseBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        _collapseBtn = [QPSidebarCapButton buttonWithType:UIButtonTypeSystem];
         _collapseBtn.accessibilityIdentifier = @"exp_collapse";
         [_collapseBtn addTarget:self action:@selector(onCollapse) forControlEvents:UIControlEventTouchUpInside];
         [_sidebar addSubview:_collapseBtn];
 
-        _deleteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        _deleteBtn = [QPSidebarCapButton buttonWithType:UIButtonTypeSystem];
         _deleteBtn.accessibilityIdentifier = @"exp_delete";
         [_deleteBtn addTarget:self action:@selector(onDelete) forControlEvents:UIControlEventTouchUpInside];
         [_sidebar addSubview:_deleteBtn];
 
-        _clearBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        _clearBtn = [QPSidebarCapButton buttonWithType:UIButtonTypeSystem];
         _clearBtn.accessibilityIdentifier = @"exp_clear";
         [_clearBtn setTitle:@"重输" forState:UIControlStateNormal];
-        _clearBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
         [_clearBtn addTarget:self action:@selector(onClear) forControlEvents:UIControlEventTouchUpInside];
         [_sidebar addSubview:_clearBtn];
 
@@ -54,6 +102,7 @@
 }
 
 - (void)setTheme:(QPKeyboardTheme *)theme {
+    if (_theme == theme) return;
     _theme = theme;
     [self applyTheme];
     [self rebuildGrid];
@@ -62,6 +111,7 @@
 - (void)applyTheme {
     _gridCard.backgroundColor = _theme.candidateCardColor;
     _gridCard.layer.borderColor = _theme.candidateCardBorderColor.CGColor;
+    _gridCard.layer.cornerRadius = _theme.isTextured ? 10.5 : 6.8;
 
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16.5
                                                                                       weight:UIFontWeightMedium];
@@ -69,20 +119,46 @@
                   forState:UIControlStateNormal];
     [_deleteBtn setImage:[UIImage systemImageNamed:@"delete.left" withConfiguration:cfg]
                 forState:UIControlStateNormal];
-    _collapseBtn.tintColor = _theme.keyTextColor;
-    _deleteBtn.tintColor = _theme.keyTextColor;
+    _collapseBtn.tintColor = _theme.systemKeyTextColor;
+    _deleteBtn.tintColor = _theme.systemKeyTextColor;
+    _clearBtn.titleLabel.font = [_theme fontOfSize:14.5 weight:UIFontWeightMedium];
     [_clearBtn setTitleColor:_theme.confirmKeyTextColor forState:UIControlStateNormal];
 
-    for (UIButton *b in @[_collapseBtn, _deleteBtn]) {
-        b.backgroundColor = _theme.systemKeyColor;
-        b.layer.cornerRadius = 6.8;
-        b.layer.cornerCurve = kCACornerCurveContinuous;
-        b.layer.borderWidth = 0.5;
-        b.layer.borderColor = _theme.keyBorderColor.CGColor;
+    BOOL darkFn = ([_theme.identifier isEqualToString:@"Typewriter"] ||
+                   [_theme.identifier isEqualToString:@"Mechanical"] ||
+                   [_theme.identifier isEqualToString:@"Timber"]);
+    for (QPSidebarCapButton *b in @[_collapseBtn, _deleteBtn]) {
+        if (_theme.isTextured && _theme.functionKeyImage) {
+            b.capImage = _theme.functionKeyImage;
+            b.lightPressTint = darkFn;
+            b.backgroundColor = UIColor.clearColor;
+            b.layer.borderWidth = 0.0;
+        } else {
+            b.capImage = nil;
+            b.backgroundColor = _theme.systemKeyColor;
+            b.layer.cornerRadius = 6.8;
+            b.layer.cornerCurve = kCACornerCurveContinuous;
+            b.layer.borderWidth = 0.5;
+            b.layer.borderColor = _theme.keyBorderColor.CGColor;
+        }
     }
-    _clearBtn.backgroundColor = _theme.confirmKeyColor;
-    _clearBtn.layer.cornerRadius = 6.8;
-    _clearBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    if (_theme.isTextured && _theme.confirmKeyImage) {
+        _clearBtn.capImage = _theme.confirmKeyImage;
+        _clearBtn.lightPressTint = YES;
+        _clearBtn.backgroundColor = UIColor.clearColor;
+    } else {
+        _clearBtn.capImage = nil;
+        _clearBtn.backgroundColor = _theme.confirmKeyColor;
+        _clearBtn.layer.cornerRadius = 6.8;
+        _clearBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window && _scrollView) {
+        QPConfigurePlainExpandedScrollView(_scrollView);
+    }
 }
 
 - (void)layoutSubviews {
@@ -105,6 +181,9 @@
     _collapseBtn.frame = CGRectMake(0, 0, sideW, btnH);
     _deleteBtn.frame = CGRectMake(0, btnH + vGap, sideW, btnH);
     _clearBtn.frame = CGRectMake(0, (btnH + vGap) * 2.0, sideW, bodyH - (btnH + vGap) * 2.0);
+    [_collapseBtn setNeedsDisplay];
+    [_deleteBtn setNeedsDisplay];
+    [_clearBtn setNeedsDisplay];
 
     if (fabs(_lastWidth - CGRectGetWidth(_scrollView.bounds)) > 0.5) {
         _lastWidth = CGRectGetWidth(_scrollView.bounds);
@@ -126,7 +205,8 @@
         return;
     }
 
-    UIFont *font = [UIFont systemFontOfSize:17.5 weight:UIFontWeightRegular];
+    UIFont *font = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
+    UIFont *primaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightMedium];
     CGFloat rowH = 43.0;
     CGFloat unitCol = W / 5.0;
     NSUInteger curCols = 0;
@@ -149,8 +229,8 @@
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
         btn.frame = CGRectMake(x, y, cellW, rowH);
         [btn setTitle:text forState:UIControlStateNormal];
-        [btn setTitleColor:_theme.keyTextColor forState:UIControlStateNormal];
-        btn.titleLabel.font = (i == 0) ? [UIFont systemFontOfSize:17.5 weight:UIFontWeightMedium] : font;
+        [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateNormal];
+        btn.titleLabel.font = (i == 0) ? primaryFont : font;
         btn.tag = (NSInteger)i;
         btn.accessibilityIdentifier = [NSString stringWithFormat:@"exp_cand_%lu", (unsigned long)i];
         [btn addTarget:self action:@selector(onSelect:) forControlEvents:UIControlEventTouchUpInside];

@@ -19,9 +19,12 @@ typedef NS_ENUM(NSInteger, QPShiftState) {
 
 @protocol QPKeyGridDelegate <NSObject>
 - (void)keyGrid:(QPKeyGridView *)grid didTapText:(NSString *)text;
+- (void)keyGrid:(QPKeyGridView *)grid didTapSwipeUpText:(NSString *)text;
 - (void)keyGridDidTapBackspace:(QPKeyGridView *)grid accelerated:(BOOL)accelerated;
+- (void)keyGridDidSwipeClearBackspace:(QPKeyGridView *)grid;
 - (void)keyGridDidTapSpace:(QPKeyGridView *)grid;
 - (void)keyGridDidTapReturn:(QPKeyGridView *)grid;
+- (void)keyGridDidLongPressReturn:(QPKeyGridView *)grid;
 - (void)keyGridDidToggleLanguage:(QPKeyGridView *)grid;
 - (void)keyGridDidTapApostrophe:(QPKeyGridView *)grid;
 - (void)keyGrid:(QPKeyGridView *)grid didChangeShift:(QPShiftState)shift;
@@ -37,10 +40,12 @@ typedef NS_ENUM(NSInteger, QPShiftState) {
 @property(nonatomic) BOOL englishMode;
 @property(nonatomic) BOOL composing;
 @property(nonatomic) BOOL showsGlobeKey;
+@property(nonatomic, copy, nullable) NSString *pinyinTail;
 @property(nonatomic) QPKeyPage page;
 @property(nonatomic) QPShiftState shiftState;
 @property(nonatomic, copy) NSString *returnTitle;
 @property(nonatomic) BOOL returnProminent;
+- (void)cancelActiveInteractions;
 @end
 
 NS_ASSUME_NONNULL_END

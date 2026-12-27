@@ -1,12 +1,61 @@
 #import "QPCandidateBarView.h"
 
+@interface QPCandidateSliceView : UIView
+@property(nonatomic, strong, nullable) UIImage *sliceImage;
+@end
+
+@implementation QPCandidateSliceView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.opaque = NO;
+        self.userInteractionEnabled = NO;
+    }
+    return self;
+}
+- (void)setSliceImage:(UIImage *)sliceImage {
+    _sliceImage = sliceImage;
+    [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)rect {
+    (void)rect;
+    if (_sliceImage) {
+        [QPKeyboardTheme drawSliceImage:_sliceImage
+                                 inRect:self.bounds
+                              aspectFit:NO
+                            highlighted:NO
+                              lightTint:NO];
+    }
+}
+@end
+
+static void QPConfigurePlainScrollView(UIScrollView *sv) {
+    sv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    sv.automaticallyAdjustsScrollIndicatorInsets = NO;
+    sv.contentInset = UIEdgeInsetsZero;
+    for (NSString *key in @[@"topEdgeEffect", @"bottomEdgeEffect", @"leftEdgeEffect", @"rightEdgeEffect"]) {
+        SEL sel = NSSelectorFromString(key);
+        if ([sv respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            id effect = [sv performSelector:sel];
+#pragma clang diagnostic pop
+            if (effect && [effect respondsToSelector:@selector(setHidden:)]) {
+                [effect setValue:@YES forKey:@"hidden"];
+            }
+        }
+    }
+}
+
 @implementation QPCandidateBarView {
+    QPCandidateSliceView *_backdropView;
     UIView *_cardView;
     UIScrollView *_scrollView;
     UIButton *_expandButton;
     UIView *_rightSeparator;
     NSArray<Candidate *> *_candidates;
     NSArray<NSString *> *_quickSymbols;
+    NSString *_lastRenderSignature;
+    CGFloat _lastRenderedWidth;
     BOOL _predicting;
 }
 
@@ -15,6 +64,10 @@
         self.opaque = NO;
         _theme = [QPKeyboardTheme themeForDark:NO];
         _quickSymbols = @[@"，", @"。", @"？", @"！", @"、", @"：", @"“”"];
+
+        _backdropView = [[QPCandidateSliceView alloc] initWithFrame:CGRectZero];
+        _backdropView.hidden = YES;
+        [self addSubview:_backdropView];
 
         _cardView = [[UIView alloc] initWithFrame:CGRectZero];
         _cardView.layer.cornerRadius = 6.5;
@@ -30,6 +83,9 @@
         _scrollView.delaysContentTouches = NO;
         _scrollView.canCancelContentTouches = YES;
         _scrollView.alwaysBounceHorizontal = YES;
+        _scrollView.alwaysBounceVertical = NO;
+        _scrollView.directionalLockEnabled = YES;
+        QPConfigurePlainScrollView(_scrollView);
         [_cardView addSubview:_scrollView];
 
         _rightSeparator = [[UIView alloc] initWithFrame:CGRectZero];
@@ -47,8 +103,11 @@
 }
 
 - (void)setTheme:(QPKeyboardTheme *)theme {
+    if (_theme == theme) return;
     _theme = theme;
+    _lastRenderSignature = nil;
     [self refreshAppearance];
+    [self setNeedsLayout];
     [self rebuildButtons];
 }
 
@@ -61,6 +120,7 @@
 - (void)setEnglishMode:(BOOL)englishMode {
     if (_englishMode == englishMode) return;
     _englishMode = englishMode;
+    _lastRenderSignature = nil;
     if (!_candidates.count) [self rebuildButtons];
 }
 
@@ -70,31 +130,53 @@
                                                                                       weight:UIFontWeightMedium];
     UIImage *img = [UIImage systemImageNamed:sym withConfiguration:cfg];
     [_expandButton setImage:img forState:UIControlStateNormal];
-    _expandButton.tintColor = _theme.keyTextColor;
+    _expandButton.tintColor = _theme.candidatePrimaryTextColor;
 }
 
 - (void)refreshAppearance {
-    _cardView.backgroundColor = _theme.candidateCardColor;
-    _cardView.layer.borderColor = _theme.candidateCardBorderColor.CGColor;
+    if (_theme.candidateImage) {
+        _backdropView.sliceImage = _theme.candidateImage;
+        _backdropView.hidden = NO;
+        _cardView.backgroundColor = UIColor.clearColor;
+        _cardView.layer.borderColor = UIColor.clearColor.CGColor;
+        _cardView.layer.borderWidth = 0.0;
+    } else {
+        _backdropView.sliceImage = nil;
+        _backdropView.hidden = YES;
+        _cardView.backgroundColor = _theme.candidateCardColor;
+        _cardView.layer.borderColor = _theme.candidateCardBorderColor.CGColor;
+        _cardView.layer.borderWidth = 0.5;
+        _cardView.layer.cornerRadius = 6.5;
+    }
     _rightSeparator.backgroundColor = _theme.dividerColor;
     [self updateChevronIcon];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window && _scrollView) {
+        QPConfigurePlainScrollView(_scrollView);
+    }
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat W = CGRectGetWidth(self.bounds);
     CGFloat H = CGRectGetHeight(self.bounds);
-    // Match exact floating card proportions from reference image:
-    // sidePad = 0.0097 * W (~3.8pt), topPad = 3.5pt, bottomGap to Row 1 = 10.5pt -> cardH = H - 14.0pt (~35pt).
     CGFloat sidePad = round(W * 0.014 * 2.0) * 0.5;
     if (sidePad < 5.0) sidePad = 5.0;
     CGFloat topPad = 6.0;
     CGFloat cardH = MAX(28.0, H - 16.0);
     _cardView.frame = CGRectMake(sidePad, topPad, MAX(0, W - 2.0 * sidePad), cardH);
+    if (_theme.candidateImage) {
+        _backdropView.frame = CGRectInset(_cardView.frame, -1.0, -1.5);
+        _cardView.layer.cornerRadius = cardH * 0.45;
+        [_backdropView setNeedsDisplay];
+    }
 
     CGFloat cW = CGRectGetWidth(_cardView.bounds);
     BOOL showExpand = _candidates.count > 1 && !_predicting;
-    CGFloat btnW = showExpand ? 40.0 : 0.0;
+    CGFloat btnW = showExpand ? (_theme.isTextured ? 43.0 : 40.0) : 0.0;
     _expandButton.hidden = !showExpand;
     _rightSeparator.hidden = !showExpand;
     _expandButton.frame = CGRectMake(cW - btnW, 0, btnW, cardH);
@@ -106,7 +188,23 @@
                   predicting:(BOOL)predicting
                      preedit:(NSString *)preedit {
     (void)preedit;
-    _candidates = [candidates copy] ?: @[];
+    NSArray<Candidate *> *next = candidates ?: @[];
+    NSMutableString *sig = [NSMutableString stringWithFormat:@"%@|%d|%d|%d|",
+                            _theme.identifier ?: @"default",
+                            _theme.dark ? 1 : 0, _englishMode ? 1 : 0, predicting ? 1 : 0];
+    NSUInteger sigLimit = MIN(next.count, 40u);
+    for (NSUInteger i = 0; i < sigLimit; ++i) {
+        [sig appendString:next[i].text ?: @""];
+        [sig appendString:@"\x1F"];
+    }
+    CGFloat curW = CGRectGetWidth(self.bounds);
+    if (_lastRenderSignature && [sig isEqualToString:_lastRenderSignature] &&
+        fabs(curW - _lastRenderedWidth) < 0.5 && _scrollView.subviews.count > 0) {
+        return;
+    }
+    _lastRenderSignature = [sig copy];
+    _lastRenderedWidth = curW;
+    _candidates = [next copy];
     _predicting = predicting;
     [self setNeedsLayout];
     [self layoutIfNeeded];
@@ -124,13 +222,13 @@
             _scrollView.contentSize = CGSizeZero;
             return;
         }
-        CGFloat x = 4.0;
-        UIFont *font = [UIFont systemFontOfSize:16.5 weight:UIFontWeightRegular];
+        CGFloat x = _theme.isTextured ? 9.0 : 6.0;
+        UIFont *font = [_theme fontOfSize:16.5 weight:UIFontWeightRegular];
         for (NSUInteger i = 0; i < _quickSymbols.count; ++i) {
             NSString *sym = _quickSymbols[i];
             UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
             [btn setTitle:sym forState:UIControlStateNormal];
-            [btn setTitleColor:_theme.secondaryTextColor forState:UIControlStateNormal];
+            [btn setTitleColor:_theme.candidateSecondaryTextColor forState:UIControlStateNormal];
             btn.titleLabel.font = font;
             btn.tag = (NSInteger)i;
             btn.accessibilityIdentifier = [NSString stringWithFormat:@"quick_%lu", (unsigned long)i];
@@ -140,31 +238,27 @@
             btn.frame = CGRectMake(x + (leftWeighted ? 4.0 : 0.0), 0, w, cardH);
             [_scrollView addSubview:btn];
             x += w;
-            if (i + 1 < _quickSymbols.count) {
-                UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(x, 9.0, 0.5, cardH - 18.0)];
-                sep.backgroundColor = _theme.dividerColor;
-                [_scrollView addSubview:sep];
-                x += 1.0;
-            }
         }
-        _scrollView.contentSize = CGSizeMake(x + 6.0, cardH);
+        _scrollView.contentSize = CGSizeMake(x + 8.0, cardH);
         return;
     }
 
     NSUInteger limit = MIN(_candidates.count, 40u);
-    CGFloat x = 8.0;
+    CGFloat x = _theme.isTextured ? 8.0 : 4.0;
     for (NSUInteger i = 0; i < limit; ++i) {
         NSString *text = _candidates[i].text;
         BOOL primary = (i == 0 && !_predicting);
-        UIFont *font = [UIFont systemFontOfSize:17.5 weight:UIFontWeightRegular];
+        UIFont *font = primary ? [_theme fontOfSize:18.0 weight:UIFontWeightMedium]
+                               : [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
+        UIColor *color = primary ? _theme.candidatePrimaryTextColor : _theme.candidateSecondaryTextColor;
         CGSize textSize = [text sizeWithAttributes:@{NSFontAttributeName: font}];
-        CGFloat padX = primary ? 12.0 : 22.0;
-        CGFloat itemW = MAX(primary ? 34.0 : 42.0, ceil(textSize.width) + padX);
+        CGFloat padX = 22.0;
+        CGFloat itemW = MAX(40.0, ceil(textSize.width) + padX);
 
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
         btn.frame = CGRectMake(x, 0, itemW, cardH);
         [btn setTitle:text forState:UIControlStateNormal];
-        [btn setTitleColor:_theme.keyTextColor forState:UIControlStateNormal];
+        [btn setTitleColor:color forState:UIControlStateNormal];
         btn.titleLabel.font = font;
         btn.tag = (NSInteger)i;
         btn.accessibilityIdentifier = [NSString stringWithFormat:@"cand_%lu", (unsigned long)i];
@@ -178,23 +272,9 @@
         }
 
         [_scrollView addSubview:btn];
-        x += itemW;
-
-        if (primary) {
-            // Exact crisp 1pt vertical bar '|' right after top candidate, matching reference design!
-            CGFloat barH = round(cardH * 0.62);
-            UIView *primaryBar = [[UIView alloc] initWithFrame:CGRectMake(x + 1.0, (cardH - barH) * 0.5, 1.1, barH)];
-            primaryBar.backgroundColor = _theme.candidatePrimaryBarColor;
-            [_scrollView addSubview:primaryBar];
-            x += 5.0;
-        } else if (i + 1 < limit) {
-            UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(x + 0.5, 9.0, 0.5, cardH - 18.0)];
-            sep.backgroundColor = _theme.dividerColor;
-            [_scrollView addSubview:sep];
-            x += 2.0;
-        }
+        x += itemW + (primary ? 2.0 : 0.0);
     }
-    _scrollView.contentSize = CGSizeMake(x + 8.0, cardH);
+    _scrollView.contentSize = CGSizeMake(x + 10.0, cardH);
 }
 
 - (void)onCandidateTap:(UIButton *)sender {

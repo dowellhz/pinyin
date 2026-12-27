@@ -18,6 +18,7 @@ def generate(ios_dir: Path) -> None:
         ("App/main.m", "sourcecode.c.objc"),
         ("App/AppDelegate.m", "sourcecode.c.objc"),
         ("App/HomeViewController.m", "sourcecode.c.objc"),
+        ("Keyboard/QPKeyboardTheme.m", "sourcecode.c.objc"),
         ("Shared/QPSharedConfig.m", "sourcecode.c.objc"),
         ("../Sources/Learning.m", "sourcecode.c.objc"),
         ("../Sources/Engine.m", "sourcecode.c.objc"),
@@ -57,6 +58,7 @@ def generate(ios_dir: Path) -> None:
 
     fw_uikit = oid("fw:UIKit.framework")
     fw_foundation = oid("fw:Foundation.framework")
+    fw_imageio = oid("fw:ImageIO.framework")
     fw_accelerate = oid("fw:Accelerate.framework")
     fw_sqlite = oid("fw:libsqlite3.tbd")
     fw_xctest = oid("fw:XCTest.framework")
@@ -71,10 +73,12 @@ def generate(ios_dir: Path) -> None:
 
     bf_app_uikit = oid("bf:app:uikit")
     bf_app_found = oid("bf:app:foundation")
+    bf_app_imgio = oid("bf:app:imageio")
     bf_app_sql = oid("bf:app:sqlite")
 
     bf_kbd_uikit = oid("bf:kbd:uikit")
     bf_kbd_found = oid("bf:kbd:foundation")
+    bf_kbd_imgio = oid("bf:kbd:imageio")
     bf_kbd_accel = oid("bf:kbd:accelerate")
     bf_kbd_sql = oid("bf:kbd:sqlite")
 
@@ -145,9 +149,11 @@ def generate(ios_dir: Path) -> None:
     for bfid, frid in [
         (bf_app_uikit, fw_uikit),
         (bf_app_found, fw_foundation),
+        (bf_app_imgio, fw_imageio),
         (bf_app_sql, fw_sqlite),
         (bf_kbd_uikit, fw_uikit),
         (bf_kbd_found, fw_foundation),
+        (bf_kbd_imgio, fw_imageio),
         (bf_kbd_accel, fw_accelerate),
         (bf_kbd_sql, fw_sqlite),
         (bf_ui_xctest, fw_xctest),
@@ -225,6 +231,10 @@ def generate(ios_dir: Path) -> None:
         f'name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; }};'
     )
     lines.append(
+        f'\t\t{fw_imageio} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; '
+        f'name = ImageIO.framework; path = System/Library/Frameworks/ImageIO.framework; sourceTree = SDKROOT; }};'
+    )
+    lines.append(
         f'\t\t{fw_accelerate} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; '
         f'name = Accelerate.framework; path = System/Library/Frameworks/Accelerate.framework; sourceTree = SDKROOT; }};'
     )
@@ -243,13 +253,13 @@ def generate(ios_dir: Path) -> None:
         f"\t\t{app_fw_phase} = {{",
         "\t\t\tisa = PBXFrameworksBuildPhase;",
         "\t\t\tbuildActionMask = 2147483647;",
-        f"\t\t\tfiles = ({bf_app_uikit}, {bf_app_found}, {bf_app_sql}, );",
+        f"\t\t\tfiles = ({bf_app_uikit}, {bf_app_found}, {bf_app_imgio}, {bf_app_sql}, );",
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
         "\t\t};",
         f"\t\t{kbd_fw_phase} = {{",
         "\t\t\tisa = PBXFrameworksBuildPhase;",
         "\t\t\tbuildActionMask = 2147483647;",
-        f"\t\t\tfiles = ({bf_kbd_uikit}, {bf_kbd_found}, {bf_kbd_accel}, {bf_kbd_sql}, );",
+        f"\t\t\tfiles = ({bf_kbd_uikit}, {bf_kbd_found}, {bf_kbd_imgio}, {bf_kbd_accel}, {bf_kbd_sql}, );",
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
         "\t\t};",
         f"\t\t{ui_fw_phase} = {{",
@@ -263,7 +273,7 @@ def generate(ios_dir: Path) -> None:
 
     main_children = ", ".join(
         [file_ref_ids[r] for r in sorted(all_files)]
-        + [assets_ref, res_folder_ref, fw_uikit, fw_foundation, fw_accelerate, fw_sqlite, fw_xctest, products_group]
+        + [assets_ref, res_folder_ref, fw_uikit, fw_foundation, fw_imageio, fw_accelerate, fw_sqlite, fw_xctest, products_group]
     )
     lines += [
         "/* Begin PBXGroup section */",
@@ -446,7 +456,7 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t\tINFOPLIST_FILE = App/Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\");\n"
         "\t\t\t\tMARKETING_VERSION = 1.2.2;\n"
-        "\t\t\t\tCURRENT_PROJECT_VERSION = 21;\n"
+        "\t\t\t\tCURRENT_PROJECT_VERSION = 28;\n"
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios;\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
     )
@@ -456,7 +466,7 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t\tINFOPLIST_FILE = Keyboard/Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\", \"@executable_path/../../Frameworks\");\n"
         "\t\t\t\tMARKETING_VERSION = 1.2.2;\n"
-        "\t\t\t\tCURRENT_PROJECT_VERSION = 21;\n"
+        "\t\t\t\tCURRENT_PROJECT_VERSION = 28;\n"
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.keyboard;\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
         "\t\t\t\tSKIP_INSTALL = YES;\n"
@@ -466,7 +476,7 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t\tINFOPLIST_FILE = Tests/UITests-Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\", \"@loader_path/Frameworks\");\n"
         "\t\t\t\tMARKETING_VERSION = 1.2.2;\n"
-        "\t\t\t\tCURRENT_PROJECT_VERSION = 21;\n"
+        "\t\t\t\tCURRENT_PROJECT_VERSION = 28;\n"
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.uitests;\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
         "\t\t\t\tTEST_TARGET_NAME = QingPin;\n"

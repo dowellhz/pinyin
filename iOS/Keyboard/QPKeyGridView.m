@@ -16,6 +16,7 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
 @property(nonatomic) QPKeyKind kind;
 @property(nonatomic, copy) NSString *label;
 @property(nonatomic, copy) NSString *output;
+@property(nonatomic, copy, nullable) NSString *swipeUpOutput;
 @property(nonatomic, copy, nullable) NSString *symbolName;
 @property(nonatomic) QPKeyPage targetPage;
 @property(nonatomic) CGRect frame;
@@ -89,7 +90,7 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     path.lineWidth = 0.5;
     [path stroke];
 
-    UIFont *font = [UIFont systemFontOfSize:30.0 weight:UIFontWeightRegular];
+    UIFont *font = [_theme fontOfSize:30.0 weight:UIFontWeightRegular];
     NSDictionary *attrs = @{
         NSFontAttributeName: font,
         NSForegroundColorAttributeName: _theme.keyTextColor
@@ -105,11 +106,18 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     NSArray<QPKeySpec *> *_keys;
     NSArray<NSArray<NSNumber *> *> *_rowIndices;
     NSMapTable<UITouch *, NSNumber *> *_activeTouches;
+    NSMapTable<UITouch *, NSNumber *> *_initialTouchKeys;
+    NSMapTable<UITouch *, NSValue *> *_touchStartPoints;
+    NSMutableSet<UITouch *> *_swipedUpTouches;
     NSInteger _highlightedIndex;
     QPCalloutBubbleView *_callout;
     UIButton *_globeButton;
     NSTimer *_backspaceTimer;
     NSUInteger _backspaceTicks;
+    CGPoint _backspaceStartPt;
+    BOOL _backspaceSwipeCleared;
+    NSTimer *_returnHoldTimer;
+    BOOL _returnLongPressed;
     NSTimer *_spaceHoldTimer;
     BOOL _trackpadActive;
     CGFloat _trackpadAnchorX;
@@ -126,6 +134,9 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
         _returnTitle = @"换行";
         _highlightedIndex = NSNotFound;
         _activeTouches = [NSMapTable weakToStrongObjectsMapTable];
+        _initialTouchKeys = [NSMapTable weakToStrongObjectsMapTable];
+        _touchStartPoints = [NSMapTable weakToStrongObjectsMapTable];
+        _swipedUpTouches = [NSMutableSet set];
 
         _globeButton = [UIButton buttonWithType:UIButtonTypeCustom];
         _globeButton.backgroundColor = UIColor.clearColor;
@@ -146,9 +157,11 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
 - (void)dealloc {
     [_backspaceTimer invalidate];
     [_spaceHoldTimer invalidate];
+    [_returnHoldTimer invalidate];
 }
 
 - (void)setTheme:(QPKeyboardTheme *)theme {
+    if (_theme == theme) return;
     _theme = theme;
     _callout.theme = theme;
     [self setNeedsDisplay];
@@ -203,7 +216,6 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
         _lastLayoutSize = self.bounds.size;
         [self rebuildKeys];
     }
-    _callout.frame = CGRectInset(self.bounds, 0, -70);
 }
 
 static QPKeySpec *charKey(NSString *label, NSString *output) {
@@ -265,7 +277,8 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     NSMutableArray<QPKeySpec *> *all = [NSMutableArray arrayWithCapacity:32];
     NSMutableArray<NSArray<NSNumber *> *> *rows = [NSMutableArray arrayWithCapacity:4];
 
-    // Row 1 (10 equal keys)
+    // Row 1 (10 equal keys; on Letters page Q-P carry swipe-up digits 1-9, 0)
+    NSArray<NSString *> *topDigits = @[@"1",@"2",@"3",@"4",@"5",@"6",@"7",@"8",@"9",@"0"];
     CGFloat y0 = topPad;
     NSMutableArray<NSNumber *> *row0 = [NSMutableArray arrayWithCapacity:10];
     for (NSUInteger i = 0; i < r1.count; ++i) {
@@ -273,6 +286,9 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         NSString *disp = (_page == QPKeyPageLetters && upperDisplay) ? ch.uppercaseString : ch;
         NSString *out = (_page == QPKeyPageLetters && upperOutput) ? ch.uppercaseString : ch;
         QPKeySpec *k = charKey(disp, out);
+        if (_page == QPKeyPageLetters && i < topDigits.count) {
+            k.swipeUpOutput = topDigits[i];
+        }
         k.frame = CGRectMake(sidePad + i * (unitW + hGap), y0, unitW, keyH);
         [row0 addObject:@(all.count)];
         [all addObject:k];
@@ -355,13 +371,14 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     [all addObject:delKey];
     [rows addObject:row2];
 
-    // Row 4: Exact 5-key proportions from reference image (@393pt: 123=44.8, Globe=44.0, Space=134.1, Lang=51.9, Confirm=89.3, gap=5.4)
+    // Row 4: Clean adaptive layout — when showsGlobeKey is NO (Face ID iPhones with system bottom-left Globe),
+    // '123' aligns cleanly with Row 3's left modifier and Spacebar gains +45pt width to prevent mistouches.
     CGFloat y3 = y2 + keyH + vGap;
     NSMutableArray<NSNumber *> *row3 = [NSMutableArray arrayWithCapacity:5];
     CGFloat r4Gap = round(W * 0.0137 * 2.0) * 0.5;
-    CGFloat modeW = round(W * 0.1140);
+    CGFloat modeW = _showsGlobeKey ? round(W * 0.1140) : modW;
     CGFloat globeW = _showsGlobeKey ? round(W * 0.1120) : 0.0;
-    CGFloat langW = round(W * 0.1320);
+    CGFloat langW = round(W * 0.1340);
     CGFloat retW = round(W * 0.2270);
 
     QPKeySpec *pageKey = nil;
@@ -382,7 +399,7 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         QPKeySpec *globe = sysKey(QPKeyGlobe, @"🌐", @"globe");
         globe.frame = CGRectMake(curX, y3, globeW, row4H);
         _globeButton.hidden = NO;
-        _globeButton.frame = CGRectInset(globe.frame, -2, -3);
+        _globeButton.frame = globe.frame;
         [row3 addObject:@(all.count)];
         [all addObject:globe];
         curX += globeW + r4Gap;
@@ -474,30 +491,227 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
 }
 
 - (void)onGlobeEvent:(UIButton *)sender forEvent:(UIEvent *)event {
+    UITouch *touch = event.allTouches.anyObject;
+    NSInteger globeIdx = NSNotFound;
+    for (NSUInteger i = 0; i < _keys.count; ++i) {
+        if (_keys[i].kind == QPKeyGlobe) { globeIdx = (NSInteger)i; break; }
+    }
+    if (touch) {
+        if (touch.phase == UITouchPhaseBegan) {
+            _highlightedIndex = globeIdx;
+            [self.delegate keyGridPlayFeedback:self isModifier:YES];
+            [self setNeedsDisplay];
+        } else if (touch.phase == UITouchPhaseEnded || touch.phase == UITouchPhaseCancelled) {
+            if (_highlightedIndex == globeIdx) {
+                _highlightedIndex = NSNotFound;
+                [self setNeedsDisplay];
+            }
+        }
+    }
     [self.delegate keyGrid:self handleGlobeFromView:sender withEvent:event];
 }
 
-#pragma mark - Nearest-Key Zero-Dead-Zone Hit Testing
+- (void)cancelActiveInteractions {
+    [_activeTouches removeAllObjects];
+    [_initialTouchKeys removeAllObjects];
+    [_touchStartPoints removeAllObjects];
+    [_swipedUpTouches removeAllObjects];
+    [self stopBackspaceTimer];
+    [self stopSpaceHoldTimer];
+    [self stopReturnHoldTimer];
+    _backspaceSwipeCleared = NO;
+    _returnLongPressed = NO;
+    _trackpadActive = NO;
+    _highlightedIndex = NSNotFound;
+    _callout.hidden = YES;
+    [self setNeedsDisplay];
+}
 
-- (NSInteger)keyIndexAtPoint:(CGPoint)pt {
+#pragma mark - Bayesian Gaussian Touch Model & Mandarin Pinyin Spatial Priors
+
+// Returns log-prior bias for ambiguous border touches based on Mandarin Pinyin phonology.
+// Note: 'i', 'u', 'v' can NEVER start a new Pinyin syllable (initial-less syllables use y/w),
+// so impossible nucleus transitions like g/k/h + i or f + i are invalid in both full AND brief Pinyin!
+static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
+    if (!tail.length || c < 'a' || c > 'z') return 0.0;
+    unichar p1 = [tail characterAtIndex:tail.length - 1];
+    unichar p2 = (tail.length >= 2) ? [tail characterAtIndex:tail.length - 2] : 0;
+
+    // 1. After vowel + 'n' (an/en/in/on/un): 'g' completes nasal velar final (ang/eng/ing/ong),
+    // protecting 'g' against adjacent 'f' and 'h' border slips.
+    if (p1 == 'n' && (p2 == 'a' || p2 == 'e' || p2 == 'i' || p2 == 'o' || p2 == 'u' || p2 == 'v')) {
+        if (c == 'g') return 0.52;
+        if (c == 'f' || c == 'h') return -0.18;
+    }
+    // 2. After retroflex digraphs zh/ch/sh or 'r':
+    if ((p1 == 'h' && (p2 == 'z' || p2 == 'c' || p2 == 's')) || p1 == 'r') {
+        if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u') return 0.30;
+        if (c == 'v') return -0.55;
+        return 0.0;
+    }
+    // 3. After palatals j/q/x: ONLY i, u, v can be nuclei; protects U from Y and I from O!
+    if (p1 == 'j' || p1 == 'q' || p1 == 'x') {
+        if (c == 'i' || c == 'u' || c == 'v') return 0.45;
+        if (c == 'a' || c == 'e' || c == 'o' || c == 'y' || c == 'p') return -0.45;
+        return 0.0;
+    }
+    // 4. After velars g/k/h: 'i' and 'v' are 100% impossible (protects U from adjacent I!).
+    if (p1 == 'g' || p1 == 'k' || p1 == 'h') {
+        if (c == 'a' || c == 'e' || c == 'o' || c == 'u') return 0.30;
+        if (c == 'i' || c == 'v') return -0.60;
+        return 0.0;
+    }
+    // 5. After labials b/p/m/f and alveolars d/t:
+    if (p1 == 'b' || p1 == 'p' || p1 == 'm' || p1 == 'f' || p1 == 'd' || p1 == 't') {
+        if (p1 == 'f' && c == 'i') return -0.60; // 'fi' does not exist in Mandarin
+        if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u') return 0.25;
+        if (c == 'v') return -0.55;
+        return 0.0;
+    }
+    // 6. After z/c/s: 'h' (zh/ch/sh) and core vowels are primary continuations.
+    if (p1 == 'z' || p1 == 'c' || p1 == 's') {
+        if (c == 'h') return 0.40;
+        if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u') return 0.24;
+        if (c == 'v') return -0.55;
+        return 0.0;
+    }
+    // 7. After vowel nuclei: nasal 'n' (protected from b/m) & 'g' and valid diphthong tails.
+    if (p1 == 'a' || p1 == 'e' || p1 == 'i' || p1 == 'o' || p1 == 'u' || p1 == 'v') {
+        if (c == 'n') return 0.34;
+        if (c == 'g' && p2 == 'n') return 0.45;
+        if ((p1 == 'a' && (c == 'i' || c == 'o')) ||
+            (p1 == 'e' && (c == 'i' || c == 'r')) ||
+            (p1 == 'i' && (c == 'a' || c == 'e' || c == 'o' || c == 'u')) ||
+            (p1 == 'o' && c == 'u') ||
+            (p1 == 'u' && (c == 'a' || c == 'e' || c == 'i' || c == 'o'))) {
+            return 0.22;
+        }
+    }
+    return 0.0;
+}
+
+- (CGRect)effectiveHitRectForKey:(QPKeySpec *)k {
+    CGRect f = k.frame;
+    // Asymmetric guard zones on destructive / mode-switch keys so adjacent letters ('m', 'z', Row 3) win border taps!
+    if (k.kind == QPKeyBackspace) {
+        f.origin.x += 4.5;
+        f.size.width = MAX(20.0, f.size.width - 4.5);
+    } else if ((k.kind == QPKeyShift || k.kind == QPKeyApostrophe) && _page == QPKeyPageLetters) {
+        f.size.width = MAX(20.0, f.size.width - 3.5);
+    } else if (k.kind == QPKeyPageSwitch || k.kind == QPKeyLanguage || k.kind == QPKeyReturn) {
+        f.origin.y += 3.0;
+        f.size.height = MAX(20.0, f.size.height - 3.0);
+    } else if (k.kind == QPKeyCharacter && _page == QPKeyPageLetters) {
+        if ([k.output.lowercaseString isEqualToString:@"m"]) {
+            f.size.width += 4.0;
+        } else if ([k.output.lowercaseString isEqualToString:@"z"]) {
+            f.origin.x -= 3.5;
+            f.size.width += 3.5;
+        }
+    }
+    return f;
+}
+
+- (NSInteger)keyIndexAtPoint:(CGPoint)pt priorIndex:(NSInteger)priorIdx {
     if (!_keys.count || !_rowIndices.count) return NSNotFound;
     if (pt.y < -18.0 || pt.y > CGRectGetHeight(self.bounds) + 18.0) return NSNotFound;
 
-    // 1. Pick nearest row by vertical center distance.
+    // 1. Press-lock hysteresis: keep currently held key during slight thumb roll-off on release (~5.5pt collar).
+    if (priorIdx != NSNotFound && priorIdx >= 0 && priorIdx < (NSInteger)_keys.count) {
+        QPKeySpec *held = _keys[(NSUInteger)priorIdx];
+        if (held.kind != QPKeyGlobe && CGRectContainsPoint(CGRectInset(held.frame, -5.5, -6.5), pt)) {
+            return priorIdx;
+        }
+    }
+
+    // 2. Sweet-Spot Core Guarantee (LatinIME Neutral Area): if touch falls firmly inside a letter key's
+    // inner 66% core (shifted +2.2pt down for thumb-pad contact centroid), select it immediately.
+    if (_page == QPKeyPageLetters) {
+        for (NSUInteger i = 0; i < _keys.count; ++i) {
+            QPKeySpec *k = _keys[i];
+            if (k.kind != QPKeyCharacter) continue;
+            CGRect core = CGRectInset(k.frame, CGRectGetWidth(k.frame) * 0.17, CGRectGetHeight(k.frame) * 0.17);
+            core.origin.y += 2.0;
+            if (CGRectContainsPoint(core, pt)) {
+                return (NSInteger)i;
+            }
+        }
+    }
+
+    // 3. Bayesian Touch Criterion (Bi & Zhai, UIST 2013) across letter candidates on Letters page:
+    // Combines 2D anisotropic Gaussian touch distribution (with ergonomic thumb centroid & bezel-reach offsets)
+    // and Mandarin Pinyin transition log-priors for touches in ambiguous border/gap zones!
+    CGFloat W = CGRectGetWidth(self.bounds);
+    if (_page == QPKeyPageLetters && _rowIndices.count >= 4) {
+        CGRect r4Sample = _keys[_rowIndices[3].firstObject.unsignedIntegerValue].frame;
+        // Only run 2D letter Bayesian arbitration above Row 4's guarded boundary.
+        if (pt.y < CGRectGetMinY(r4Sample) + 3.0) {
+            BOOL overRow4Space = (pt.y >= CGRectGetMinY(r4Sample) - 1.5);
+            if (overRow4Space) {
+                BOOL inSpaceX = NO;
+                for (NSNumber *num in _rowIndices[3]) {
+                    QPKeySpec *rk = _keys[num.unsignedIntegerValue];
+                    if (rk.kind == QPKeySpace && pt.x >= CGRectGetMinX(rk.frame) && pt.x <= CGRectGetMaxX(rk.frame)) {
+                        inSpaceX = YES;
+                        break;
+                    }
+                }
+                if (!inSpaceX) overRow4Space = NO;
+            }
+            if (!overRow4Space) {
+                NSInteger bestLetter = NSNotFound;
+                CGFloat bestScore = -1e9;
+                for (NSUInteger r = 0; r < 3; ++r) {
+                    for (NSNumber *num in _rowIndices[r]) {
+                        NSUInteger idx = num.unsignedIntegerValue;
+                        QPKeySpec *k = _keys[idx];
+                        if (k.kind == QPKeyGlobe) continue;
+                        CGRect hf = [self effectiveHitRectForKey:k];
+                        // Ergonomic sweet-spot mean: +2.4pt downward thumb-pad bias, +/-1.2pt inward bezel bias on Q/A/P/L.
+                        CGFloat muX = CGRectGetMidX(hf);
+                        if (muX < W * 0.11 && k.kind == QPKeyCharacter) muX += 1.2;
+                        else if (muX > W * 0.89 && k.kind == QPKeyCharacter) muX -= 1.2;
+                        CGFloat muY = CGRectGetMidY(hf) + (k.kind == QPKeyCharacter ? 2.4 : 1.5);
+                        CGFloat sigX = MAX(14.0, CGRectGetWidth(hf) * 0.53);
+                        CGFloat sigY = MAX(16.0, CGRectGetHeight(hf) * 0.55);
+                        if (k.kind == QPKeyBackspace) sigX *= 0.86; // steeper falloff on Backspace left border
+
+                        CGFloat dx = (pt.x - muX) / sigX;
+                        CGFloat dy = (pt.y - muY) / sigY;
+                        CGFloat logLikelihood = -0.5 * (dx * dx + dy * dy);
+                        CGFloat logPrior = 0.0;
+                        if (!_englishMode && k.kind == QPKeyCharacter && _pinyinTail.length && k.output.length == 1) {
+                            unichar ch = [k.output.lowercaseString characterAtIndex:0];
+                            logPrior = pinyinTransitionPrior(_pinyinTail, ch);
+                        }
+                        CGFloat posterior = logLikelihood + logPrior;
+                        if (posterior > bestScore) {
+                            bestScore = posterior;
+                            bestLetter = (NSInteger)idx;
+                        }
+                    }
+                }
+                if (bestLetter != NSNotFound) return bestLetter;
+            }
+        }
+    }
+
+    // 4. General row/column geometric fallback (Row 4 & 123/#+= symbol pages).
+    CGFloat adjY = pt.y - 2.4;
     NSUInteger bestRow = 0;
     CGFloat bestDY = CGFLOAT_MAX;
     for (NSUInteger r = 0; r < _rowIndices.count; ++r) {
         NSArray<NSNumber *> *row = _rowIndices[r];
         if (!row.count) continue;
         CGRect f = _keys[row.firstObject.unsignedIntegerValue].frame;
-        CGFloat dy = fabs(pt.y - CGRectGetMidY(f));
+        CGFloat rowMidY = CGRectGetMidY(f) + (r == 3 ? 2.5 : 0.0);
+        CGFloat dy = fabs(adjY - rowMidY);
         if (dy < bestDY) {
             bestDY = dy;
             bestRow = r;
         }
     }
 
-    // 2. Pick key inside that row whose horizontal span (or center) is closest.
     NSArray<NSNumber *> *row = _rowIndices[bestRow];
     NSInteger bestKey = NSNotFound;
     CGFloat bestDX = CGFLOAT_MAX;
@@ -505,9 +719,11 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         NSUInteger idx = num.unsignedIntegerValue;
         QPKeySpec *k = _keys[idx];
         if (k.kind == QPKeyGlobe) continue;
+        CGRect hf = [self effectiveHitRectForKey:k];
         CGFloat dx = 0.0;
-        if (pt.x < CGRectGetMinX(k.frame)) dx = CGRectGetMinX(k.frame) - pt.x;
-        else if (pt.x > CGRectGetMaxX(k.frame)) dx = pt.x - CGRectGetMaxX(k.frame);
+        if (pt.x < CGRectGetMinX(hf)) dx = CGRectGetMinX(hf) - pt.x;
+        else if (pt.x > CGRectGetMaxX(hf)) dx = pt.x - CGRectGetMaxX(hf);
+        else dx = -1000.0 + fabs(pt.x - CGRectGetMidX(hf)) * 0.01;
         if (dx < bestDX) {
             bestDX = dx;
             bestKey = (NSInteger)idx;
@@ -516,29 +732,33 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     return bestKey;
 }
 
+- (NSInteger)keyIndexAtPoint:(CGPoint)pt {
+    return [self keyIndexAtPoint:pt priorIndex:NSNotFound];
+}
+
 #pragma mark - Drawing
 
 - (void)drawLanguageLabelInRect:(CGRect)rect {
-    // Match reference crisp uniform '中 / 英' label, subtly emphasizing active mode when switched to English.
-    UIFont *mainFont = [UIFont systemFontOfSize:14.8 weight:UIFontWeightMedium];
-    UIFont *subFont = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
-    UIColor *fullColor = _theme.keyTextColor;
-    UIColor *softColor = _englishMode ? _theme.secondaryTextColor : _theme.keyTextColor;
-    UIColor *engColor = _englishMode ? fullColor : _theme.keyTextColor;
+    UIFont *mainFont = [_theme fontOfSize:14.8 weight:UIFontWeightMedium];
+    UIFont *subFont = [_theme fontOfSize:14.5 weight:UIFontWeightRegular];
+    UIColor *fullColor = _theme.systemKeyTextColor;
+    UIColor *dimColor = _theme.isTextured ? [fullColor colorWithAlphaComponent:0.58] : _theme.secondaryTextColor;
+    UIColor *softColor = _englishMode ? dimColor : fullColor;
+    UIColor *engColor = fullColor;
 
     NSMutableAttributedString *str = [[NSMutableAttributedString alloc] init];
     [str appendAttributedString:[[NSAttributedString alloc] initWithString:@"中"
         attributes:@{NSFontAttributeName: _englishMode ? subFont : mainFont,
                      NSForegroundColorAttributeName: softColor}]];
     [str appendAttributedString:[[NSAttributedString alloc] initWithString:@" / "
-        attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular],
-                     NSForegroundColorAttributeName: _englishMode ? _theme.secondaryTextColor : fullColor}]];
+        attributes:@{NSFontAttributeName: [_theme fontOfSize:13.0 weight:UIFontWeightRegular],
+                     NSForegroundColorAttributeName: _englishMode ? dimColor : fullColor}]];
     [str appendAttributedString:[[NSAttributedString alloc] initWithString:@"英"
-        attributes:@{NSFontAttributeName: _englishMode ? mainFont : mainFont,
+        attributes:@{NSFontAttributeName: mainFont,
                      NSForegroundColorAttributeName: engColor}]];
     CGSize sz = [str size];
     [str drawAtPoint:CGPointMake(CGRectGetMidX(rect) - sz.width * 0.5,
-                                 CGRectGetMidY(rect) - sz.height * 0.5)];
+                                 CGRectGetMidY(rect) - sz.height * 0.5 + _theme.keyLegendYOffset)];
 }
 
 - (void)drawRect:(CGRect)rect {
@@ -551,38 +771,87 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         BOOL active = ((NSInteger)i == _highlightedIndex);
         CGRect f = k.frame;
 
-        UIColor *fill = nil;
         UIColor *fg = _theme.keyTextColor;
         BOOL isConfirm = (k.kind == QPKeyReturn);
-        if (isConfirm) {
-            // Signature monochrome high-contrast Confirm/Return key (#262626 Light / #E4E4E4 Dark).
-            fill = active ? _theme.confirmKeyHighlightedColor : _theme.confirmKeyColor;
-            fg = _theme.confirmKeyTextColor;
-        } else if (k.kind == QPKeyShift && _shiftState != QPShiftLower) {
-            fill = _theme.shiftLatchedKeyColor;
-            fg = _theme.shiftLatchedTextColor;
-        } else if (k.systemStyle) {
-            fill = active ? _theme.systemKeyHighlightedColor : _theme.systemKeyColor;
+        BOOL shiftLatched = (k.kind == QPKeyShift && _shiftState != QPShiftLower);
+
+        if (_theme.isTextured) {
+            UIImage *capImg = nil;
+            BOOL aspectFit = NO;
+            BOOL lightTint = NO;
+            if (isConfirm) {
+                capImg = _theme.confirmKeyImage;
+                fg = _theme.confirmKeyTextColor;
+                lightTint = YES;
+            } else if (shiftLatched) {
+                BOOL darkConfirm = ([_theme.identifier isEqualToString:@"Typewriter"] ||
+                                    [_theme.identifier isEqualToString:@"Timber"]);
+                if (darkConfirm) {
+                    capImg = [_theme.identifier isEqualToString:@"Typewriter"]
+                           ? (_theme.selectKeyImage ?: _theme.letterKeyImage)
+                           : _theme.letterKeyImage;
+                    fg = _theme.keyTextColor;
+                } else {
+                    capImg = _theme.confirmKeyImage ?: _theme.functionKeyImage;
+                    fg = _theme.confirmKeyTextColor;
+                    lightTint = YES;
+                }
+            } else if (k.kind == QPKeySpace) {
+                capImg = _theme.selectKeyImage ?: _theme.letterKeyImage;
+                fg = _theme.spaceKeyTextColor;
+                lightTint = [_theme.identifier isEqualToString:@"Timber"];
+            } else if (k.systemStyle) {
+                capImg = _theme.functionKeyImage;
+                fg = _theme.systemKeyTextColor;
+                lightTint = ([_theme.identifier isEqualToString:@"Typewriter"] ||
+                             [_theme.identifier isEqualToString:@"Mechanical"] ||
+                             [_theme.identifier isEqualToString:@"Timber"]);
+            } else {
+                capImg = _theme.letterKeyImage;
+                fg = _theme.keyTextColor;
+                aspectFit = _theme.letterUsesAspectFit;
+            }
+            CGRect capRect = CGRectInset(f, -0.8, -1.7);
+            [QPKeyboardTheme drawSliceImage:capImg
+                                     inRect:capRect
+                                  aspectFit:aspectFit
+                                highlighted:active
+                                  lightTint:lightTint];
         } else {
-            fill = active ? _theme.letterKeyHighlightedColor : _theme.letterKeyColor;
+            UIColor *fill = nil;
+            if (isConfirm) {
+                fill = active ? _theme.confirmKeyHighlightedColor : _theme.confirmKeyColor;
+                fg = _theme.confirmKeyTextColor;
+            } else if (shiftLatched) {
+                fill = _theme.shiftLatchedKeyColor;
+                fg = _theme.shiftLatchedTextColor;
+            } else if (k.systemStyle) {
+                fill = active ? _theme.systemKeyHighlightedColor : _theme.systemKeyColor;
+                fg = _theme.systemKeyTextColor;
+            } else {
+                fill = active ? _theme.letterKeyHighlightedColor : _theme.letterKeyColor;
+                fg = (k.kind == QPKeySpace) ? _theme.spaceKeyTextColor : _theme.keyTextColor;
+            }
+
+            UIBezierPath *cap = [UIBezierPath bezierPathWithRoundedRect:f cornerRadius:6.8];
+            [fill setFill];
+            [cap fill];
+
+            [_theme.keyBorderColor setStroke];
+            cap.lineWidth = 0.6;
+            [cap stroke];
         }
-
-        UIBezierPath *cap = [UIBezierPath bezierPathWithRoundedRect:f cornerRadius:6.8];
-        [fill setFill];
-        [cap fill];
-
-        [_theme.keyBorderColor setStroke];
-        cap.lineWidth = 0.6;
-        [cap stroke];
 
         // In spacebar trackpad cursor mode, hide keycap legends cleanly.
         if (_trackpadActive) continue;
 
+        CGFloat pressY = (_theme.isTextured && active) ? 0.8 : 0.0;
         if (k.kind == QPKeyLanguage) {
-            [self drawLanguageLabelInRect:f];
+            [self drawLanguageLabelInRect:CGRectOffset(f, 0.0, pressY)];
             continue;
         }
 
+        CGFloat legendBiasY = _theme.keyLegendYOffset + pressY;
         if (k.symbolName.length) {
             NSString *sym = k.symbolName;
             if (k.kind == QPKeyBackspace && active) sym = @"delete.left.fill";
@@ -595,7 +864,7 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
             if (img) {
                 CGSize sz = img.size;
                 [img drawInRect:CGRectMake(CGRectGetMidX(f) - sz.width * 0.5,
-                                           CGRectGetMidY(f) - sz.height * 0.5,
+                                           CGRectGetMidY(f) - sz.height * 0.5 + legendBiasY,
                                            sz.width, sz.height)];
                 continue;
             }
@@ -603,12 +872,28 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
 
         CGFloat fontSize = 20.0;
         UIFontWeight weight = UIFontWeightMedium;
-        CGFloat yOffset = 0.0;
+        CGFloat yOffset = legendBiasY;
         if (k.kind == QPKeyCharacter) {
             BOOL lowerAscii = k.label.length == 1 && [k.label characterAtIndex:0] >= 'a' && [k.label characterAtIndex:0] <= 'z';
             fontSize = lowerAscii ? 21.0 : 19.5;
             weight = UIFontWeightMedium;
-            yOffset = lowerAscii ? -1.0 : 0.0;
+            yOffset += lowerAscii ? -1.0 : 0.0;
+            if (k.swipeUpOutput.length && !_theme.letterUsesAspectFit) {
+                yOffset += 2.2;
+                CGFloat subPt = _theme.isTextured ? 10.0 : 11.0;
+                UIFont *subFont = [UIFont monospacedDigitSystemFontOfSize:subPt weight:UIFontWeightMedium];
+                UIColor *subCol = _theme.isTextured
+                                ? [fg colorWithAlphaComponent:0.48]
+                                : (_theme.dark ? [UIColor colorWithWhite:0.70 alpha:1.0]
+                                               : [UIColor colorWithRed:0.40 green:0.396 blue:0.38 alpha:1.0]);
+                NSDictionary *subAttrs = @{NSFontAttributeName: subFont, NSForegroundColorAttributeName: subCol};
+                CGSize subSz = [k.swipeUpOutput sizeWithAttributes:subAttrs];
+                CGFloat subPadR = _theme.isTextured ? 5.8 : 4.0;
+                CGFloat subPadT = (_theme.isTextured ? 3.4 : 2.4) + pressY;
+                [k.swipeUpOutput drawAtPoint:CGPointMake(CGRectGetMaxX(f) - subSz.width - subPadR,
+                                                         CGRectGetMinY(f) + subPadT)
+                              withAttributes:subAttrs];
+            }
         } else if (k.kind == QPKeySpace) {
             fontSize = 16.0;
             weight = UIFontWeightMedium;
@@ -619,7 +904,7 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
             fontSize = [k.label isEqualToString:@"123"] || [k.label isEqualToString:@"#+-"] ? 15.5 : 15.0;
             weight = UIFontWeightMedium;
         }
-        UIFont *font = [UIFont systemFontOfSize:fontSize weight:weight];
+        UIFont *font = [_theme fontOfSize:fontSize weight:weight];
         NSDictionary *attrs = @{
             NSFontAttributeName: font,
             NSForegroundColorAttributeName: fg
@@ -635,7 +920,7 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
 
 #pragma mark - Callout & Timers
 
-- (void)updateCalloutForIndex:(NSInteger)index {
+- (void)updateCalloutForIndex:(NSInteger)index overrideText:(NSString *)overrideText {
     if (index == NSNotFound || index < 0 || index >= (NSInteger)_keys.count || _trackpadActive) {
         _callout.hidden = YES;
         return;
@@ -645,11 +930,25 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         _callout.hidden = YES;
         return;
     }
+    // Tightly bound callout layer around the active key (~0.3 MiB @3x instead of full-grid 5.8 MiB IOSurface).
+    CGFloat gridW = CGRectGetWidth(self.bounds);
+    CGFloat padX = MAX(CGRectGetWidth(k.frame) * 0.45, 22.0);
+    CGFloat minX = MAX(0.0, floor(CGRectGetMinX(k.frame) - padX));
+    CGFloat maxX = MIN(MAX(54.0, gridW), ceil(CGRectGetMaxX(k.frame) + padX));
+    CGRect box = CGRectMake(minX,
+                            floor(CGRectGetMinY(k.frame) - 62.0),
+                            MAX(54.0, maxX - minX),
+                            ceil(CGRectGetHeight(k.frame) + 74.0));
+    _callout.frame = box;
     _callout.theme = _theme;
-    _callout.text = k.label;
-    _callout.keyFrameInOverlay = [self convertRect:k.frame toView:_callout];
+    _callout.text = overrideText.length ? overrideText : k.label;
+    _callout.keyFrameInOverlay = CGRectOffset(k.frame, -box.origin.x, -box.origin.y);
     _callout.hidden = NO;
     [_callout setNeedsDisplay];
+}
+
+- (void)updateCalloutForIndex:(NSInteger)index {
+    [self updateCalloutForIndex:index overrideText:nil];
 }
 
 - (void)stopBackspaceTimer {
@@ -679,6 +978,25 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
 - (void)stopSpaceHoldTimer {
     [_spaceHoldTimer invalidate];
     _spaceHoldTimer = nil;
+}
+
+- (void)stopReturnHoldTimer {
+    [_returnHoldTimer invalidate];
+    _returnHoldTimer = nil;
+}
+
+- (void)startReturnHold {
+    [self stopReturnHoldTimer];
+    _returnLongPressed = NO;
+    __weak QPKeyGridView *weakSelf = self;
+    _returnHoldTimer = [NSTimer scheduledTimerWithTimeInterval:0.36 repeats:NO block:^(NSTimer *t) {
+        (void)t;
+        QPKeyGridView *s = weakSelf;
+        if (!s) return;
+        s->_returnLongPressed = YES;
+        [s.delegate keyGridPlayFeedback:s isModifier:YES];
+        [s.delegate keyGridDidLongPressReturn:s];
+    }];
 }
 
 - (void)startSpaceHoldAtX:(CGFloat)x {
@@ -743,7 +1061,7 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
             [self.delegate keyGridDidToggleLanguage:self];
             break;
         case QPKeyReturn:
-            [self.delegate keyGridDidTapReturn:self];
+            if (!_returnLongPressed) [self.delegate keyGridDidTapReturn:self];
             break;
         case QPKeyGlobe:
             break;
@@ -755,14 +1073,23 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
     for (UITouch *touch in touches) {
-        // Multi-touch rollover: commit any previous character touch still held down.
+        // Multi-touch rollover: commit any previous character OR Space ('选词') touch still held down!
         for (UITouch *existing in [[_activeTouches keyEnumerator] allObjects]) {
             if (existing == touch) continue;
             NSInteger prevIdx = [_activeTouches objectForKey:existing].integerValue;
+            BOOL wasSwipedUp = [_swipedUpTouches containsObject:existing];
             [_activeTouches removeObjectForKey:existing];
-            if (prevIdx >= 0 && prevIdx < (NSInteger)_keys.count &&
-                _keys[(NSUInteger)prevIdx].kind == QPKeyCharacter) {
-                [self commitKeyAtIndex:prevIdx];
+            [_initialTouchKeys removeObjectForKey:existing];
+            [_touchStartPoints removeObjectForKey:existing];
+            [_swipedUpTouches removeObject:existing];
+            if (prevIdx >= 0 && prevIdx < (NSInteger)_keys.count) {
+                QPKeySpec *pkSpec = _keys[(NSUInteger)prevIdx];
+                if (wasSwipedUp && pkSpec.swipeUpOutput.length) {
+                    [self.delegate keyGrid:self didTapSwipeUpText:pkSpec.swipeUpOutput];
+                } else if (pkSpec.kind == QPKeyCharacter || (pkSpec.kind == QPKeySpace && !_trackpadActive)) {
+                    [self stopSpaceHoldTimer];
+                    [self commitKeyAtIndex:prevIdx];
+                }
             }
         }
 
@@ -770,15 +1097,22 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         NSInteger idx = [self keyIndexAtPoint:pt];
         if (idx == NSNotFound) continue;
         [_activeTouches setObject:@(idx) forKey:touch];
+        [_initialTouchKeys setObject:@(idx) forKey:touch];
+        [_touchStartPoints setObject:[NSValue valueWithCGPoint:pt] forKey:touch];
+        [_swipedUpTouches removeObject:touch];
         _highlightedIndex = idx;
         QPKeySpec *k = _keys[(NSUInteger)idx];
         [self.delegate keyGridPlayFeedback:self isModifier:(k.kind != QPKeyCharacter)];
 
         if (k.kind == QPKeyBackspace) {
+            _backspaceStartPt = pt;
+            _backspaceSwipeCleared = NO;
             [self.delegate keyGridDidTapBackspace:self accelerated:NO];
             [self startBackspaceRepeat];
-        } else if (k.kind == QPKeySpace) {
+        } else if (k.kind == QPKeySpace && !_composing) {
             [self startSpaceHoldAtX:pt.x];
+        } else if (k.kind == QPKeyReturn && !_composing) {
+            [self startReturnHold];
         }
         [self updateCalloutForIndex:idx];
         [self setNeedsDisplay];
@@ -802,8 +1136,45 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
             continue;
         }
 
+        NSNumber *initNum = [_initialTouchKeys objectForKey:touch] ?: tracked;
+        QPKeySpec *initKey = _keys[initNum.unsignedIntegerValue];
+        NSValue *startVal = [_touchStartPoints objectForKey:touch];
+        CGPoint startPt = startVal ? startVal.CGPointValue : pt;
+
+        // 1. Backspace swipe-left gesture: slide >= 24pt left on '⌫' to wipe entire unconfirmed pinyin!
+        if (initKey.kind == QPKeyBackspace) {
+            if (!_backspaceSwipeCleared && (pt.x - _backspaceStartPt.x) <= -24.0 &&
+                fabs(pt.y - _backspaceStartPt.y) < 34.0) {
+                _backspaceSwipeCleared = YES;
+                [self stopBackspaceTimer];
+                [self.delegate keyGridDidSwipeClearBackspace:self];
+            }
+            continue;
+        }
+
+        // 2. Top-row swipe-up digit gesture (Q-P -> 1-9, 0):
+        if (initKey.swipeUpOutput.length) {
+            CGFloat dx = pt.x - startPt.x;
+            CGFloat dy = pt.y - startPt.y;
+            if (dy <= -15.0 && fabs(dx) <= fabs(dy) * 1.2 && pt.y > -95.0) {
+                [_activeTouches setObject:initNum forKey:touch];
+                _highlightedIndex = initNum.integerValue;
+                if (![_swipedUpTouches containsObject:touch]) {
+                    [_swipedUpTouches addObject:touch];
+                    [self.delegate keyGridPlayFeedback:self isModifier:YES];
+                }
+                [self updateCalloutForIndex:initNum.integerValue overrideText:initKey.swipeUpOutput];
+                [self setNeedsDisplay];
+                continue;
+            } else if ([_swipedUpTouches containsObject:touch] && dy > -10.0) {
+                [_swipedUpTouches removeObject:touch];
+                [self updateCalloutForIndex:initNum.integerValue overrideText:nil];
+                [self setNeedsDisplay];
+            }
+        }
+
         QPKeySpec *orig = _keys[tracked.unsignedIntegerValue];
-        if (orig.kind == QPKeySpace && fabs(pt.x - _trackpadAnchorX) > 16.0) {
+        if (orig.kind == QPKeySpace && !_composing && fabs(pt.x - _trackpadAnchorX) > 16.0) {
             [self stopSpaceHoldTimer];
             _trackpadActive = YES;
             _trackpadAnchorX = pt.x;
@@ -811,12 +1182,15 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
             [self setNeedsDisplay];
             continue;
         }
-        if (orig.kind == QPKeyBackspace) continue;
 
-        NSInteger idx = [self keyIndexAtPoint:pt];
+        NSInteger idx = [self keyIndexAtPoint:pt priorIndex:tracked.integerValue];
         if (idx == NSNotFound && pt.y < -26.0) {
             // Finger slid well above the keyboard top edge: cancel current touch cleanly.
             [_activeTouches removeObjectForKey:touch];
+            [_initialTouchKeys removeObjectForKey:touch];
+            [_touchStartPoints removeObjectForKey:touch];
+            [_swipedUpTouches removeObject:touch];
+            [self stopReturnHoldTimer];
             _highlightedIndex = NSNotFound;
             _callout.hidden = YES;
             [self setNeedsDisplay];
@@ -824,6 +1198,8 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         }
         if (idx != NSNotFound && idx != tracked.integerValue) {
             [self stopSpaceHoldTimer];
+            [self stopReturnHoldTimer];
+            [_swipedUpTouches removeObject:touch];
             [_activeTouches setObject:@(idx) forKey:touch];
             _highlightedIndex = idx;
             [self updateCalloutForIndex:idx];
@@ -836,12 +1212,25 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     (void)event;
     for (UITouch *touch in touches) {
         NSNumber *tracked = [_activeTouches objectForKey:touch];
+        NSNumber *initNum = [_initialTouchKeys objectForKey:touch];
+        BOOL wasSwipedUp = [_swipedUpTouches containsObject:touch];
         [_activeTouches removeObjectForKey:touch];
+        [_initialTouchKeys removeObjectForKey:touch];
+        [_touchStartPoints removeObjectForKey:touch];
+        [_swipedUpTouches removeObject:touch];
         [self stopBackspaceTimer];
         [self stopSpaceHoldTimer];
-        if (tracked) {
+        [self stopReturnHoldTimer];
+        if (wasSwipedUp && initNum) {
+            QPKeySpec *ik = _keys[initNum.unsignedIntegerValue];
+            if (ik.swipeUpOutput.length) {
+                [self.delegate keyGrid:self didTapSwipeUpText:ik.swipeUpOutput];
+            }
+        } else if (tracked) {
             [self commitKeyAtIndex:tracked.integerValue];
         }
+        _returnLongPressed = NO;
+        _backspaceSwipeCleared = NO;
         if (_trackpadActive) {
             _trackpadActive = NO;
         }
@@ -857,9 +1246,15 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     (void)event;
     for (UITouch *touch in touches) {
         [_activeTouches removeObjectForKey:touch];
+        [_initialTouchKeys removeObjectForKey:touch];
+        [_touchStartPoints removeObjectForKey:touch];
+        [_swipedUpTouches removeObject:touch];
     }
     [self stopBackspaceTimer];
     [self stopSpaceHoldTimer];
+    [self stopReturnHoldTimer];
+    _returnLongPressed = NO;
+    _backspaceSwipeCleared = NO;
     _trackpadActive = NO;
     _highlightedIndex = NSNotFound;
     _callout.hidden = YES;

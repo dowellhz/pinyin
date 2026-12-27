@@ -11,3 +11,7 @@ if [[ ! -s "$dest/words.bin" || ! -s "$dest/Smart/lm.qpc" ]]; then
        "$PWD/Resources/Smart/vocab.json" "$PWD/Resources/Smart/variants.qpv" \
        "$PWD/Resources/Smart/NOTICE" "$dest/Smart/"
 fi
+if [[ -d "$PWD/iOS/Themes" ]]; then
+    rm -rf "$dest/Themes"
+    cp -R "$PWD/iOS/Themes" "$dest/Themes"
+fi
