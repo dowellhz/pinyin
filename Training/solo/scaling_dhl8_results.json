@@ -1,0 +1,1346 @@
+{
+  "budget_tokens": 240000000,
+  "milestones_M": [
+    15,
+    30,
+    60,
+    100,
+    150,
+    200,
+    240
+  ],
+  "runs": [
+    {
+      "name": "L4_d256_H8x2",
+      "group": "depth_L",
+      "arch": "modern",
+      "d": 256,
+      "ff": 560,
+      "H": 8,
+      "Hkv": 2,
+      "L": 4,
+      "lr": 0.0026,
+      "head_dim": 32,
+      "total_params": 5536256,
+      "non_emb_params": 2378240,
+      "emb_params": 3158016,
+      "kv_bytes_per_tok": 1024,
+      "tok_per_sec": 657278,
+      "elapsed_s": 365.2,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3501,
+          "val_ce": 4.7411,
+          "elapsed_s": 44.0
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4952,
+          "val_ce": 4.4455,
+          "elapsed_s": 64.7
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.2856,
+          "val_ce": 4.3259,
+          "elapsed_s": 105.9,
+          "rank_q0": 0.607274,
+          "rank_qe": 0.615077,
+          "rank_r0": {
+            "valid": 35663,
+            "dev": 17846,
+            "strict-dev": 4206,
+            "edge": 5371
+          },
+          "rank_re": {
+            "valid": 36220,
+            "dev": 18044,
+            "strict-dev": 4261,
+            "edge": 5366
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.1542,
+          "val_ce": 4.2679,
+          "elapsed_s": 165.1
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 4.0546,
+          "val_ce": 4.1456,
+          "elapsed_s": 233.5,
+          "rank_q0": 0.625432,
+          "rank_qe": 0.631818,
+          "rank_r0": {
+            "valid": 36780,
+            "dev": 18360,
+            "strict-dev": 4334,
+            "edge": 5445
+          },
+          "rank_re": {
+            "valid": 37195,
+            "dev": 18518,
+            "strict-dev": 4387,
+            "edge": 5439
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.9863,
+          "val_ce": 4.0951,
+          "elapsed_s": 306.1
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.9395,
+          "val_ce": 4.0831,
+          "elapsed_s": 361.0,
+          "rank_q0": 0.632289,
+          "rank_qe": 0.638673,
+          "rank_r0": {
+            "valid": 36946,
+            "dev": 18576,
+            "strict-dev": 4409,
+            "edge": 5533
+          },
+          "rank_re": {
+            "valid": 37395,
+            "dev": 18738,
+            "strict-dev": 4455,
+            "edge": 5507
+          }
+        }
+      ]
+    },
+    {
+      "name": "L6_d256_H8x2",
+      "group": "depth_L",
+      "arch": "modern",
+      "d": 256,
+      "ff": 560,
+      "H": 8,
+      "Hkv": 2,
+      "L": 6,
+      "lr": 0.0025,
+      "head_dim": 32,
+      "total_params": 6725248,
+      "non_emb_params": 3567232,
+      "emb_params": 3158016,
+      "kv_bytes_per_tok": 1536,
+      "tok_per_sec": 479808,
+      "elapsed_s": 500.2,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3317,
+          "val_ce": 4.7136,
+          "elapsed_s": 51.2
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4656,
+          "val_ce": 4.4196,
+          "elapsed_s": 80.0
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.2475,
+          "val_ce": 4.2903,
+          "elapsed_s": 137.5,
+          "rank_q0": 0.612974,
+          "rank_qe": 0.620639,
+          "rank_r0": {
+            "valid": 35820,
+            "dev": 18047,
+            "strict-dev": 4255,
+            "edge": 5383
+          },
+          "rank_re": {
+            "valid": 36406,
+            "dev": 18228,
+            "strict-dev": 4310,
+            "edge": 5376
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.1091,
+          "val_ce": 4.2278,
+          "elapsed_s": 220.3
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 4.0035,
+          "val_ce": 4.096,
+          "elapsed_s": 315.8,
+          "rank_q0": 0.631411,
+          "rank_qe": 0.638436,
+          "rank_r0": {
+            "valid": 37001,
+            "dev": 18561,
+            "strict-dev": 4382,
+            "edge": 5464
+          },
+          "rank_re": {
+            "valid": 37385,
+            "dev": 18759,
+            "strict-dev": 4439,
+            "edge": 5465
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.9308,
+          "val_ce": 4.0419,
+          "elapsed_s": 417.5
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.8816,
+          "val_ce": 4.0287,
+          "elapsed_s": 494.0,
+          "rank_q0": 0.636876,
+          "rank_qe": 0.643284,
+          "rank_r0": {
+            "valid": 37230,
+            "dev": 18706,
+            "strict-dev": 4441,
+            "edge": 5539
+          },
+          "rank_re": {
+            "valid": 37683,
+            "dev": 18850,
+            "strict-dev": 4496,
+            "edge": 5543
+          }
+        }
+      ]
+    },
+    {
+      "name": "L8_d256_H8x2",
+      "group": "depth_L",
+      "arch": "modern",
+      "d": 256,
+      "ff": 560,
+      "H": 8,
+      "Hkv": 2,
+      "L": 8,
+      "lr": 0.0024,
+      "head_dim": 32,
+      "total_params": 7914240,
+      "non_emb_params": 4756224,
+      "emb_params": 3158016,
+      "kv_bytes_per_tok": 2048,
+      "tok_per_sec": 378552,
+      "elapsed_s": 634.0,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3232,
+          "val_ce": 4.6985,
+          "elapsed_s": 59.1
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4438,
+          "val_ce": 4.395,
+          "elapsed_s": 96.0
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.2174,
+          "val_ce": 4.2657,
+          "elapsed_s": 169.5,
+          "rank_q0": 0.613438,
+          "rank_qe": 0.620576,
+          "rank_r0": {
+            "valid": 35900,
+            "dev": 18088,
+            "strict-dev": 4237,
+            "edge": 5423
+          },
+          "rank_re": {
+            "valid": 36439,
+            "dev": 18257,
+            "strict-dev": 4289,
+            "edge": 5403
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.0753,
+          "val_ce": 4.1963,
+          "elapsed_s": 275.7
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 3.967,
+          "val_ce": 4.0637,
+          "elapsed_s": 397.7,
+          "rank_q0": 0.633473,
+          "rank_qe": 0.639709,
+          "rank_r0": {
+            "valid": 37087,
+            "dev": 18590,
+            "strict-dev": 4417,
+            "edge": 5537
+          },
+          "rank_re": {
+            "valid": 37499,
+            "dev": 18758,
+            "strict-dev": 4461,
+            "edge": 5517
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.8919,
+          "val_ce": 4.0087,
+          "elapsed_s": 528.0
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.8413,
+          "val_ce": 3.993,
+          "elapsed_s": 625.8,
+          "rank_q0": 0.638741,
+          "rank_qe": 0.645107,
+          "rank_r0": {
+            "valid": 37331,
+            "dev": 18751,
+            "strict-dev": 4460,
+            "edge": 5582
+          },
+          "rank_re": {
+            "valid": 37770,
+            "dev": 18927,
+            "strict-dev": 4500,
+            "edge": 5550
+          }
+        }
+      ]
+    },
+    {
+      "name": "L12_d256_H8x2",
+      "group": "depth_L",
+      "arch": "modern",
+      "d": 256,
+      "ff": 560,
+      "H": 8,
+      "Hkv": 2,
+      "L": 12,
+      "lr": 0.0022,
+      "head_dim": 32,
+      "total_params": 10292224,
+      "non_emb_params": 7134208,
+      "emb_params": 3158016,
+      "kv_bytes_per_tok": 3072,
+      "tok_per_sec": 265878,
+      "elapsed_s": 902.7,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3183,
+          "val_ce": 4.6813,
+          "elapsed_s": 75.1
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4204,
+          "val_ce": 4.3772,
+          "elapsed_s": 128.1
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.1874,
+          "val_ce": 4.2334,
+          "elapsed_s": 233.7,
+          "rank_q0": 0.617843,
+          "rank_qe": 0.624819,
+          "rank_r0": {
+            "valid": 36183,
+            "dev": 18195,
+            "strict-dev": 4275,
+            "edge": 5448
+          },
+          "rank_re": {
+            "valid": 36706,
+            "dev": 18367,
+            "strict-dev": 4323,
+            "edge": 5435
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.0374,
+          "val_ce": 4.1584,
+          "elapsed_s": 386.8
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 3.9241,
+          "val_ce": 4.0225,
+          "elapsed_s": 562.1,
+          "rank_q0": 0.638092,
+          "rank_qe": 0.644437,
+          "rank_r0": {
+            "valid": 37284,
+            "dev": 18764,
+            "strict-dev": 4441,
+            "edge": 5541
+          },
+          "rank_re": {
+            "valid": 37673,
+            "dev": 18913,
+            "strict-dev": 4501,
+            "edge": 5532
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.8455,
+          "val_ce": 3.9607,
+          "elapsed_s": 749.9
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.7936,
+          "val_ce": 3.9456,
+          "elapsed_s": 890.5,
+          "rank_q0": 0.642585,
+          "rank_qe": 0.648705,
+          "rank_r0": {
+            "valid": 37552,
+            "dev": 18891,
+            "strict-dev": 4474,
+            "edge": 5598
+          },
+          "rank_re": {
+            "valid": 37967,
+            "dev": 19049,
+            "strict-dev": 4519,
+            "edge": 5559
+          }
+        }
+      ]
+    },
+    {
+      "name": "Iso8M_d192_L14_H6x2",
+      "group": "iso8m_d_L",
+      "arch": "modern",
+      "d": 192,
+      "ff": 516,
+      "H": 6,
+      "Hkv": 2,
+      "L": 14,
+      "lr": 0.0024,
+      "head_dim": 32,
+      "total_params": 7915328,
+      "non_emb_params": 5543744,
+      "emb_params": 2371584,
+      "kv_bytes_per_tok": 3584,
+      "tok_per_sec": 298388,
+      "elapsed_s": 804.4,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3886,
+          "val_ce": 4.705,
+          "elapsed_s": 69.3
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4516,
+          "val_ce": 4.4033,
+          "elapsed_s": 116.5
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.225,
+          "val_ce": 4.27,
+          "elapsed_s": 210.4,
+          "rank_q0": 0.613688,
+          "rank_qe": 0.62114,
+          "rank_r0": {
+            "valid": 35939,
+            "dev": 18049,
+            "strict-dev": 4258,
+            "edge": 5428
+          },
+          "rank_re": {
+            "valid": 36508,
+            "dev": 18214,
+            "strict-dev": 4317,
+            "edge": 5424
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.0828,
+          "val_ce": 4.1975,
+          "elapsed_s": 346.2
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 3.9729,
+          "val_ce": 4.0701,
+          "elapsed_s": 502.1,
+          "rank_q0": 0.632768,
+          "rank_qe": 0.638706,
+          "rank_r0": {
+            "valid": 37004,
+            "dev": 18592,
+            "strict-dev": 4407,
+            "edge": 5527
+          },
+          "rank_re": {
+            "valid": 37419,
+            "dev": 18741,
+            "strict-dev": 4451,
+            "edge": 5503
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.8951,
+          "val_ce": 4.0106,
+          "elapsed_s": 668.8
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.8417,
+          "val_ce": 3.9938,
+          "elapsed_s": 793.9,
+          "rank_q0": 0.640224,
+          "rank_qe": 0.64646,
+          "rank_r0": {
+            "valid": 37341,
+            "dev": 18816,
+            "strict-dev": 4471,
+            "edge": 5588
+          },
+          "rank_re": {
+            "valid": 37821,
+            "dev": 18976,
+            "strict-dev": 4509,
+            "edge": 5553
+          }
+        }
+      ]
+    },
+    {
+      "name": "Iso8M_d256_L6_H8x2",
+      "group": "iso8m_d_L",
+      "arch": "modern",
+      "d": 256,
+      "ff": 818,
+      "H": 8,
+      "Hkv": 2,
+      "L": 6,
+      "lr": 0.0024,
+      "head_dim": 32,
+      "total_params": 7914112,
+      "non_emb_params": 4756096,
+      "emb_params": 3158016,
+      "kv_bytes_per_tok": 1536,
+      "tok_per_sec": 443534,
+      "elapsed_s": 541.1,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3063,
+          "val_ce": 4.6877,
+          "elapsed_s": 53.8
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4465,
+          "val_ce": 4.3986,
+          "elapsed_s": 85.1
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.2209,
+          "val_ce": 4.2686,
+          "elapsed_s": 147.3,
+          "rank_q0": 0.614007,
+          "rank_qe": 0.622274,
+          "rank_r0": {
+            "valid": 35935,
+            "dev": 18027,
+            "strict-dev": 4279,
+            "edge": 5410
+          },
+          "rank_re": {
+            "valid": 36559,
+            "dev": 18209,
+            "strict-dev": 4346,
+            "edge": 5404
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.079,
+          "val_ce": 4.1954,
+          "elapsed_s": 237.3
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 3.9712,
+          "val_ce": 4.0675,
+          "elapsed_s": 340.8,
+          "rank_q0": 0.633418,
+          "rank_qe": 0.638871,
+          "rank_r0": {
+            "valid": 37041,
+            "dev": 18580,
+            "strict-dev": 4427,
+            "edge": 5509
+          },
+          "rank_re": {
+            "valid": 37445,
+            "dev": 18723,
+            "strict-dev": 4461,
+            "edge": 5472
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.8961,
+          "val_ce": 4.0117,
+          "elapsed_s": 451.3
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.8453,
+          "val_ce": 3.9947,
+          "elapsed_s": 534.3,
+          "rank_q0": 0.638157,
+          "rank_qe": 0.644362,
+          "rank_r0": {
+            "valid": 37247,
+            "dev": 18781,
+            "strict-dev": 4440,
+            "edge": 5563
+          },
+          "rank_re": {
+            "valid": 37696,
+            "dev": 18928,
+            "strict-dev": 4488,
+            "edge": 5554
+          }
+        }
+      ]
+    },
+    {
+      "name": "Iso8M_d320_L5_H10x2",
+      "group": "iso8m_d_L",
+      "arch": "modern",
+      "d": 320,
+      "ff": 570,
+      "H": 10,
+      "Hkv": 2,
+      "L": 5,
+      "lr": 0.0023,
+      "head_dim": 32,
+      "total_params": 7913088,
+      "non_emb_params": 3968640,
+      "emb_params": 3944448,
+      "kv_bytes_per_tok": 1280,
+      "tok_per_sec": 432107,
+      "elapsed_s": 555.4,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3152,
+          "val_ce": 4.6942,
+          "elapsed_s": 54.7
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4533,
+          "val_ce": 4.4143,
+          "elapsed_s": 87.0
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.2394,
+          "val_ce": 4.2837,
+          "elapsed_s": 151.1,
+          "rank_q0": 0.612955,
+          "rank_qe": 0.620499,
+          "rank_r0": {
+            "valid": 35819,
+            "dev": 17971,
+            "strict-dev": 4292,
+            "edge": 5394
+          },
+          "rank_re": {
+            "valid": 36391,
+            "dev": 18161,
+            "strict-dev": 4341,
+            "edge": 5401
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.1003,
+          "val_ce": 4.2165,
+          "elapsed_s": 243.4
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 3.9936,
+          "val_ce": 4.0874,
+          "elapsed_s": 350.0,
+          "rank_q0": 0.632884,
+          "rank_qe": 0.638711,
+          "rank_r0": {
+            "valid": 37024,
+            "dev": 18585,
+            "strict-dev": 4411,
+            "edge": 5515
+          },
+          "rank_re": {
+            "valid": 37385,
+            "dev": 18725,
+            "strict-dev": 4464,
+            "edge": 5506
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.9212,
+          "val_ce": 4.0326,
+          "elapsed_s": 463.3
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.873,
+          "val_ce": 4.0208,
+          "elapsed_s": 548.8,
+          "rank_q0": 0.637598,
+          "rank_qe": 0.643618,
+          "rank_r0": {
+            "valid": 37226,
+            "dev": 18739,
+            "strict-dev": 4447,
+            "edge": 5572
+          },
+          "rank_re": {
+            "valid": 37634,
+            "dev": 18895,
+            "strict-dev": 4491,
+            "edge": 5542
+          }
+        }
+      ]
+    },
+    {
+      "name": "H4x4_MHA_hd64_L8",
+      "group": "heads_H",
+      "arch": "modern",
+      "d": 256,
+      "ff": 432,
+      "H": 4,
+      "Hkv": 4,
+      "L": 8,
+      "lr": 0.0024,
+      "head_dim": 64,
+      "total_params": 7914752,
+      "non_emb_params": 4756736,
+      "emb_params": 3158016,
+      "kv_bytes_per_tok": 8192,
+      "tok_per_sec": 395848,
+      "elapsed_s": 606.3,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3184,
+          "val_ce": 4.7113,
+          "elapsed_s": 57.5
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4489,
+          "val_ce": 4.4059,
+          "elapsed_s": 92.5
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.2359,
+          "val_ce": 4.2809,
+          "elapsed_s": 162.1,
+          "rank_q0": 0.613252,
+          "rank_qe": 0.621016,
+          "rank_r0": {
+            "valid": 35856,
+            "dev": 18039,
+            "strict-dev": 4262,
+            "edge": 5414
+          },
+          "rank_re": {
+            "valid": 36455,
+            "dev": 18212,
+            "strict-dev": 4322,
+            "edge": 5402
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.0964,
+          "val_ce": 4.2151,
+          "elapsed_s": 264.0
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 3.9878,
+          "val_ce": 4.0832,
+          "elapsed_s": 379.7,
+          "rank_q0": 0.632629,
+          "rank_qe": 0.638181,
+          "rank_r0": {
+            "valid": 36998,
+            "dev": 18563,
+            "strict-dev": 4418,
+            "edge": 5520
+          },
+          "rank_re": {
+            "valid": 37425,
+            "dev": 18691,
+            "strict-dev": 4459,
+            "edge": 5500
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.9116,
+          "val_ce": 4.0245,
+          "elapsed_s": 504.6
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.8601,
+          "val_ce": 4.0096,
+          "elapsed_s": 597.4,
+          "rank_q0": 0.637878,
+          "rank_qe": 0.644173,
+          "rank_r0": {
+            "valid": 37321,
+            "dev": 18742,
+            "strict-dev": 4440,
+            "edge": 5574
+          },
+          "rank_re": {
+            "valid": 37758,
+            "dev": 18894,
+            "strict-dev": 4490,
+            "edge": 5570
+          }
+        }
+      ]
+    },
+    {
+      "name": "H8x8_MHA_hd32_L8",
+      "group": "heads_H",
+      "arch": "modern",
+      "d": 256,
+      "ff": 432,
+      "H": 8,
+      "Hkv": 8,
+      "L": 8,
+      "lr": 0.0024,
+      "head_dim": 32,
+      "total_params": 7914240,
+      "non_emb_params": 4756224,
+      "emb_params": 3158016,
+      "kv_bytes_per_tok": 8192,
+      "tok_per_sec": 344552,
+      "elapsed_s": 696.6,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3163,
+          "val_ce": 4.6893,
+          "elapsed_s": 62.9
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4409,
+          "val_ce": 4.3988,
+          "elapsed_s": 103.5
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.2256,
+          "val_ce": 4.2752,
+          "elapsed_s": 184.2,
+          "rank_q0": 0.613563,
+          "rank_qe": 0.621158,
+          "rank_r0": {
+            "valid": 35908,
+            "dev": 18077,
+            "strict-dev": 4245,
+            "edge": 5389
+          },
+          "rank_re": {
+            "valid": 36475,
+            "dev": 18231,
+            "strict-dev": 4314,
+            "edge": 5376
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.0865,
+          "val_ce": 4.2035,
+          "elapsed_s": 301.5
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 3.9782,
+          "val_ce": 4.0748,
+          "elapsed_s": 435.6,
+          "rank_q0": 0.63249,
+          "rank_qe": 0.638609,
+          "rank_r0": {
+            "valid": 37029,
+            "dev": 18590,
+            "strict-dev": 4396,
+            "edge": 5508
+          },
+          "rank_re": {
+            "valid": 37430,
+            "dev": 18744,
+            "strict-dev": 4445,
+            "edge": 5479
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.903,
+          "val_ce": 4.0173,
+          "elapsed_s": 579.5
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.8521,
+          "val_ce": 4.0018,
+          "elapsed_s": 687.0,
+          "rank_q0": 0.638534,
+          "rank_qe": 0.644771,
+          "rank_r0": {
+            "valid": 37303,
+            "dev": 18767,
+            "strict-dev": 4450,
+            "edge": 5563
+          },
+          "rank_re": {
+            "valid": 37742,
+            "dev": 18925,
+            "strict-dev": 4495,
+            "edge": 5540
+          }
+        }
+      ]
+    },
+    {
+      "name": "H8x1_MQA_hd32_L8",
+      "group": "heads_H",
+      "arch": "modern",
+      "d": 256,
+      "ff": 580,
+      "H": 8,
+      "Hkv": 1,
+      "L": 8,
+      "lr": 0.0024,
+      "head_dim": 32,
+      "total_params": 7906048,
+      "non_emb_params": 4748032,
+      "emb_params": 3158016,
+      "kv_bytes_per_tok": 1024,
+      "tok_per_sec": 374903,
+      "elapsed_s": 640.2,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.3405,
+          "val_ce": 4.7161,
+          "elapsed_s": 59.7
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.4495,
+          "val_ce": 4.3988,
+          "elapsed_s": 97.0
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.2244,
+          "val_ce": 4.2663,
+          "elapsed_s": 171.2,
+          "rank_q0": 0.614634,
+          "rank_qe": 0.621885,
+          "rank_r0": {
+            "valid": 35920,
+            "dev": 18096,
+            "strict-dev": 4266,
+            "edge": 5407
+          },
+          "rank_re": {
+            "valid": 36492,
+            "dev": 18258,
+            "strict-dev": 4320,
+            "edge": 5394
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.082,
+          "val_ce": 4.2009,
+          "elapsed_s": 278.4
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 3.9734,
+          "val_ce": 4.069,
+          "elapsed_s": 401.6,
+          "rank_q0": 0.63412,
+          "rank_qe": 0.640313,
+          "rank_r0": {
+            "valid": 37056,
+            "dev": 18598,
+            "strict-dev": 4437,
+            "edge": 5494
+          },
+          "rank_re": {
+            "valid": 37452,
+            "dev": 18760,
+            "strict-dev": 4485,
+            "edge": 5475
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.8987,
+          "val_ce": 4.0124,
+          "elapsed_s": 533.2
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.8483,
+          "val_ce": 3.9967,
+          "elapsed_s": 632.0,
+          "rank_q0": 0.639664,
+          "rank_qe": 0.645319,
+          "rank_r0": {
+            "valid": 37337,
+            "dev": 18779,
+            "strict-dev": 4473,
+            "edge": 5577
+          },
+          "rank_re": {
+            "valid": 37745,
+            "dev": 18923,
+            "strict-dev": 4512,
+            "edge": 5545
+          }
+        }
+      ]
+    },
+    {
+      "name": "Scale16M_d384_L8",
+      "group": "scale_width",
+      "arch": "modern",
+      "d": 384,
+      "ff": 896,
+      "H": 12,
+      "Hkv": 3,
+      "L": 8,
+      "lr": 0.002,
+      "head_dim": 32,
+      "total_params": 15944576,
+      "non_emb_params": 11213696,
+      "emb_params": 4730880,
+      "kv_bytes_per_tok": 3072,
+      "tok_per_sec": 226440,
+      "elapsed_s": 1059.9,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.208,
+          "val_ce": 4.633,
+          "elapsed_s": 84.8
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.3719,
+          "val_ce": 4.3392,
+          "elapsed_s": 147.4
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.1403,
+          "val_ce": 4.1973,
+          "elapsed_s": 272.1,
+          "rank_q0": 0.621932,
+          "rank_qe": 0.629112,
+          "rank_r0": {
+            "valid": 36312,
+            "dev": 18290,
+            "strict-dev": 4332,
+            "edge": 5453
+          },
+          "rank_re": {
+            "valid": 36848,
+            "dev": 18434,
+            "strict-dev": 4398,
+            "edge": 5472
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 3.9874,
+          "val_ce": 4.1069,
+          "elapsed_s": 452.1
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 3.8698,
+          "val_ce": 3.9701,
+          "elapsed_s": 659.2,
+          "rank_q0": 0.64189,
+          "rank_qe": 0.647389,
+          "rank_r0": {
+            "valid": 37476,
+            "dev": 18855,
+            "strict-dev": 4482,
+            "edge": 5559
+          },
+          "rank_re": {
+            "valid": 37858,
+            "dev": 18983,
+            "strict-dev": 4528,
+            "edge": 5544
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.7893,
+          "val_ce": 3.9139,
+          "elapsed_s": 880.2
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.7377,
+          "val_ce": 3.8975,
+          "elapsed_s": 1046.3,
+          "rank_q0": 0.646479,
+          "rank_qe": 0.651951,
+          "rank_r0": {
+            "valid": 37724,
+            "dev": 19008,
+            "strict-dev": 4508,
+            "edge": 5643
+          },
+          "rank_re": {
+            "valid": 38125,
+            "dev": 19149,
+            "strict-dev": 4544,
+            "edge": 5617
+          }
+        }
+      ]
+    },
+    {
+      "name": "LegacyGPT2_L6_d256",
+      "group": "arch_family",
+      "arch": "gpt2",
+      "d": 256,
+      "ff": 1024,
+      "H": 4,
+      "Hkv": 4,
+      "L": 6,
+      "lr": 0.002,
+      "head_dim": 64,
+      "total_params": 7905280,
+      "non_emb_params": 4739072,
+      "emb_params": 3166208,
+      "kv_bytes_per_tok": 6144,
+      "tok_per_sec": 770973,
+      "elapsed_s": 311.3,
+      "trajectory": [
+        {
+          "tokens_M": 15,
+          "tokens": 15012917,
+          "train_ce": 5.5434,
+          "val_ce": 4.8801,
+          "elapsed_s": 40.2
+        },
+        {
+          "tokens_M": 30,
+          "tokens": 30005584,
+          "train_ce": 4.5757,
+          "val_ce": 4.4914,
+          "elapsed_s": 57.7
+        },
+        {
+          "tokens_M": 60,
+          "tokens": 60012109,
+          "train_ce": 4.3079,
+          "val_ce": 4.3172,
+          "elapsed_s": 92.5,
+          "rank_q0": 0.610417,
+          "rank_qe": 0.618136,
+          "rank_r0": {
+            "valid": 35696,
+            "dev": 17922,
+            "strict-dev": 4258,
+            "edge": 5335
+          },
+          "rank_re": {
+            "valid": 36219,
+            "dev": 18121,
+            "strict-dev": 4315,
+            "edge": 5332
+          }
+        },
+        {
+          "tokens_M": 100,
+          "tokens": 100015748,
+          "train_ce": 4.1413,
+          "val_ce": 4.2464,
+          "elapsed_s": 142.3
+        },
+        {
+          "tokens_M": 150,
+          "tokens": 150011193,
+          "train_ce": 4.0186,
+          "val_ce": 4.1059,
+          "elapsed_s": 200.2,
+          "rank_q0": 0.629936,
+          "rank_qe": 0.636448,
+          "rank_r0": {
+            "valid": 36812,
+            "dev": 18505,
+            "strict-dev": 4393,
+            "edge": 5510
+          },
+          "rank_re": {
+            "valid": 37236,
+            "dev": 18668,
+            "strict-dev": 4446,
+            "edge": 5485
+          }
+        },
+        {
+          "tokens_M": 200,
+          "tokens": 200018060,
+          "train_ce": 3.9377,
+          "val_ce": 4.0534,
+          "elapsed_s": 261.5
+        },
+        {
+          "tokens_M": 240,
+          "tokens": 240009202,
+          "train_ce": 3.8863,
+          "val_ce": 4.0361,
+          "elapsed_s": 307.9,
+          "rank_q0": 0.636165,
+          "rank_qe": 0.64217,
+          "rank_r0": {
+            "valid": 37184,
+            "dev": 18719,
+            "strict-dev": 4420,
+            "edge": 5555
+          },
+          "rank_re": {
+            "valid": 37586,
+            "dev": 18880,
+            "strict-dev": 4462,
+            "edge": 5536
+          }
+        }
+      ]
+    }
+  ]
+}
