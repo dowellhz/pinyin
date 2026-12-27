@@ -39,8 +39,12 @@ def generate(ios_dir: Path) -> None:
         ("Keyboard/KeyboardViewController.m", "sourcecode.c.objc"),
     ]
 
+    ui_sources = [
+        ("Tests/QingPinUITests.m", "sourcecode.c.objc"),
+    ]
+
     all_files = {}
-    for rel, ftype in app_sources + kbd_sources:
+    for rel, ftype in app_sources + kbd_sources + ui_sources:
         all_files[rel] = ftype
 
     file_ref_ids = {rel: oid(f"fileref:{rel}") for rel in all_files}
@@ -49,14 +53,17 @@ def generate(ios_dir: Path) -> None:
 
     app_product_ref = oid("product:QingPin.app")
     kbd_product_ref = oid("product:QingPinKeyboard.appex")
+    ui_product_ref = oid("product:QingPinUITests.xctest")
 
     fw_uikit = oid("fw:UIKit.framework")
     fw_foundation = oid("fw:Foundation.framework")
     fw_accelerate = oid("fw:Accelerate.framework")
     fw_sqlite = oid("fw:libsqlite3.tbd")
+    fw_xctest = oid("fw:XCTest.framework")
 
     app_build_files = [(oid(f"bf:app:{rel}"), file_ref_ids[rel]) for rel, _ in app_sources]
     kbd_build_files = [(oid(f"bf:kbd:{rel}"), file_ref_ids[rel]) for rel, _ in kbd_sources]
+    ui_build_files = [(oid(f"bf:ui:{rel}"), file_ref_ids[rel]) for rel, _ in ui_sources]
 
     bf_assets = oid("bf:app:Assets")
     bf_res_folder = oid("bf:kbd:Resources")
@@ -71,11 +78,15 @@ def generate(ios_dir: Path) -> None:
     bf_kbd_accel = oid("bf:kbd:accelerate")
     bf_kbd_sql = oid("bf:kbd:sqlite")
 
+    bf_ui_xctest = oid("bf:ui:xctest")
+    bf_ui_found = oid("bf:ui:foundation")
+
     main_group = oid("group:main")
     products_group = oid("group:products")
 
     app_target = oid("target:QingPin")
     kbd_target = oid("target:QingPinKeyboard")
+    ui_target = oid("target:QingPinUITests")
     project_obj = oid("project:QingPinIOS")
 
     prep_script_phase = oid("phase:kbd:prep")
@@ -88,8 +99,13 @@ def generate(ios_dir: Path) -> None:
     kbd_fw_phase = oid("phase:kbd:fw")
     kbd_res_phase = oid("phase:kbd:res")
 
+    ui_sources_phase = oid("phase:ui:sources")
+    ui_fw_phase = oid("phase:ui:fw")
+
     dep_proxy = oid("proxy:kbd")
     target_dep = oid("dep:kbd")
+    ui_dep_proxy = oid("proxy:app:for:ui")
+    ui_target_dep = oid("dep:app:for:ui")
 
     proj_cfg_list = oid("cfglist:proj")
     proj_debug = oid("cfg:proj:Debug")
@@ -103,6 +119,10 @@ def generate(ios_dir: Path) -> None:
     kbd_debug = oid("cfg:kbd:Debug")
     kbd_release = oid("cfg:kbd:Release")
 
+    ui_cfg_list = oid("cfglist:ui")
+    ui_debug = oid("cfg:ui:Debug")
+    ui_release = oid("cfg:ui:Release")
+
     lines = [
         "// !$*UTF8*$!",
         "{",
@@ -114,7 +134,7 @@ def generate(ios_dir: Path) -> None:
         "/* Begin PBXBuildFile section */",
     ]
 
-    for bfid, frid in app_build_files + kbd_build_files:
+    for bfid, frid in app_build_files + kbd_build_files + ui_build_files:
         lines.append(f"\t\t{bfid} = {{isa = PBXBuildFile; fileRef = {frid}; }};")
     lines.append(f"\t\t{bf_assets} = {{isa = PBXBuildFile; fileRef = {assets_ref}; }};")
     lines.append(f"\t\t{bf_res_folder} = {{isa = PBXBuildFile; fileRef = {res_folder_ref}; }};")
@@ -130,6 +150,8 @@ def generate(ios_dir: Path) -> None:
         (bf_kbd_found, fw_foundation),
         (bf_kbd_accel, fw_accelerate),
         (bf_kbd_sql, fw_sqlite),
+        (bf_ui_xctest, fw_xctest),
+        (bf_ui_found, fw_foundation),
     ]:
         lines.append(f"\t\t{bfid} = {{isa = PBXBuildFile; fileRef = {frid}; }};")
     lines.append("/* End PBXBuildFile section */\n")
@@ -142,6 +164,13 @@ def generate(ios_dir: Path) -> None:
         "\t\t\tproxyType = 1;",
         f"\t\t\tremoteGlobalIDString = {kbd_target};",
         "\t\t\tremoteInfo = QingPinKeyboard;",
+        "\t\t};",
+        f"\t\t{ui_dep_proxy} = {{",
+        "\t\t\tisa = PBXContainerItemProxy;",
+        f"\t\t\tcontainerPortal = {project_obj};",
+        "\t\t\tproxyType = 1;",
+        f"\t\t\tremoteGlobalIDString = {app_target};",
+        "\t\t\tremoteInfo = QingPin;",
         "\t\t};",
         "/* End PBXContainerItemProxy section */\n",
     ]
@@ -184,6 +213,10 @@ def generate(ios_dir: Path) -> None:
         f'includeInIndex = 0; path = QingPinKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; }};'
     )
     lines.append(
+        f'\t\t{ui_product_ref} = {{isa = PBXFileReference; explicitFileType = wrapper.cfbundle; '
+        f'includeInIndex = 0; path = QingPinUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; }};'
+    )
+    lines.append(
         f'\t\t{fw_uikit} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; '
         f'name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; }};'
     )
@@ -198,6 +231,10 @@ def generate(ios_dir: Path) -> None:
     lines.append(
         f'\t\t{fw_sqlite} = {{isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; '
         f'name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; }};'
+    )
+    lines.append(
+        f'\t\t{fw_xctest} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; '
+        f'name = XCTest.framework; path = Library/Frameworks/XCTest.framework; sourceTree = DEVELOPER_DIR; }};'
     )
     lines.append("/* End PBXFileReference section */\n")
 
@@ -215,12 +252,18 @@ def generate(ios_dir: Path) -> None:
         f"\t\t\tfiles = ({bf_kbd_uikit}, {bf_kbd_found}, {bf_kbd_accel}, {bf_kbd_sql}, );",
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
         "\t\t};",
+        f"\t\t{ui_fw_phase} = {{",
+        "\t\t\tisa = PBXFrameworksBuildPhase;",
+        "\t\t\tbuildActionMask = 2147483647;",
+        f"\t\t\tfiles = ({bf_ui_xctest}, {bf_ui_found}, );",
+        "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+        "\t\t};",
         "/* End PBXFrameworksBuildPhase section */\n",
     ]
 
     main_children = ", ".join(
         [file_ref_ids[r] for r in sorted(all_files)]
-        + [assets_ref, res_folder_ref, fw_uikit, fw_foundation, fw_accelerate, fw_sqlite, products_group]
+        + [assets_ref, res_folder_ref, fw_uikit, fw_foundation, fw_accelerate, fw_sqlite, fw_xctest, products_group]
     )
     lines += [
         "/* Begin PBXGroup section */",
@@ -231,7 +274,7 @@ def generate(ios_dir: Path) -> None:
         "\t\t};",
         f"\t\t{products_group} = {{",
         "\t\t\tisa = PBXGroup;",
-        f"\t\t\tchildren = ({app_product_ref}, {kbd_product_ref}, );",
+        f"\t\t\tchildren = ({app_product_ref}, {kbd_product_ref}, {ui_product_ref}, );",
         "\t\t\tname = Products;",
         '\t\t\tsourceTree = "<group>";',
         "\t\t};",
@@ -262,6 +305,17 @@ def generate(ios_dir: Path) -> None:
         f"\t\t\tproductReference = {kbd_product_ref};",
         '\t\t\tproductType = "com.apple.product-type.app-extension";',
         "\t\t};",
+        f"\t\t{ui_target} = {{",
+        "\t\t\tisa = PBXNativeTarget;",
+        f"\t\t\tbuildConfigurationList = {ui_cfg_list};",
+        f"\t\t\tbuildPhases = ({ui_sources_phase}, {ui_fw_phase}, );",
+        "\t\t\tbuildRules = ();",
+        f"\t\t\tdependencies = ({ui_target_dep}, );",
+        "\t\t\tname = QingPinUITests;",
+        "\t\t\tproductName = QingPinUITests;",
+        f"\t\t\tproductReference = {ui_product_ref};",
+        '\t\t\tproductType = "com.apple.product-type.bundle.ui-testing";',
+        "\t\t};",
         "/* End PBXNativeTarget section */\n",
     ]
 
@@ -272,6 +326,9 @@ def generate(ios_dir: Path) -> None:
         "\t\t\tattributes = {",
         "\t\t\t\tBuildIndependentTargetsInParallel = 1;",
         "\t\t\t\tLastUpgradeCheck = 1600;",
+        "\t\t\t\tTargetAttributes = {",
+        f"\t\t\t\t\t{ui_target} = {{TestTargetID = {app_target}; }};",
+        "\t\t\t\t};",
         "\t\t\t};",
         f"\t\t\tbuildConfigurationList = {proj_cfg_list};",
         '\t\t\tcompatibilityVersion = "Xcode 14.0";',
@@ -282,7 +339,7 @@ def generate(ios_dir: Path) -> None:
         f"\t\t\tproductRefGroup = {products_group};",
         '\t\t\tprojectDirPath = "";',
         '\t\t\tprojectRoot = "";',
-        f"\t\t\ttargets = ({app_target}, {kbd_target}, );",
+        f"\t\t\ttargets = ({app_target}, {kbd_target}, {ui_target}, );",
         "\t\t};",
         "/* End PBXProject section */\n",
     ]
@@ -325,6 +382,7 @@ def generate(ios_dir: Path) -> None:
 
     app_src_list = ", ".join(b for b, _ in app_build_files)
     kbd_src_list = ", ".join(b for b, _ in kbd_build_files)
+    ui_src_list = ", ".join(b for b, _ in ui_build_files)
     lines += [
         "/* Begin PBXSourcesBuildPhase section */",
         f"\t\t{app_sources_phase} = {{",
@@ -339,6 +397,12 @@ def generate(ios_dir: Path) -> None:
         f"\t\t\tfiles = ({kbd_src_list}, );",
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
         "\t\t};",
+        f"\t\t{ui_sources_phase} = {{",
+        "\t\t\tisa = PBXSourcesBuildPhase;",
+        "\t\t\tbuildActionMask = 2147483647;",
+        f"\t\t\tfiles = ({ui_src_list}, );",
+        "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+        "\t\t};",
         "/* End PBXSourcesBuildPhase section */\n",
     ]
 
@@ -348,6 +412,11 @@ def generate(ios_dir: Path) -> None:
         "\t\t\tisa = PBXTargetDependency;",
         f"\t\t\ttarget = {kbd_target};",
         f"\t\t\ttargetProxy = {dep_proxy};",
+        "\t\t};",
+        f"\t\t{ui_target_dep} = {{",
+        "\t\t\tisa = PBXTargetDependency;",
+        f"\t\t\ttarget = {app_target};",
+        f"\t\t\ttargetProxy = {ui_dep_proxy};",
         "\t\t};",
         "/* End PBXTargetDependency section */\n",
     ]
@@ -391,6 +460,16 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.keyboard;\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
         "\t\t\t\tSKIP_INSTALL = YES;\n"
+    )
+
+    ui_extra = (
+        "\t\t\t\tINFOPLIST_FILE = Tests/UITests-Info.plist;\n"
+        "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\", \"@loader_path/Frameworks\");\n"
+        "\t\t\t\tMARKETING_VERSION = 1.2.2;\n"
+        "\t\t\t\tCURRENT_PROJECT_VERSION = 21;\n"
+        "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.uitests;\n"
+        "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
+        "\t\t\t\tTEST_TARGET_NAME = QingPin;\n"
     )
 
     lines += [
@@ -437,6 +516,20 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t};",
         "\t\t\tname = Release;",
         "\t\t};",
+        f"\t\t{ui_debug} = {{",
+        "\t\t\tisa = XCBuildConfiguration;",
+        "\t\t\tbuildSettings = {",
+        ui_extra.rstrip("\n"),
+        "\t\t\t};",
+        "\t\t\tname = Debug;",
+        "\t\t};",
+        f"\t\t{ui_release} = {{",
+        "\t\t\tisa = XCBuildConfiguration;",
+        "\t\t\tbuildSettings = {",
+        ui_extra.rstrip("\n"),
+        "\t\t\t};",
+        "\t\t\tname = Release;",
+        "\t\t};",
         "/* End XCBuildConfiguration section */\n",
         "/* Begin XCConfigurationList section */",
         f"\t\t{proj_cfg_list} = {{",
@@ -457,6 +550,12 @@ def generate(ios_dir: Path) -> None:
         "\t\t\tdefaultConfigurationIsVisible = 0;",
         "\t\t\tdefaultConfigurationName = Release;",
         "\t\t};",
+        f"\t\t{ui_cfg_list} = {{",
+        "\t\t\tisa = XCConfigurationList;",
+        f"\t\t\tbuildConfigurations = ({ui_debug}, {ui_release}, );",
+        "\t\t\tdefaultConfigurationIsVisible = 0;",
+        "\t\t\tdefaultConfigurationName = Release;",
+        "\t\t};",
         "/* End XCConfigurationList section */",
         "\t};",
         f"\trootObject = {project_obj};",
@@ -474,6 +573,13 @@ def generate(ios_dir: Path) -> None:
          </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
+   <TestAction buildConfiguration="Release" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES">
+      <Testables>
+         <TestableReference skipped="NO">
+            <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{ui_target}" BuildableName="QingPinUITests.xctest" BlueprintName="QingPinUITests" ReferencedContainer="container:QingPinIOS.xcodeproj"/>
+         </TestableReference>
+      </Testables>
+   </TestAction>
    <LaunchAction buildConfiguration="Release" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" debugServiceExtension="internal" allowLocationSimulation="YES">
       <BuildableProductRunnable runnableDebuggingMode="0">
          <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{app_target}" BuildableName="QingPin.app" BlueprintName="QingPin" ReferencedContainer="container:QingPinIOS.xcodeproj"/>

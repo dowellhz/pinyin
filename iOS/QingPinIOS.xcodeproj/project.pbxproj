@@ -25,6 +25,7 @@
 		E2A31065D30801531C1592BB = {isa = PBXBuildFile; fileRef = B411CF08F86F7E24F4AA2A6C; };
 		74DAAB132E097285E5F209A4 = {isa = PBXBuildFile; fileRef = 1075060AB447BB424869C93D; };
 		6FBD88480E62FC7CFBD8E985 = {isa = PBXBuildFile; fileRef = 1A780440682AB0DE4783CEFE; };
+		063E36C1B2A34EA435C7E8CD = {isa = PBXBuildFile; fileRef = ACF94C7E75C020545F5BD7AE; };
 		D7D9CE087D76B753184E8687 = {isa = PBXBuildFile; fileRef = 4AF57FD163046E7C1831E244; };
 		2FD9B8F3D5C0BBB9FA63AB78 = {isa = PBXBuildFile; fileRef = EE5B0B2DDBFE0DC6800C86B3; };
 		B24540AA165CA4782E9B1BC0 = {isa = PBXBuildFile; fileRef = 6DFFBCECAF22E9FC8EE0503C; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, CodeSignOnCopy, ); }; };
@@ -35,6 +36,8 @@
 		A3D9F1F3BABE0C407ABD65BF = {isa = PBXBuildFile; fileRef = 181B8F03A80082299A32D839; };
 		7A33F85AC52F2C75167A0919 = {isa = PBXBuildFile; fileRef = 473B44B5D945006A7C02BEAF; };
 		AF52388D509EDF4FF1EB3EEB = {isa = PBXBuildFile; fileRef = 3C731CA4851D163E1191507F; };
+		4BAB252387628046C9AEAD84 = {isa = PBXBuildFile; fileRef = DE2A62A36BAEB440F6B6BC7F; };
+		1D5BCB3DD80618869DF1E2D5 = {isa = PBXBuildFile; fileRef = 181B8F03A80082299A32D839; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -44,6 +47,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 6E559F3E0DC3849D39063FE6;
 			remoteInfo = QingPinKeyboard;
+		};
+		F8035950307C45D120BED063 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 141249B493DDEFCBC21758B4;
+			proxyType = 1;
+			remoteGlobalIDString = D95A86E610F7F0C500774CEB;
+			remoteInfo = QingPin;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -75,14 +85,17 @@
 		626CD82177BBE3446326D1FF = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "QPKeyGridView.m"; path = "Keyboard/QPKeyGridView.m"; sourceTree = "<group>"; };
 		7BC7C23C875D1C7552658A7B = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "QPKeyboardTheme.m"; path = "Keyboard/QPKeyboardTheme.m"; sourceTree = "<group>"; };
 		C0AA6AA4AC01CDE8C1478B32 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "QPSharedConfig.m"; path = "Shared/QPSharedConfig.m"; sourceTree = "<group>"; };
+		ACF94C7E75C020545F5BD7AE = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "QingPinUITests.m"; path = "Tests/QingPinUITests.m"; sourceTree = "<group>"; };
 		4AF57FD163046E7C1831E244 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = App/Assets.xcassets; sourceTree = "<group>"; };
 		EE5B0B2DDBFE0DC6800C86B3 = {isa = PBXFileReference; lastKnownFileType = folder; name = QingPinData; path = "../build/ios-resources/QingPinData"; sourceTree = "<group>"; };
 		C62E2D56C0623A4CCB42727C = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = QingPin.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		6DFFBCECAF22E9FC8EE0503C = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = QingPinKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		E8AA80FBE553F754A779D0F0 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = QingPinUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		17A1C9B65269989D1630D70E = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		181B8F03A80082299A32D839 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		473B44B5D945006A7C02BEAF = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = System/Library/Frameworks/Accelerate.framework; sourceTree = SDKROOT; };
 		3C731CA4851D163E1191507F = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
+		DE2A62A36BAEB440F6B6BC7F = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = Library/Frameworks/XCTest.framework; sourceTree = DEVELOPER_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -98,17 +111,23 @@
 			files = (9B36B077604840590652861F, A3D9F1F3BABE0C407ABD65BF, 7A33F85AC52F2C75167A0919, AF52388D509EDF4FF1EB3EEB, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		478A28676CD6986F251BD183 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (4BAB252387628046C9AEAD84, 1D5BCB3DD80618869DF1E2D5, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		ADCF10F76EBF2A74473E9DC4 = {
 			isa = PBXGroup;
-			children = (F9DC16A8C22708283EA85107, 01B0CF28A93C2D198FBD2E4F, 602CED8B6F38FE8C20DBA211, FC3499EEF00AF4E7B6137D8F, 990AC9F5444CC3A870A7FB8A, 929579C2DDFC958B28E51A2C, 9A20D24885FCD6CAB9199BA6, DF2A550E35136DA3732E25C7, D7F6FA2EF1AFFC112589A3FB, 1A780440682AB0DE4783CEFE, B411CF08F86F7E24F4AA2A6C, 1075060AB447BB424869C93D, 626CD82177BBE3446326D1FF, 7BC7C23C875D1C7552658A7B, C0AA6AA4AC01CDE8C1478B32, 4AF57FD163046E7C1831E244, EE5B0B2DDBFE0DC6800C86B3, 17A1C9B65269989D1630D70E, 181B8F03A80082299A32D839, 473B44B5D945006A7C02BEAF, 3C731CA4851D163E1191507F, 00C45FD35CB0F9C5F764F070, );
+			children = (F9DC16A8C22708283EA85107, 01B0CF28A93C2D198FBD2E4F, 602CED8B6F38FE8C20DBA211, FC3499EEF00AF4E7B6137D8F, 990AC9F5444CC3A870A7FB8A, 929579C2DDFC958B28E51A2C, 9A20D24885FCD6CAB9199BA6, DF2A550E35136DA3732E25C7, D7F6FA2EF1AFFC112589A3FB, 1A780440682AB0DE4783CEFE, B411CF08F86F7E24F4AA2A6C, 1075060AB447BB424869C93D, 626CD82177BBE3446326D1FF, 7BC7C23C875D1C7552658A7B, C0AA6AA4AC01CDE8C1478B32, ACF94C7E75C020545F5BD7AE, 4AF57FD163046E7C1831E244, EE5B0B2DDBFE0DC6800C86B3, 17A1C9B65269989D1630D70E, 181B8F03A80082299A32D839, 473B44B5D945006A7C02BEAF, 3C731CA4851D163E1191507F, DE2A62A36BAEB440F6B6BC7F, 00C45FD35CB0F9C5F764F070, );
 			sourceTree = "<group>";
 		};
 		00C45FD35CB0F9C5F764F070 = {
 			isa = PBXGroup;
-			children = (C62E2D56C0623A4CCB42727C, 6DFFBCECAF22E9FC8EE0503C, );
+			children = (C62E2D56C0623A4CCB42727C, 6DFFBCECAF22E9FC8EE0503C, E8AA80FBE553F754A779D0F0, );
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -137,6 +156,17 @@
 			productReference = 6DFFBCECAF22E9FC8EE0503C;
 			productType = "com.apple.product-type.app-extension";
 		};
+		174C4F6A27225D5409F0A7CE = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 70931A551046C3205E3B2723;
+			buildPhases = (FFD25EA4B0C184CA94EBBB82, 478A28676CD6986F251BD183, );
+			buildRules = ();
+			dependencies = (1291AC9AE4AFFD817A4A1C53, );
+			name = QingPinUITests;
+			productName = QingPinUITests;
+			productReference = E8AA80FBE553F754A779D0F0;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -145,6 +175,9 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					174C4F6A27225D5409F0A7CE = {TestTargetID = D95A86E610F7F0C500774CEB; };
+				};
 			};
 			buildConfigurationList = B0D3B7D22269663DD77FCD84;
 			compatibilityVersion = "Xcode 14.0";
@@ -155,7 +188,7 @@
 			productRefGroup = 00C45FD35CB0F9C5F764F070;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (D95A86E610F7F0C500774CEB, 6E559F3E0DC3849D39063FE6, );
+			targets = (D95A86E610F7F0C500774CEB, 6E559F3E0DC3849D39063FE6, 174C4F6A27225D5409F0A7CE, );
 		};
 /* End PBXProject section */
 
@@ -203,6 +236,12 @@
 			files = (E56EE82CEA5931B0A844DC8B, A6A281D626C2D21B67C077FD, F26B53338ACC9D4304034664, 3C88ECA2D2BB895A7133AB27, 4A94D16A19979273A3DC1364, 099B94AE04D5EEE96EC51A8E, 982691C51F36C86FF5FF4E9D, 62427DE8E562F3DD7C9E1314, 5271D5F1C39A5D25B25934D8, E2A31065D30801531C1592BB, 74DAAB132E097285E5F209A4, 6FBD88480E62FC7CFBD8E985, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FFD25EA4B0C184CA94EBBB82 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (063E36C1B2A34EA435C7E8CD, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -210,6 +249,11 @@
 			isa = PBXTargetDependency;
 			target = 6E559F3E0DC3849D39063FE6;
 			targetProxy = D4C985FE42367E6AF7A98053;
+		};
+		1291AC9AE4AFFD817A4A1C53 = {
+			isa = PBXTargetDependency;
+			target = D95A86E610F7F0C500774CEB;
+			targetProxy = F8035950307C45D120BED063;
 		};
 /* End PBXTargetDependency section */
 
@@ -312,6 +356,32 @@
 			};
 			name = Release;
 		};
+		79122C9913826047A97E260A = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = Tests/UITests-Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
+				MARKETING_VERSION = 1.2.2;
+				CURRENT_PROJECT_VERSION = 21;
+				PRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = QingPin;
+			};
+			name = Debug;
+		};
+		5751B38D3148EB36F1B4307B = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = Tests/UITests-Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
+				MARKETING_VERSION = 1.2.2;
+				CURRENT_PROJECT_VERSION = 21;
+				PRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = QingPin;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -330,6 +400,12 @@
 		A9196222987DC386180E24BA = {
 			isa = XCConfigurationList;
 			buildConfigurations = (883F5CFCF73D98C7E45BB8AE, A1C7D7CC62F9933549E31E5B, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		70931A551046C3205E3B2723 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (79122C9913826047A97E260A, 5751B38D3148EB36F1B4307B, );
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};

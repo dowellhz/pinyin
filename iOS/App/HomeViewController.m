@@ -35,17 +35,34 @@ typedef NS_ENUM(NSInteger, QPSection) {
     [self buildHeader];
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--auto-focus-trial"]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self->_trialField becomeFirstResponder];
+        });
+    }
+}
+
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (BOOL)detectKeyboardEnabled {
     NSString *prefix = [NSBundle.mainBundle.bundleIdentifier ?: @"local.inputmethod.QingPin" stringByAppendingString:@"."];
-    for (UITextInputMode *mode in UITextInputMode.activeInputModes) {
-        NSString *ident = [mode valueForKey:@"identifier"];
-        if ([ident isKindOfClass:NSString.class] && [ident hasPrefix:prefix]) {
+    NSArray *keyboards = [NSUserDefaults.standardUserDefaults arrayForKey:@"AppleKeyboards"];
+    for (id item in keyboards) {
+        if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:prefix]) {
             return YES;
         }
+    }
+    for (UITextInputMode *mode in UITextInputMode.activeInputModes) {
+        @try {
+            id ident = [mode valueForKey:@"identifier"];
+            if ([ident isKindOfClass:NSString.class] && [(NSString *)ident hasPrefix:prefix]) {
+                return YES;
+            }
+        } @catch (NSException *e) { (void)e; }
     }
     return NO;
 }
@@ -188,6 +205,7 @@ typedef NS_ENUM(NSInteger, QPSection) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         if (!_trialField) {
             _trialField = [[UITextField alloc] initWithFrame:CGRectZero];
+            _trialField.accessibilityIdentifier = @"TrialInputField";
             _trialField.placeholder = @"点此试输 nhsj / qbwjcyx / woxiangchifna…";
             _trialField.font = [UIFont systemFontOfSize:16.0];
             _trialField.clearButtonMode = UITextFieldViewModeWhileEditing;

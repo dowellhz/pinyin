@@ -9,13 +9,6 @@
 #import "QPCandidateBarView.h"
 #import "QPExpandedCandidatesView.h"
 
-@interface QPAudioInputView : UIInputView <UIInputViewAudioFeedback>
-@end
-
-@implementation QPAudioInputView
-- (BOOL)enableInputClicksWhenVisible { return YES; }
-@end
-
 static Engine *gSharedEngine;
 static SmartRanker *gSharedRanker;
 static LearnedWords *gSharedLearning;
@@ -44,6 +37,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 @implementation KeyboardViewController {
     Session *_session;
+    UIView *_contentView;
     QPCandidateBarView *_candidateBar;
     QPKeyGridView *_keyGrid;
     QPExpandedCandidatesView *_expandedView;
@@ -51,24 +45,20 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     UIImpactFeedbackGenerator *_hapticLight;
     UISelectionFeedbackGenerator *_hapticSelect;
     BOOL _englishMode;
-    BOOL _suppressNextTextChange;
+    BOOL _hasMarkedText;
+    NSTimeInterval _lastProxyEditTime;
     NSUInteger _virtualCursor;
     NSTimeInterval _lastSpaceTime;
     UIView *_actionToast;
 }
 
-- (void)loadView {
-    QPAudioInputView *iv = [[QPAudioInputView alloc] initWithFrame:CGRectMake(0, 0, 390, 260)
-                                                    inputViewStyle:UIInputViewStyleKeyboard];
-    iv.allowsSelfSizing = YES;
-    iv.translatesAutoresizingMaskIntoConstraints = NO;
-    self.inputView = iv;
-    self.view = iv;
-}
-
 - (void)viewDidLoad {
     [super viewDidLoad];
     ensureSharedEngineLoaded([NSBundle bundleForClass:self.class]);
+
+    if (self.inputView) {
+        self.inputView.allowsSelfSizing = YES;
+    }
 
     _session = [[Session alloc] initWithEngine:gSharedEngine];
     _session.ranker = gSharedRanker;
@@ -84,22 +74,34 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
         [vc refreshCandidateUI];
     };
 
+    UIView *hostView = self.inputView ?: self.view;
+    _contentView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 393, 262)];
+    _contentView.translatesAutoresizingMaskIntoConstraints = NO;
+    [hostView addSubview:_contentView];
+
+    _heightConstraint = [_contentView.heightAnchor constraintEqualToConstant:[self preferredKeyboardHeight]];
+    _heightConstraint.priority = 999;
+    [NSLayoutConstraint activateConstraints:@[
+        [_contentView.leadingAnchor constraintEqualToAnchor:hostView.leadingAnchor],
+        [_contentView.trailingAnchor constraintEqualToAnchor:hostView.trailingAnchor],
+        [_contentView.topAnchor constraintEqualToAnchor:hostView.topAnchor],
+        [_contentView.bottomAnchor constraintEqualToAnchor:hostView.bottomAnchor],
+        _heightConstraint
+    ]];
+
     _candidateBar = [[QPCandidateBarView alloc] initWithFrame:CGRectZero];
     _candidateBar.delegate = self;
-    [self.view addSubview:_candidateBar];
+    [_contentView addSubview:_candidateBar];
 
     _keyGrid = [[QPKeyGridView alloc] initWithFrame:CGRectZero];
     _keyGrid.delegate = self;
-    [self.view addSubview:_keyGrid];
+    _keyGrid.showsGlobeKey = YES;
+    [_contentView addSubview:_keyGrid];
 
     _expandedView = [[QPExpandedCandidatesView alloc] initWithFrame:CGRectZero];
     _expandedView.delegate = self;
     _expandedView.hidden = YES;
-    [self.view addSubview:_expandedView];
-
-    _heightConstraint = [self.view.heightAnchor constraintEqualToConstant:[self preferredKeyboardHeight]];
-    _heightConstraint.priority = 999;
-    _heightConstraint.active = YES;
+    [_contentView addSubview:_expandedView];
 
     [self updateThemeAndProxyTraits];
     if (!_englishMode && gSharedRanker.enabled) [gSharedRanker warmUp];
@@ -107,20 +109,20 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    _heightConstraint.constant = [self preferredKeyboardHeight];
     [self syncPreferences];
     [self updateThemeAndProxyTraits];
-    _keyGrid.showsGlobeKey = self.needsInputModeSwitchKey;
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGFloat W = CGRectGetWidth(self.view.bounds);
-    CGFloat H = CGRectGetHeight(self.view.bounds);
+    CGFloat W = CGRectGetWidth(_contentView.bounds);
+    CGFloat H = CGRectGetHeight(_contentView.bounds);
     CGFloat targetH = [self preferredKeyboardHeight];
-    if (fabs(_heightConstraint.constant - targetH) > 0.5) {
+    if (_heightConstraint && fabs(_heightConstraint.constant - targetH) > 0.5) {
         _heightConstraint.constant = targetH;
     }
-    CGFloat barH = (H < 220.0) ? 38.0 : 44.0;
+    CGFloat barH = (H < 220.0) ? 44.0 : 52.0;
     _candidateBar.frame = CGRectMake(0, 0, W, barH);
     CGRect bodyFrame = CGRectMake(0, barH, W, MAX(0, H - barH));
     _keyGrid.frame = bodyFrame;
@@ -133,7 +135,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
         CGSize sz = self.view.window.windowScene.screen.bounds.size;
         compact = (sz.width > sz.height && MIN(sz.width, sz.height) < 500.0);
     }
-    return compact ? 202.0 : 260.0;
+    return compact ? 204.0 : 264.0;
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -170,11 +172,14 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ||
                 (proxy.keyboardAppearance == UIKeyboardAppearanceDark);
     QPKeyboardTheme *theme = [QPKeyboardTheme themeForDark:dark];
+    UIView *container = self.inputView ?: self.view;
+    _contentView.backgroundColor = theme.keyboardBackground;
+    container.backgroundColor = theme.keyboardBackground;
     self.view.backgroundColor = theme.keyboardBackground;
     _candidateBar.theme = theme;
     _keyGrid.theme = theme;
     _expandedView.theme = theme;
-    _keyGrid.showsGlobeKey = self.needsInputModeSwitchKey;
+    _keyGrid.showsGlobeKey = YES;
 
     UIReturnKeyType rk = proxy.returnKeyType;
     NSString *rTitle = @"换行";
@@ -222,16 +227,22 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     (void)textInput;
 }
 
+- (void)markProxyEdited {
+    _lastProxyEditTime = NSProcessInfo.processInfo.systemUptime;
+}
+
 - (void)textDidChange:(id<UITextInput>)textInput {
     (void)textInput;
-    if (_suppressNextTextChange) {
-        _suppressNextTextChange = NO;
+    // Ignore asynchronous XPC echoes triggered by our own recent proxy mutations.
+    if ((NSProcessInfo.processInfo.systemUptime - _lastProxyEditTime) < 0.12) {
         return;
     }
     // External cursor jump or field switch: clear composition and context cleanly.
     _virtualCursor = 0;
+    _hasMarkedText = NO;
     if (_session.raw.length) {
         [_session clear];
+        _keyGrid.composing = NO;
         [self collapseExpandedCandidates];
     } else {
         [_session resetContext];
@@ -260,11 +271,18 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     if (!rest.length) return hanPrefix;
     NSArray<NSString *> *syls = [gSharedEngine syllables:rest.lowercaseString];
     if (syls.count > 1) {
-        NSMutableArray<NSString *> *clean = [NSMutableArray arrayWithCapacity:syls.count];
-        for (NSString *s in syls) {
-            [clean addObject:[s stringByReplacingOccurrencesOfString:@"'" withString:@""]];
+        NSMutableString *joined = [NSMutableString string];
+        for (NSUInteger i = 0; i < syls.count; ++i) {
+            NSString *s = syls[i];
+            BOOL hasExplicitApos = [s hasSuffix:@"'"];
+            NSString *clean = hasExplicitApos ? [s substringToIndex:s.length - 1] : s;
+            [joined appendString:clean];
+            if (i + 1 < syls.count) {
+                [joined appendString:hasExplicitApos ? @"'" : @" "];
+            } else if (hasExplicitApos) {
+                [joined appendString:@"'"];
+            }
         }
-        NSString *joined = [clean componentsJoinedByString:@" "];
         if (joined.length) return [hanPrefix stringByAppendingString:joined];
     }
     return pre;
@@ -277,14 +295,12 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     NSString *pending = [self formattedInlinePreedit];
     BOOL secure = [self isSecureProxy];
 
-    _suppressNextTextChange = YES;
+    [self markProxyEdited];
     if (commit.length) {
-        @try {
-            if (@available(iOS 13.0, *)) {
-                [proxy unmarkText];
-            }
-        } @catch (NSException *e) { (void)e; }
+        // UIKit's -[UITextDocumentProxy insertText:] atomically replaces any active markedTextRange
+        // and clears the mark in one XPC step, avoiding setMarkedText+unmarkText+setMarkedText coalescing races!
         [proxy insertText:commit];
+        _hasMarkedText = NO;
 
         NSUInteger startLoc = _virtualCursor;
         _virtualCursor += commit.length;
@@ -303,12 +319,14 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     if (pending.length) {
         @try {
             [proxy setMarkedText:pending selectedRange:NSMakeRange(pending.length, 0)];
+            _hasMarkedText = YES;
         } @catch (NSException *e) { (void)e; }
-    } else if (!commit.length) {
+    } else if (_hasMarkedText) {
         @try {
             [proxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
             [proxy unmarkText];
         } @catch (NSException *e) { (void)e; }
+        _hasMarkedText = NO;
     }
 
     _keyGrid.composing = (_session.raw.length > 0);
@@ -321,12 +339,16 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     NSString *raw = [_session.raw hasPrefix:@";xm"] ? [_session.raw substringFromIndex:3] : _session.raw;
     [_session clear];
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
-    _suppressNextTextChange = YES;
-    @try {
-        [proxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
-        [proxy unmarkText];
-    } @catch (NSException *e) { (void)e; }
-    if (raw.length) [proxy insertText:raw];
+    [self markProxyEdited];
+    if (raw.length) {
+        [proxy insertText:raw];
+    } else if (_hasMarkedText) {
+        @try {
+            [proxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
+            [proxy unmarkText];
+        } @catch (NSException *e) { (void)e; }
+    }
+    _hasMarkedText = NO;
     _keyGrid.composing = NO;
     [self collapseExpandedCandidates];
     [self refreshCandidateUI];
@@ -361,47 +383,84 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     }
 }
 
+- (void)commitTopCandidateOrRaw {
+    while (_session.raw.length && _session.items.count && !_session.predicting) {
+        NSUInteger prevLen = _session.raw.length;
+        if (![_session choose:0]) break;
+        [self deliverSessionToProxy];
+        if (_session.raw.length >= prevLen) break;
+    }
+    if (_session.raw.length) {
+        [self commitRawPreedit];
+    }
+}
+
+- (void)verifyContextContinuity {
+    if (_session.raw.length || !_session.context.length) return;
+    NSString *before = self.textDocumentProxy.documentContextBeforeInput;
+    if (!before.length) {
+        _virtualCursor = 0;
+        [_session resetContext];
+        [_session breakPhrase];
+        return;
+    }
+    NSString *ctx = _session.context;
+    NSUInteger checkLen = MIN(before.length, ctx.length);
+    NSString *tail = [before substringFromIndex:before.length - checkLen];
+    if (![ctx hasSuffix:tail]) {
+        _virtualCursor = 0;
+        [_session resetContext];
+        [_session breakPhrase];
+    }
+}
+
+- (void)insertDirectPunctuationOrSymbol:(NSString *)text {
+    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    if (_session.raw.length) {
+        if ([_session key:0 characters:text flags:0]) {
+            [self deliverSessionToProxy];
+            return;
+        }
+        [self commitTopCandidateOrRaw];
+    }
+    if ([text isEqualToString:@"“”"]) {
+        [self markProxyEdited];
+        [proxy insertText:@"“”"];
+        [proxy adjustTextPositionByCharacterOffset:-1];
+        _virtualCursor = 0;
+        [_session resetContext];
+        [_session breakPhrase];
+        [_session dismissPrediction];
+        [self refreshCandidateUI];
+        return;
+    }
+    [self markProxyEdited];
+    [proxy insertText:text];
+    if (![self isSecureProxy] && text.length == 1 && [@"，。？！：；、" containsString:text]) {
+        _virtualCursor += text.length;
+        [_session recordOutput:text endingAt:_virtualCursor client:nil];
+    } else {
+        _virtualCursor = 0;
+        [_session resetContext];
+        [_session breakPhrase];
+    }
+    [_session dismissPrediction];
+    [self refreshCandidateUI];
+}
+
 - (void)keyGrid:(QPKeyGridView *)grid didTapText:(NSString *)text {
     (void)grid;
     _lastSpaceTime = 0;
-    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    [self verifyContextContinuity];
     if (_englishMode || _keyGrid.page != QPKeyPageLetters) {
-        if (_session.raw.length) {
-            // Committing punctuation while composing accepts top candidate + punctuation seamlessly.
-            if ([_session key:0 characters:text flags:0]) {
-                [self deliverSessionToProxy];
-                return;
-            }
-            [self commitRawPreedit];
-        }
-        if ([text isEqualToString:@"“”"]) {
-            _suppressNextTextChange = YES;
-            [proxy insertText:@"“”"];
-            [proxy adjustTextPositionByCharacterOffset:-1];
-            return;
-        }
-        _suppressNextTextChange = YES;
-        [proxy insertText:text];
-        if (![self isSecureProxy] && text.length == 1 && [@"，。？！：；、" containsString:text]) {
-            _virtualCursor += text.length;
-            [_session recordOutput:text endingAt:_virtualCursor client:nil];
-        } else {
-            _virtualCursor = 0;
-            [_session resetContext];
-            [_session breakPhrase];
-        }
-        [_session dismissPrediction];
-        [self refreshCandidateUI];
+        [self insertDirectPunctuationOrSymbol:text];
         return;
     }
 
     if ([_session key:0 characters:text flags:0]) {
         [self deliverSessionToProxy];
     } else {
-        _suppressNextTextChange = YES;
-        [proxy insertText:text];
-        [_session resetContext];
-        [self refreshCandidateUI];
+        [self insertDirectPunctuationOrSymbol:text];
     }
 }
 
@@ -430,7 +489,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     }
     [_session resetContext];
     [_session breakPhrase];
-    _suppressNextTextChange = YES;
+    [self markProxyEdited];
     [self.textDocumentProxy deleteBackward];
     if (accelerated) [self.textDocumentProxy deleteBackward];
 }
@@ -457,7 +516,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
             unichar prev = [before characterAtIndex:before.length - 2];
             if (prev != ' ' && prev != '\n') {
                 _lastSpaceTime = 0;
-                _suppressNextTextChange = YES;
+                [self markProxyEdited];
                 [proxy deleteBackward];
                 [proxy insertText:_englishMode ? @". " : @"。"];
                 return;
@@ -465,7 +524,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
         }
     }
     _lastSpaceTime = now;
-    _suppressNextTextChange = YES;
+    [self markProxyEdited];
     [proxy insertText:@" "];
     [_session resetContext];
     [_session breakPhrase];
@@ -484,7 +543,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     }
     [_session resetContext];
     [_session breakPhrase];
-    _suppressNextTextChange = YES;
+    [self markProxyEdited];
     [self.textDocumentProxy insertText:@"\n"];
 }
 
@@ -504,7 +563,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 - (void)keyGrid:(QPKeyGridView *)grid moveCursorBy:(NSInteger)offset {
     (void)grid;
     if (_session.raw.length) return;
-    _suppressNextTextChange = YES;
+    [self markProxyEdited];
     [self.textDocumentProxy adjustTextPositionByCharacterOffset:offset];
     if (QPSharedConfig.hapticsEnabled) {
         if (!_hapticSelect) _hapticSelect = [UISelectionFeedbackGenerator new];
@@ -514,8 +573,20 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
 - (void)keyGrid:(QPKeyGridView *)grid handleGlobeFromView:(UIView *)view withEvent:(UIEvent *)event {
     (void)grid;
-    if (_session.raw.length) [self commitRawPreedit];
-    [self handleInputModeListFromView:view withEvent:event];
+    UITouch *touch = event.allTouches.anyObject;
+    if (!touch) {
+        if (_session.raw.length) [self commitRawPreedit];
+        [self advanceToNextInputMode];
+        return;
+    }
+    if (touch.phase == UITouchPhaseBegan && _session.raw.length) {
+        [self commitRawPreedit];
+    }
+    if (self.needsInputModeSwitchKey) {
+        [self handleInputModeListFromView:view withEvent:event];
+    } else if (touch.phase == UITouchPhaseEnded) {
+        [self advanceToNextInputMode];
+    }
 }
 
 #pragma mark - QPCandidateBarDelegate & QPExpandedCandidatesDelegate
@@ -540,7 +611,9 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 - (void)candidateBar:(QPCandidateBarView *)bar didTapQuickPunctuation:(NSString *)symbol {
     (void)bar;
     [UIDevice.currentDevice playInputClick];
-    [self keyGrid:_keyGrid didTapText:symbol];
+    _lastSpaceTime = 0;
+    [self verifyContextContinuity];
+    [self insertDirectPunctuationOrSymbol:symbol];
 }
 
 - (void)candidateBarDidToggleExpand:(QPCandidateBarView *)bar {
@@ -603,7 +676,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     [lbl sizeToFit];
     CGFloat w = CGRectGetWidth(lbl.bounds) + 28.0;
     lbl.frame = CGRectMake((CGRectGetWidth(self.view.bounds) - w) * 0.5, 8.0, w, 28.0);
-    [self.view addSubview:lbl];
+    [_contentView addSubview:lbl];
     _actionToast = lbl;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self->_actionToast == lbl) {

@@ -43,11 +43,11 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     (void)rect;
     if (!_text.length || !_theme || CGRectIsEmpty(_keyFrameInOverlay)) return;
     CGRect kf = _keyFrameInOverlay;
-    CGFloat topW = MAX(CGRectGetWidth(kf) * 1.48, 50.0);
-    CGFloat topH = 52.0;
+    CGFloat topW = MAX(CGRectGetWidth(kf) * 1.44, 48.0);
+    CGFloat topH = 44.0;
     CGFloat topX = CGRectGetMidX(kf) - topW * 0.5;
     topX = MAX(3.0, MIN(topX, CGRectGetWidth(self.bounds) - topW - 3.0));
-    CGFloat topY = CGRectGetMinY(kf) - topH - 6.0;
+    CGFloat topY = CGRectGetMinY(kf) - topH - 3.0;
     CGRect upper = CGRectMake(topX, topY, topW, topH);
 
     // Smooth single-contour iOS keycap popup silhouette connecting upper balloon to base keycap.
@@ -89,7 +89,7 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     path.lineWidth = 0.5;
     [path stroke];
 
-    UIFont *font = [UIFont systemFontOfSize:33.0 weight:UIFontWeightRegular];
+    UIFont *font = [UIFont systemFontOfSize:30.0 weight:UIFontWeightRegular];
     NSDictionary *attrs = @{
         NSFontAttributeName: font,
         NSForegroundColorAttributeName: _theme.keyTextColor
@@ -140,6 +140,8 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     }
     return self;
 }
+
+- (BOOL)enableInputClicksWhenVisible { return YES; }
 
 - (void)dealloc {
     [_backspaceTimer invalidate];
@@ -249,12 +251,15 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
                           : @[@"…",@"，",@"、",@"？",@"！",@"'"];
     }
 
-    CGFloat sidePad = 3.0;
-    CGFloat hGap = 6.0;
-    CGFloat topPad = 6.0;
-    CGFloat bottomPad = 4.0;
-    CGFloat vGap = H > 205 ? 11.0 : 8.0;
+    CGFloat sidePad = round(W * 0.014 * 2.0) * 0.5;
+    if (sidePad < 5.0) sidePad = 5.0;
+    CGFloat hGap = round(W * 0.0122 * 2.0) * 0.5;
+    if (hGap < 4.5) hGap = 4.5;
+    CGFloat topPad = 0.0;
+    CGFloat bottomPad = H > 195.0 ? 11.5 : 5.0;
+    CGFloat vGap = H > 195.0 ? 10.5 : 7.0;
     CGFloat keyH = floor((H - topPad - bottomPad - 3.0 * vGap) / 4.0);
+    CGFloat row4H = MAX(34.0, H - topPad - bottomPad - 3.0 * (keyH + vGap));
     CGFloat unitW = (W - 2.0 * sidePad - 9.0 * hGap) / 10.0;
 
     NSMutableArray<QPKeySpec *> *all = [NSMutableArray arrayWithCapacity:32];
@@ -277,23 +282,24 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     // Row 2 (9 centered keys on Letters page, 10 equal keys on Numbers/Symbols)
     CGFloat y1 = y0 + keyH + vGap;
     NSMutableArray<NSNumber *> *row1 = [NSMutableArray arrayWithCapacity:r2.count];
-    CGFloat r2TotalW = r2.count * unitW + (r2.count - 1) * hGap;
+    CGFloat r2Gap = (_page == QPKeyPageLetters) ? (hGap + 0.25) : hGap;
+    CGFloat r2TotalW = r2.count * unitW + (r2.count - 1) * r2Gap;
     CGFloat r2StartX = (W - r2TotalW) * 0.5;
     for (NSUInteger i = 0; i < r2.count; ++i) {
         NSString *ch = r2[i];
         NSString *disp = (_page == QPKeyPageLetters && upperDisplay) ? ch.uppercaseString : ch;
         NSString *out = (_page == QPKeyPageLetters && upperOutput) ? ch.uppercaseString : ch;
         QPKeySpec *k = charKey(disp, out);
-        k.frame = CGRectMake(r2StartX + i * (unitW + hGap), y1, unitW, keyH);
+        k.frame = CGRectMake(r2StartX + i * (unitW + r2Gap), y1, unitW, keyH);
         [row1 addObject:@(all.count)];
         [all addObject:k];
     }
     [rows addObject:row1];
 
-    // Row 3: Left modifier + center keys + Backspace
+    // Row 3: Left modifier (0.1231*W = 48.4pt @393) + center keys + Backspace (0.1231*W)
     CGFloat y2 = y1 + keyH + vGap;
     NSMutableArray<NSNumber *> *row2 = [NSMutableArray arrayWithCapacity:r3.count + 2];
-    CGFloat modW = round(unitW * 1.30);
+    CGFloat modW = round(W * 0.1231);
 
     QPKeySpec *leftMod = nil;
     if (_page == QPKeyPageLetters) {
@@ -316,21 +322,24 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     [all addObject:leftMod];
 
     if (_page == QPKeyPageLetters) {
-        CGFloat r3TotalW = r3.count * unitW + (r3.count - 1) * hGap;
+        CGFloat r3Gap = hGap + 0.5;
+        CGFloat r3KeyW = unitW + 0.3;
+        CGFloat r3TotalW = r3.count * r3KeyW + (r3.count - 1) * r3Gap;
         CGFloat r3StartX = (W - r3TotalW) * 0.5;
         for (NSUInteger i = 0; i < r3.count; ++i) {
             NSString *ch = r3[i];
             NSString *disp = upperDisplay ? ch.uppercaseString : ch;
             NSString *out = upperOutput ? ch.uppercaseString : ch;
             QPKeySpec *k = charKey(disp, out);
-            k.frame = CGRectMake(r3StartX + i * (unitW + hGap), y2, unitW, keyH);
+            k.frame = CGRectMake(r3StartX + i * (r3KeyW + r3Gap), y2, r3KeyW, keyH);
             [row2 addObject:@(all.count)];
             [all addObject:k];
         }
     } else {
-        CGFloat availCenter = W - 2.0 * sidePad - 2.0 * modW - 2.0 * 10.0;
+        CGFloat innerGap = 7.0;
+        CGFloat availCenter = W - 2.0 * sidePad - 2.0 * modW - 2.0 * innerGap;
         CGFloat puncW = (availCenter - (r3.count - 1) * hGap) / r3.count;
-        CGFloat startX = sidePad + modW + 10.0;
+        CGFloat startX = sidePad + modW + innerGap;
         for (NSUInteger i = 0; i < r3.count; ++i) {
             NSString *ch = r3[i];
             QPKeySpec *k = charKey(ch, ch);
@@ -346,13 +355,14 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     [all addObject:delKey];
     [rows addObject:row2];
 
-    // Row 4: [123/拼音] + [Globe (if needed)] + [Space] + [中/英] + [Return]
+    // Row 4: Exact 5-key proportions from reference image (@393pt: 123=44.8, Globe=44.0, Space=134.1, Lang=51.9, Confirm=89.3, gap=5.4)
     CGFloat y3 = y2 + keyH + vGap;
     NSMutableArray<NSNumber *> *row3 = [NSMutableArray arrayWithCapacity:5];
-    CGFloat retW = round(W * 0.225);
-    CGFloat modeW = _showsGlobeKey ? round(W * 0.118) : round(W * 0.145);
-    CGFloat globeW = _showsGlobeKey ? round(W * 0.112) : 0.0;
-    CGFloat langW = round(W * 0.125);
+    CGFloat r4Gap = round(W * 0.0137 * 2.0) * 0.5;
+    CGFloat modeW = round(W * 0.1140);
+    CGFloat globeW = _showsGlobeKey ? round(W * 0.1120) : 0.0;
+    CGFloat langW = round(W * 0.1320);
+    CGFloat retW = round(W * 0.2270);
 
     QPKeySpec *pageKey = nil;
     if (_page == QPKeyPageLetters) {
@@ -363,52 +373,104 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         pageKey.targetPage = QPKeyPageLetters;
     }
     CGFloat curX = sidePad;
-    pageKey.frame = CGRectMake(curX, y3, modeW, keyH);
+    pageKey.frame = CGRectMake(curX, y3, modeW, row4H);
     [row3 addObject:@(all.count)];
     [all addObject:pageKey];
-    curX += modeW + hGap;
+    curX += modeW + r4Gap;
 
     if (_showsGlobeKey) {
         QPKeySpec *globe = sysKey(QPKeyGlobe, @"🌐", @"globe");
-        globe.frame = CGRectMake(curX, y3, globeW, keyH);
+        globe.frame = CGRectMake(curX, y3, globeW, row4H);
         _globeButton.hidden = NO;
         _globeButton.frame = CGRectInset(globe.frame, -2, -3);
         [row3 addObject:@(all.count)];
         [all addObject:globe];
-        curX += globeW + hGap;
+        curX += globeW + r4Gap;
     } else {
         _globeButton.hidden = YES;
         _globeButton.frame = CGRectZero;
     }
 
-    CGFloat rightUsed = langW + hGap + retW + sidePad;
-    CGFloat spaceW = MAX(60.0, W - curX - rightUsed - hGap);
+    CGFloat rightUsed = langW + r4Gap + retW + sidePad;
+    CGFloat spaceW = MAX(60.0, W - curX - rightUsed - r4Gap);
     NSString *spaceTitle = _englishMode ? @"space" : (_composing ? @"选词" : @"空格");
     QPKeySpec *spaceKey = [QPKeySpec new];
     spaceKey.kind = QPKeySpace;
     spaceKey.label = spaceTitle;
     spaceKey.output = @" ";
-    spaceKey.frame = CGRectMake(curX, y3, spaceW, keyH);
+    spaceKey.frame = CGRectMake(curX, y3, spaceW, row4H);
     [row3 addObject:@(all.count)];
     [all addObject:spaceKey];
-    curX += spaceW + hGap;
+    curX += spaceW + r4Gap;
 
-    QPKeySpec *langKey = sysKey(QPKeyLanguage, _englishMode ? @"中/英" : @"中/英", nil);
-    langKey.frame = CGRectMake(curX, y3, langW, keyH);
+    QPKeySpec *langKey = sysKey(QPKeyLanguage, @"中/英", nil);
+    langKey.frame = CGRectMake(curX, y3, langW, row4H);
     [row3 addObject:@(all.count)];
     [all addObject:langKey];
-    curX += langW + hGap;
+    curX += langW + r4Gap;
 
     NSString *rTitle = (!_englishMode && _composing) ? @"确认" : (_returnTitle.length ? _returnTitle : @"换行");
     QPKeySpec *retKey = sysKey(QPKeyReturn, rTitle, nil);
-    retKey.frame = CGRectMake(curX, y3, W - sidePad - curX, keyH);
+    retKey.frame = CGRectMake(curX, y3, W - sidePad - curX, row4H);
     [row3 addObject:@(all.count)];
     [all addObject:retKey];
     [rows addObject:row3];
 
     _keys = all;
     _rowIndices = rows;
+    [self rebuildAccessibilityElements];
     [self setNeedsDisplay];
+}
+
+- (BOOL)isAccessibilityElement { return NO; }
+
+- (void)rebuildAccessibilityElements {
+    NSMutableArray<UIAccessibilityElement *> *els = [NSMutableArray arrayWithCapacity:_keys.count];
+    for (QPKeySpec *k in _keys) {
+        if (k.kind == QPKeyGlobe) continue;
+        UIAccessibilityElement *el = [[UIAccessibilityElement alloc] initWithAccessibilityContainer:self];
+        el.accessibilityFrameInContainerSpace = k.frame;
+        el.accessibilityTraits = UIAccessibilityTraitKeyboardKey;
+        switch (k.kind) {
+            case QPKeyCharacter:
+                el.accessibilityLabel = k.label;
+                el.accessibilityIdentifier = [NSString stringWithFormat:@"key_%@", k.output];
+                break;
+            case QPKeyShift:
+                el.accessibilityLabel = @"Shift";
+                el.accessibilityIdentifier = @"key_shift";
+                break;
+            case QPKeyApostrophe:
+                el.accessibilityLabel = @"分词";
+                el.accessibilityIdentifier = @"key_apostrophe";
+                break;
+            case QPKeyBackspace:
+                el.accessibilityLabel = @"删除";
+                el.accessibilityIdentifier = @"key_backspace";
+                break;
+            case QPKeyPageSwitch:
+                el.accessibilityLabel = k.label;
+                el.accessibilityIdentifier = [NSString stringWithFormat:@"key_page_%@", k.label];
+                break;
+            case QPKeySpace:
+                el.accessibilityLabel = k.label;
+                el.accessibilityIdentifier = @"key_space";
+                break;
+            case QPKeyLanguage:
+                el.accessibilityLabel = @"中英切换";
+                el.accessibilityIdentifier = @"key_lang";
+                break;
+            case QPKeyReturn:
+                el.accessibilityLabel = k.label;
+                el.accessibilityIdentifier = @"key_return";
+                break;
+            case QPKeyGlobe:
+                break;
+        }
+        [els addObject:el];
+    }
+    if (!_globeButton.hidden) [els addObject:(id)_globeButton];
+    self.accessibilityElements = els;
 }
 
 - (void)onGlobeEvent:(UIButton *)sender forEvent:(UIEvent *)event {
@@ -457,20 +519,23 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
 #pragma mark - Drawing
 
 - (void)drawLanguageLabelInRect:(CGRect)rect {
-    UIFont *activeFont = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
-    UIFont *dimFont = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
-    UIColor *activeColor = _theme.keyTextColor;
-    UIColor *dimColor = _theme.secondaryTextColor;
+    // Match reference crisp uniform '中 / 英' label, subtly emphasizing active mode when switched to English.
+    UIFont *mainFont = [UIFont systemFontOfSize:14.8 weight:UIFontWeightMedium];
+    UIFont *subFont = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
+    UIColor *fullColor = _theme.keyTextColor;
+    UIColor *softColor = _englishMode ? _theme.secondaryTextColor : _theme.keyTextColor;
+    UIColor *engColor = _englishMode ? fullColor : _theme.keyTextColor;
 
     NSMutableAttributedString *str = [[NSMutableAttributedString alloc] init];
     [str appendAttributedString:[[NSAttributedString alloc] initWithString:@"中"
-        attributes:@{NSFontAttributeName: _englishMode ? dimFont : activeFont,
-                     NSForegroundColorAttributeName: _englishMode ? dimColor : activeColor}]];
-    [str appendAttributedString:[[NSAttributedString alloc] initWithString:@"/"
-        attributes:@{NSFontAttributeName: dimFont, NSForegroundColorAttributeName: dimColor}]];
+        attributes:@{NSFontAttributeName: _englishMode ? subFont : mainFont,
+                     NSForegroundColorAttributeName: softColor}]];
+    [str appendAttributedString:[[NSAttributedString alloc] initWithString:@" / "
+        attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular],
+                     NSForegroundColorAttributeName: _englishMode ? _theme.secondaryTextColor : fullColor}]];
     [str appendAttributedString:[[NSAttributedString alloc] initWithString:@"英"
-        attributes:@{NSFontAttributeName: _englishMode ? activeFont : dimFont,
-                     NSForegroundColorAttributeName: _englishMode ? activeColor : dimColor}]];
+        attributes:@{NSFontAttributeName: _englishMode ? mainFont : mainFont,
+                     NSForegroundColorAttributeName: engColor}]];
     CGSize sz = [str size];
     [str drawAtPoint:CGPointMake(CGRectGetMidX(rect) - sz.width * 0.5,
                                  CGRectGetMidY(rect) - sz.height * 0.5)];
@@ -486,31 +551,31 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         BOOL active = ((NSInteger)i == _highlightedIndex);
         CGRect f = k.frame;
 
-        // 1pt bottom keycap shadow identical to native iOS keyboard keys.
-        CGRect shadowRect = CGRectOffset(f, 0, 1.0);
-        UIBezierPath *shadowPath = [UIBezierPath bezierPathWithRoundedRect:shadowRect cornerRadius:5.0];
-        [_theme.keyShadowColor setFill];
-        [shadowPath fill];
-
         UIColor *fill = nil;
         UIColor *fg = _theme.keyTextColor;
-        if (k.kind == QPKeyReturn && (_returnProminent || (!_englishMode && _composing))) {
-            fill = active ? _theme.primaryActionHighlightedColor : _theme.primaryActionKeyColor;
-            fg = UIColor.whiteColor;
+        BOOL isConfirm = (k.kind == QPKeyReturn);
+        if (isConfirm) {
+            // Signature monochrome high-contrast Confirm/Return key (#262626 Light / #E4E4E4 Dark).
+            fill = active ? _theme.confirmKeyHighlightedColor : _theme.confirmKeyColor;
+            fg = _theme.confirmKeyTextColor;
         } else if (k.kind == QPKeyShift && _shiftState != QPShiftLower) {
             fill = _theme.shiftLatchedKeyColor;
-            fg = _theme.shiftLatchedSymbolColor;
+            fg = _theme.shiftLatchedTextColor;
         } else if (k.systemStyle) {
             fill = active ? _theme.systemKeyHighlightedColor : _theme.systemKeyColor;
         } else {
             fill = active ? _theme.letterKeyHighlightedColor : _theme.letterKeyColor;
         }
 
-        UIBezierPath *cap = [UIBezierPath bezierPathWithRoundedRect:f cornerRadius:5.0];
+        UIBezierPath *cap = [UIBezierPath bezierPathWithRoundedRect:f cornerRadius:6.8];
         [fill setFill];
         [cap fill];
 
-        // In spacebar trackpad cursor mode, native iOS hides keycap legends cleanly.
+        [_theme.keyBorderColor setStroke];
+        cap.lineWidth = 0.6;
+        [cap stroke];
+
+        // In spacebar trackpad cursor mode, hide keycap legends cleanly.
         if (_trackpadActive) continue;
 
         if (k.kind == QPKeyLanguage) {
@@ -521,8 +586,10 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         if (k.symbolName.length) {
             NSString *sym = k.symbolName;
             if (k.kind == QPKeyBackspace && active) sym = @"delete.left.fill";
-            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0
-                                                                                              weight:UIFontWeightRegular];
+            CGFloat ptSize = (k.kind == QPKeyGlobe) ? 18.5 : 18.5;
+            UIFontWeight symWeight = (k.kind == QPKeyBackspace) ? UIFontWeightLight : UIFontWeightRegular;
+            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:ptSize
+                                                                                              weight:symWeight];
             UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithTintColor:fg
                                                                                       renderingMode:UIImageRenderingModeAlwaysOriginal];
             if (img) {
@@ -534,19 +601,23 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
             }
         }
 
-        CGFloat fontSize = 22.0;
-        UIFontWeight weight = UIFontWeightRegular;
-        CGFloat yOffset = -0.5;
+        CGFloat fontSize = 20.0;
+        UIFontWeight weight = UIFontWeightMedium;
+        CGFloat yOffset = 0.0;
         if (k.kind == QPKeyCharacter) {
             BOOL lowerAscii = k.label.length == 1 && [k.label characterAtIndex:0] >= 'a' && [k.label characterAtIndex:0] <= 'z';
-            fontSize = lowerAscii ? 23.5 : 21.5;
-            yOffset = lowerAscii ? -1.5 : -0.5;
+            fontSize = lowerAscii ? 21.0 : 19.5;
+            weight = UIFontWeightMedium;
+            yOffset = lowerAscii ? -1.0 : 0.0;
         } else if (k.kind == QPKeySpace) {
-            fontSize = 15.5;
+            fontSize = 16.0;
+            weight = UIFontWeightMedium;
+        } else if (k.kind == QPKeyReturn) {
+            fontSize = 16.0;
+            weight = UIFontWeightMedium;
         } else {
-            fontSize = 15.5;
-            weight = (k.kind == QPKeyReturn && (_returnProminent || (!_englishMode && _composing)))
-                   ? UIFontWeightMedium : UIFontWeightRegular;
+            fontSize = [k.label isEqualToString:@"123"] || [k.label isEqualToString:@"#+-"] ? 15.5 : 15.0;
+            weight = UIFontWeightMedium;
         }
         UIFont *font = [UIFont systemFontOfSize:fontSize weight:weight];
         NSDictionary *attrs = @{
@@ -743,6 +814,14 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         if (orig.kind == QPKeyBackspace) continue;
 
         NSInteger idx = [self keyIndexAtPoint:pt];
+        if (idx == NSNotFound && pt.y < -26.0) {
+            // Finger slid well above the keyboard top edge: cancel current touch cleanly.
+            [_activeTouches removeObjectForKey:touch];
+            _highlightedIndex = NSNotFound;
+            _callout.hidden = YES;
+            [self setNeedsDisplay];
+            continue;
+        }
         if (idx != NSNotFound && idx != tracked.integerValue) {
             [self stopSpaceHoldTimer];
             [_activeTouches setObject:@(idx) forKey:touch];

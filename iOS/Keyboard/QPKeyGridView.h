@@ -27,11 +27,11 @@ typedef NS_ENUM(NSInteger, QPShiftState) {
 - (void)keyGrid:(QPKeyGridView *)grid didChangeShift:(QPShiftState)shift;
 - (void)keyGrid:(QPKeyGridView *)grid didChangePage:(QPKeyPage)page;
 - (void)keyGrid:(QPKeyGridView *)grid moveCursorBy:(NSInteger)offset;
-- (void)keyGrid:(QPKeyGridView *)grid handleGlobeFromView:(UIView *)view withEvent:(UIEvent *)event;
+- (void)keyGrid:(QPKeyGridView *)grid handleGlobeFromView:(UIView *)view withEvent:(nullable UIEvent *)event;
 - (void)keyGridPlayFeedback:(QPKeyGridView *)grid isModifier:(BOOL)isModifier;
 @end
 
-@interface QPKeyGridView : UIView
+@interface QPKeyGridView : UIView <UIInputViewAudioFeedback>
 @property(nonatomic, weak, nullable) id<QPKeyGridDelegate> delegate;
 @property(nonatomic, strong) QPKeyboardTheme *theme;
 @property(nonatomic) BOOL englishMode;
