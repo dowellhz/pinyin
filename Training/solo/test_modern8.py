@@ -1,5 +1,5 @@
 """CPU unit tests for `ModernLM-8M` (`QPCAUS06`), candidate-tree `<eos>` contrastive loss,
-closed-loop Coach Overturn Margin Hinge + STE QAT, 28-feature Residual Variant MLP, and `(d, H, L) x Token` scaling fit."""
+preference pairwise-margin hinge + STE QAT, 28-feature Residual Variant MLP, and `(d, H, L) x Token` scaling fit."""
 from __future__ import annotations
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ from .modern_model import (
 )
 from .pretrain_modern8 import self_normalized_ce_loss, stitch_multi_clause_batch, average_state_dicts
 from .fit_modern8 import hybrid_contrastive_rank_loss, build_ortho_pairs_from_clause
-from .coach_distill8 import SteInt8QuantContext, ratings_to_soft_targets, coach_group_loss, rt_score
+from .preference_qat8 import SteInt8QuantContext, ratings_to_soft_targets, preference_group_loss, rt_score
 from .variant_mlp8 import ResidualVariantMLP, export_variant_mlp_hpp, fit_residual_mlp
 from .scaling_dhl8 import SCALING_CONFIGS, fit_scaling_law
 
@@ -67,7 +67,7 @@ class TestModern8Pipeline(unittest.TestCase):
             out = m(seq[:, :-1])
             self.assertEqual(tuple(out.shape), (1, 4, VOCAB))
 
-    def test_pretrain_fit_and_coach_losses(self):
+    def test_pretrain_fit_and_preference_losses(self):
         torch.manual_seed(7)
         lm = ModernLM("8m")
         anchor = ModernLM("8m").eval().requires_grad_(False)
@@ -94,14 +94,14 @@ class TestModern8Pipeline(unittest.TestCase):
         r_loss = hybrid_contrastive_rank_loss(lm, anchor, "过了小桥前面有一座", ["公园", "公元"], 0, True, self.vocab_ids)
         self.assertTrue(torch.isfinite(r_loss))
 
-        conv = ratings_to_soft_targets([2.0, 5.0, 1.0], student_top1_idx=0)
+        conv = ratings_to_soft_targets([2.0, 5.0, 1.0], base_top1_idx=0)
         self.assertIsNotNone(conv)
         probs, tm, overturned, sw = conv
         self.assertTrue(overturned)
         self.assertGreater(probs[1], probs[0])
 
         with SteInt8QuantContext(lm, enabled=True):
-            c_loss = coach_group_loss(lm, anchor, "前面有一座", ["公元", "公园", "公苑"], probs, 1, tm, overturned, sw, True, self.vocab_ids)
+            c_loss = preference_group_loss(lm, anchor, "前面有一座", ["公元", "公园", "公苑"], probs, 1, tm, overturned, sw, True, self.vocab_ids)
             c_loss.backward()
         self.assertTrue(torch.isfinite(c_loss))
         self.assertAlmostEqual(rt_score(0.5, 0.6), 0.18 * 0.5 + 0.82 * 0.6, places=6)

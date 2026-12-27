@@ -174,7 +174,7 @@
     "margin": 0.43,
     "ridge": 1.5,
     "optimizer": "constrained least squares",
-    "examples_sha256": "e5497725476688c3950c66b11037ba5066b6c12299e4d12a81a8cb2604190c9e",
-    "scores_sha256": "8a9c2c26e7f2994b9e7de677af93cac2e41f8336d5bd0ab486e50ad97042daaf"
+    "examples_sha256": "5db842b51e2667829fb71ada2c0110890664733ba76695445a4d367fa2763cef",
+    "scores_sha256": "8946d612c676bed5dc27841b4695700063583592c61c23fa87ba9c16226f8711"
   }
 }

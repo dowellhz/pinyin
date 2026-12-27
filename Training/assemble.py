@@ -9,8 +9,10 @@ import random
 import sys
 import time
 
-from local_names import entries
 from scale_data import OLD, OUT, ROOT, number
+
+def entries():
+    return []
 
 PARTS=OUT/"parts"
 M=1000000

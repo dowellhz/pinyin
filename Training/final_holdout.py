@@ -4,7 +4,9 @@ import json
 from collections import Counter
 from assemble import identity, PARTS
 from scale_data import number, OUT, OLD, exclusions, digest
-from local_names import entries
+
+def entries():
+    return []
 
 
 def main():

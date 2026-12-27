@@ -88,9 +88,7 @@ py="$d/venv/bin/python"
 
 ## 扩充到一千万组的对照实验
 
-保留现有输入法和上一轮权重。数据来源、许可和用途限制见 [CORPUS.md](CORPUS.md)。所有生成文件均位于忽略提交的 build/qp-train/scale 下。不要发布含个人姓名的词表、训练分片、日志或模型。此实验需要已完成的 v1、v2 数据、构建 v2 时的词库与引擎、回归排除表、固定版本的 LCCC 和 FineWeb-2。Mac 端使用 Python 3.12。
-
-在新的工作目录内准备可选的 local-names.tsv。每行是一个姓名和连写的小写无调拼音，以制表符隔开。只有本人明确要求的姓名进入实验。每个姓名使用 30 条不同提示。如果基础引擎没召回该姓名，训练时才将它加入候选并随机安排位置。该拼音和姓名同时从新测试集中排除，包含这些样本的分片可以还原姓名。词表和训练文件只保留在私有工作区。用户词库另外按主说明文档的 vocabulary.tsv 格式制作。
+保留现有输入法和上一轮权重。数据来源、许可和用途限制见 [CORPUS.md](CORPUS.md)。所有生成文件均位于忽略提交的 `build/qp-train/scale` 下。请勿发布含个人隐私信息的词表、训练分片、日志或模型。此实验需要已完成的 v1、v2 数据、构建 v2 时的词库与引擎、回归排除表、固定版本的 LCCC 和 FineWeb-2。Mac 端使用 Python 3.12。
 
 从仓库根目录执行下列步骤，生成器拒绝覆盖已有目录。不同来源可分别执行。
 
@@ -107,7 +105,6 @@ mkdir -p "$d/scale"
 "$py" Training/scale_data.py web newweb --mode test --start 1910 --end 1973 --jobs 1 --limit 11000
 "$py" Training/entities.py
 "$py" Training/terms.py
-"$py" Training/local_names.py
 "$py" Training/chat_reserve.py
 "$py" Training/assemble.py 10
 "$py" Training/scale_audit.py
@@ -138,67 +135,4 @@ bench="$d/scale/bench"
 
 测试仅取未用于训练的新对话和网页，按目标键序保留并排除已用过的验证与测试题。这种筛选会减少高频键序的比例。结果用于模型间的配对比较，不能与上一轮不同题目的百分比直接比较。区间按逐题命中差的正态近似计算，没有估计重复训练、相似文档或同拼音聚类带来的误差。
 
-若某一片末尾未凑够同音对照，同一批原文中此前未入选的短句会从头重新配对。组装器的全局去重集合跨分片保留。最终审计独立复查每个分片的同音目标数、总量、姓名样本数、跨组拼音与文档冲突，以及上文和目标拼接后的重复。存在个人姓名时，可在导出 INT8 后运行下列诊断。需要事先在 scale 下备好与 local-names.tsv 对应的 vocabulary.tsv。该检查只用独立引擎和六个未用于训练的上下文，对训练中指定的姓名做定向检查。模型打分时强制把姓名放在候选末位，同分时排在其他词后面。结果不计入通用准确率。
-
-```sh
-clang -O2 -fobjc-arc -ISources -framework Foundation Sources/Engine.m Sources/English.m Training/pool.m -o "$d/scale/localpool"
-"$py" Training/name_diagnostic.py
-```
-
-## 低延迟对照与 Qwen 教师
-
-运行前按上述流程得到 10 个分片、main-10.pt、selected.json、验证打分和实验报告。教师仅在训练机使用，推理侧并行运行原有 8M 和小型辅助网络。轻拼仅在应用内 Resources/Smart/Compact 目录含有效配置时加载辅助网络。常规构建不带私有实验权重，目录不存在或配置错误时继续使用原模型。实验模型包含按要求指定的姓名样本产生的训练信息，保留在私有区。
-
-先在 Mac 上生成隔离的验证与最终验收数据。finalweb 与前一轮保留行组相同，先去掉前一轮已经抽出的所有文档及键序，再排除训练与验证中的重复。最终集的文件摘要在调参前固定，换数据时需要重新登记。分组和生成过程均不读取已安装输入法、通讯录或输入历史。
-
-```sh
-d=build/qp-train
-s="$d/scale"
-py="$d/venv/bin/python"
-"$py" Training/scale_data.py chat finalchat --mode test --start 6560000 --end 6820506 --jobs 2 --limit 16800
-"$py" Training/scale_data.py web finalweb --mode test --start 1910 --end 1973 --jobs 2 --limit 50000
-"$py" Training/final_holdout.py
-"$py" Training/teacher_cases.py
-bash Training/compile_fast.sh
-```
-
-训练机仍使用同一隔离目录和 PyTorch 环境，补充 transformers 4.57.3 和 safetensors 0.8.0。将 distill.py、fetch_qwen.py、qwen_teacher.py、refine_small.py 和 scale/qwen 下的 pairs.jsonl、probes.jsonl 放入该目录。Qwen 权重取自 [Qwen3-8B-Base 官方仓库固定版本](https://huggingface.co/Qwen/Qwen3-8B-Base/tree/49e3418fbbbca6ecbdf9608b4d22e5a407081db4)，Apache-2.0。只取配置、分词器、模型卡和 safetensors。运行离线打分前核对官方清单摘要，只加载本地文件，禁止加载远程模型代码。下面的命令独占空闲 GPU 顺序运行，下载可与前两次训练同时进行。
-
-```sh
-python distill.py --train
-python distill.py --train --name compact --width 96 --depth 4 --parts 2 3 4 5 6 7 8 9 10 --epochs 2
-python fetch_qwen.py
-python qwen_teacher.py
-python refine_small.py --train small-8000000 compact-18000000
-```
-
-两款模型分别使用 400 万和 900 万条训练样本，每片两遍。它们同时改变了参数量和样本量，不能仅凭差异推断增加参数的效果。先用 16M 的候选分数与原文标签做训练，再各自复制一份，用 6 万对真实语料微调两遍。Qwen 单独编码上下文及两个等长备选，按因果语言模型对候选各 token 的条件对数概率求和。教师验证诊断限定原 8M 和 16M 不同意、二者之一正确、候选汉字数相同且有上下文的题。训练和验证中的这两组数据彼此隔离。
-
-取回 results 中四个最终 pt 文件。
-
-本次还对 109 万参数的两份权重分别测试了 8 字上下文限制。仅限制辅助模型的历史长度，水杉保留原有上下文。完整长度的第一版超过了速度要求，短上下文作为独立配置与其余候选一起在验证集选择。下面的命令在冻结前加入这两组候选。
-
-验证集选择组合权重和候选序号惩罚，在 8000 条混合验证样本上核验原生代码的排序与时延。辅助模型在独立线程执行，用同一台 Mac 的同一基础评分器交替先后顺序。无多候选时跳过计时。准入线为 P95 增加不超过 10% 且绝对值不超过 6 毫秒。最终另外要求按题配对的首选命中率差近似 95% 区间下限大于零。
-
-```sh
-out="$s/results"
-names="small-8000000 compact-18000000 small-8000000-qwen compact-18000000-qwen"
-for name in $names; do
-  "$py" Training/export_small.py "$out/$name.pt"
-  "$py" Training/paired_speed.py valid "$name"
-done
-for model in compact-18000000 compact-18000000-qwen; do
-    "$py" Training/export_small.py "$out/$model.pt" --context-limit 8
-    "$py" Training/paired_speed.py valid "$model-ctx8"
-    names="$names $model-ctx8"
-done
-"$py" Training/paired_speed.py freeze $names
-"$py" Training/paired_speed.py final
-chosen=$("$py" -c 'import json,sys;print(json.load(open(sys.argv[1]))["name"])' "$out/frozen.json")
-bash Training/check_compact.sh "$out/$chosen" > "$s/chosen-replay.log"
-"$py" Training/compact_report.py
-```
-
-以上循环使用 bash。导出物在 scale/results/Compact 下。私有模型只用于实验，公开前需要另训不含指定姓名的版本并复核数据许可。原始 16M 扩量实验可用 python Training/scale_report.py build/qp-train/scale/results 重新生成报告。
-
-若下载遇到大文件超时，可在下载进程已退出时运行 python resume_qwen.py。它保留已有字节，按 16 MiB 保存剩余部分，仅接受通过官方清单校验的完整权重。若已有外部下载的同一版本完整文件，可放入训练机 qwen 目录后再运行校验。复制训练机 logs/teacher.log 到本机 scale/teacher-run.log 后可在报告中记录分歧题结果。
+若某一片末尾未凑够同音对照，同一批原文中此前未入选的短句会从头重新配对。组装器的全局去重集合跨分片保留。最终审计独立复查每个分片的同音目标数、总量、跨组拼音与文档冲突，以及上文和目标拼接后的重复。

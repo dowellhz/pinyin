@@ -244,9 +244,9 @@ static void checkShutdown(SmartRanker *smart) {
 }
 
 static void checkNameReadings(Engine *engine, SmartRanker *smart) {
-    for (NSArray<NSString *> *sample in @[@[@"linlu",@"林路",@"林露"],
-                                           @[@"linjiayi",@"林佳熠",@"林佳怡"],
-                                           @[@"wangxiaohang",@"王小杭",@"王小航"]]) {
+    for (NSArray<NSString *> *sample in @[@[@"zhangxiaoming",@"张小明",@"张晓明"],
+                                           @[@"wangjianguo",@"王建国",@"王健国"],
+                                           @[@"lihaoran",@"李浩然",@"李皓然"]]) {
         NSString *key=sample[0], *expected=sample[1], *other=sample[2];
         LearnedWords *preferences=[[LearnedWords alloc] initWithPath:@":memory:"];
         assert(preferences);

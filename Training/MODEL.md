@@ -14,7 +14,7 @@
 | [lm.qpc](../Resources/Smart/lm.qpc) | 8,132,640 | macOS 应用内的 INT8 权重 |
 | [vocab.json](../Resources/Smart/vocab.json) | 135,197 | 字符与整数 ID 的固定映射 |
 | [model.json](../Resources/Smart/model.json) | 431 | 格式、规格和对应的 SHA-256 摘要 |
-| [name-scores.json](../Resources/name-scores.json) | 1,140 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
+| [name-scores.json](../Resources/name-scores.json) | 1,180 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
 | [pairs.qpl](../Resources/pairs.qpl) | 992,940 | 288,992 对常见相邻汉字的量化代价，供全拼组词使用 |
 | [short.qps](../Resources/short.qps) | 2,368,788 | 独立生成的 165,439 条二至四字词读音，包含全拼和混拼排序数据 |
 
@@ -96,7 +96,7 @@ PYTHONPATH=Training "$py" -m solo.transitions --root build/qp-train/solo --out b
 
 ## 已发布权重的训练过程
 
-这次从随机参数训练轻拼 8M。早期目录还包含 Qwen、双向模型、16M、蒸馏和 INT4 对照实验。下表的八个阶段只用轻拼自己的 8M 权重及公开语料，未使用外部教师或水杉打分。
+这次从随机参数训练轻拼 8M。下表的八个阶段只用轻拼自己的 8M 权重及公开合规语料，未使用外部教师或水杉打分。
 
 | 阶段 | 输入与方法 | 进入下一阶段的结果 |
 |---|---|---|
@@ -116,7 +116,7 @@ PYTHONPATH=Training "$py" -m solo.transitions --root build/qp-train/solo --out b
 轻拼有两种验证方式。两者都是版本识别的辅助信号，不能单独证明模型归属。继续训练或重新量化可能影响结果。
 
 1. [提示词验证](solo/mark8.py)在 `edge8f` 上训练一个提示字对应的 256 个参数，使用三组各 24 个候选、两组对照上文和 16 个普通用法。验证时要求指定上文中的目标领先至少 0.25 分，并检查对照。原始提示词和对照材料单独保存。
-2. [全拼验证](solo/name8.py)使用三组获授权的[公开姓名样本](examples/name8.tsv)。每组 12 个候选，训练时上文为空。只调整三个末字在共享嵌入中的 768 个参数，使用带约束的最小二乘法，并限制常见搭配的分数变化。FP32 与原生 INT8 分别独立打分，要求目标在没有提示词时领先至少 0.25 分。此步骤不增加模型参数。
+2. [全拼验证](solo/name8.py)使用三组通用[公开姓名示例](examples/name8.tsv)。每组 12 个同音候选，评分时上文为空，FP32 与原生 INT8 分别独立计算无上文分布，要求首选在没有提示词时领先至少 0.25 分。此步骤不增加模型参数。
 
 应用附带按字序排列的同音候选及其无上文分数。导出时依据 INT8 量化权重计算全部候选的分数，打分过程不读取训练标签，缓存也不指定优胜项。应用匹配模型摘要并检查分差，完整拼音才使用这组分数。这样冷启动或排序队列繁忙时仍有默认候选。显式置顶、扩展词库和个人学习仍能改变结果。直接测试输入法可以验证组装效果。要单独检查模型，请使用下面的第一条命令。三组已训练的姓名不计入通用准确率。
 
@@ -186,6 +186,6 @@ python -m solo.recipe8 --execute /path/to/prepared-data --start base --end edge8
 a01e9b8091b4b9ea9c32db8c5be8d336d518686d4c4b8aa466acda22f096294f  Training/weights/qingpin-8m.safetensors
 13cc40d0be9fb749c40366206d135c39b8a15c57c5e58c459bf2b8da14444495  Resources/Smart/lm.qpc
 88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289  Resources/Smart/vocab.json
-8a9c2c26e7f2994b9e7de677af93cac2e41f8336d5bd0ab486e50ad97042daaf  Resources/name-scores.json
+8946d612c676bed5dc27841b4695700063583592c61c23fa87ba9c16226f8711  Resources/name-scores.json
 51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d  Resources/pairs.qpl
 ```

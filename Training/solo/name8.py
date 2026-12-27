@@ -54,7 +54,7 @@ def calibration(ids):
             text = line.split("\t")[0]
             if 2 <= len(text) <= 7 and all(ids.get(c, 0) > 3 for c in text):
                 words.add(text)
-    words.update("熠熠生辉 星光熠熠 光彩熠熠 杭州 杭州湾 杭州市 余杭 杭州东站 浙江杭州 杭州市区".split())
+    words.update("星光灿烂 建国 浩然正气 晓明 浩瀚 自然".split())
     single = [""] + [c for c, index in ids.items() if 4 <= index <= 1003]
     common = sorted(words, key=lambda w: (sum(ids[c] for c in w), w))[:1024]
     return words, single + common

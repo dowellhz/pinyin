@@ -1,10 +1,11 @@
 """From-Scratch Multi-Domain Pretraining for `ModernLM-8M` (`QPCAUS06`, 7,914,240 parameters).
 
-Training methodology:
-  1. Multi-domain clean Chinese corpus mixture:
-       - 46% Edited / proofread Chinese (`24% edu` + `12% wiki` + `10% belle`)
-       - 36% Broad web Chinese (`20% more` + `16% web`)
-       - 18% Natural conversational Chinese (`10% chat` + `8% talk`)
+Training methodology & corpus compliance:
+  1. Configurable multi-domain clean Chinese corpus mixture (users should prepare self-owned or
+     permissively licensed corpora such as MIT / ODC-BY / CC-BY-SA; no raw corpora are distributed):
+       - 46% Edited & encyclopedic written Chinese (`34% edited` + `12% encyclopedic`)
+       - 36% General web Chinese (`36% web`)
+       - 18% Everyday conversational Chinese (`18% dialogue`)
   2. Multi-scale sequence & `<eos>` completeness pretraining from step 1:
        - 80% length-bucketed complete clauses (`[BOS, c_1..c_L, EOS]`)
        - 10% cross-punctuation multi-clause RoPE sequences (`[BOS, clauseA, 1, clauseB, EOS]`, up to 48 tokens)
@@ -29,13 +30,10 @@ import torch.nn.functional as F
 from .modern_model import ModernLM, BOS, EOS, VOCAB, Z, export_qpcaus06, sha256_file
 
 DEFAULT_DOMAIN_MIX = (
-    ("edu", 0.24),
-    ("wiki", 0.12),
-    ("belle", 0.10),
-    ("more", 0.20),
-    ("web", 0.16),
-    ("chat", 0.10),
-    ("talk", 0.08),
+    ("edited", 0.34),
+    ("encyclopedic", 0.12),
+    ("web", 0.36),
+    ("dialogue", 0.18),
 )
 
 

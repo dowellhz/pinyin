@@ -7,8 +7,10 @@ import json
 import shutil
 
 from assemble import identity, PARTS
-from local_names import entries
 from scale_data import OLD, OUT, number, exclusions, digest
+
+def entries():
+    return []
 
 
 def main():
