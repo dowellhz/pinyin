@@ -1,6 +1,10 @@
 #import "Session.h"
+#if TARGET_OS_OSX
 #import "InputModes.h"
 #import <Carbon/Carbon.h>
+#else
+static inline BOOL QPIsTerminal(NSString *bundleIdentifier) { (void)bundleIdentifier; return NO; }
+#endif
 
 // A match changes only the ordering of single characters in ;xm mode.
 // Never put generated full names in the normal pinyin dictionary.
@@ -506,7 +510,11 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
     unichar c = characters.length == 1 ? [characters characterAtIndex:0] : 0;
     if (key==kVK_Tab && (flags & NSEventModifierFlagShift) && _raw.length) {
         if (_revision) [self update:_raw];
-        else if (![self beginRevision]) NSBeep();
+        else if (![self beginRevision]) {
+#if TARGET_OS_OSX
+            NSBeep();
+#endif
+        }
         return YES;
     }
     if (_revision) {

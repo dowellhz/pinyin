@@ -1,5 +1,7 @@
 #import "QuickText.h"
+#if TARGET_OS_OSX
 #import <Carbon/Carbon.h>
+#endif
 
 @implementation QuickText {
     NSTimer *_timer;
@@ -23,6 +25,7 @@
     [_timer invalidate];
     _timer=nil;
     [self clearHistory];
+#if TARGET_OS_OSX
     if (!enabled) return;
     _lastChange=NSPasteboard.generalPasteboard.changeCount;
     __weak QuickText *weakSelf=self;
@@ -31,7 +34,11 @@
         [weakSelf capture:NSPasteboard.generalPasteboard secure:IsSecureEventInputEnabled()];
     }];
     _timer.tolerance=0.2;
+#else
+    (void)_lastChange;
+#endif
 }
+#if TARGET_OS_OSX
 - (void)capture:(NSPasteboard *)board secure:(BOOL)secure {
     if (!_historyEnabled || board.changeCount==_lastChange) return;
     _lastChange=board.changeCount;
@@ -59,6 +66,7 @@
     }
     return [NSWorkspace.sharedWorkspace openURL:_file];
 }
+#endif
 - (void)refresh {
     NSDictionary *attr=[NSFileManager.defaultManager attributesOfItemAtPath:_file.path error:nil];
     if (!attr || [attr fileSize]>262144) { _modified=nil; _phrases=nil; return; }
@@ -82,7 +90,9 @@
 - (NSArray<NSString *> *)valuesFor:(NSString *)code learning:(LearnedWords *)learning {
     if (!code.length) return @[@"；",@"姓名 xm",@"短语 dy",@"剪贴板 jt",@"日期 rq",@"时间 sj"];
     if ([code isEqual:@"jt"]) {
+#if TARGET_OS_OSX
         if (_historyEnabled) [self capture:NSPasteboard.generalPasteboard secure:IsSecureEventInputEnabled()];
+#endif
         return _history;
     }
     if ([code isEqual:@"rq"] || [code isEqual:@"sj"]) {

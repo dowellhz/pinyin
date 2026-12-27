@@ -1,4 +1,9 @@
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
 #import <Cocoa/Cocoa.h>
+#else
+#import <Foundation/Foundation.h>
+#endif
 #import "Learning.h"
 
 @interface QuickText : NSObject
@@ -7,7 +12,9 @@
 @property(nonatomic, readonly) NSURL *file;
 - (instancetype)initWithFile:(NSURL *)file;
 - (void)clearHistory;
+#if TARGET_OS_OSX
 - (void)capture:(NSPasteboard *)board secure:(BOOL)secure;
 - (BOOL)edit;
+#endif
 - (NSArray<NSString *> *)valuesFor:(NSString *)code learning:(LearnedWords *)learning;
 @end

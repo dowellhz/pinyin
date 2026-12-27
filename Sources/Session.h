@@ -1,4 +1,30 @@
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
 #import <Cocoa/Cocoa.h>
+#else
+#import <Foundation/Foundation.h>
+typedef NS_OPTIONS(NSUInteger, NSEventModifierFlags) {
+    NSEventModifierFlagCapsLock = 1 << 16,
+    NSEventModifierFlagShift    = 1 << 17,
+    NSEventModifierFlagControl  = 1 << 18,
+    NSEventModifierFlagOption   = 1 << 19,
+    NSEventModifierFlagCommand  = 1 << 20,
+    NSEventModifierFlagDeviceIndependentFlagsMask = 0xffff0000UL
+};
+enum {
+    kVK_Return = 0x24,
+    kVK_Tab = 0x30,
+    kVK_Delete = 0x33,
+    kVK_Escape = 0x35,
+    kVK_ANSI_KeypadEnter = 0x4C,
+    kVK_PageUp = 0x74,
+    kVK_PageDown = 0x79,
+    kVK_LeftArrow = 0x7B,
+    kVK_RightArrow = 0x7C,
+    kVK_DownArrow = 0x7D,
+    kVK_UpArrow = 0x7E
+};
+#endif
 #import "QuickText.h"
 #import "SmartRanker.h"
 

@@ -6,6 +6,8 @@
 /Training/solo/usage_positions.tsv
 .DS_Store
 __pycache__/
+xcuserdata/
+*.xcworkspace/
 *.pyc
 *.sqlite3
 *.sqlite3-*

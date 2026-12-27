@@ -111,6 +111,7 @@
 | [Data/](Data) | 公开中文词表源文件（雾凇拼音、THUOCL 专业词、口语与网络词、地名姓氏）及许可说明 |
 | [Tools/](Tools) | 离线词库编译器（[lexicon.py](Tools/lexicon.py)）、资源摘要校验（[smart.py](Tools/smart.py)）、图标生成与命令行查词工具 |
 | [Installer/](Installer) | 图形安装器 **安装轻拼.app** 源码、[安装轻拼.command](Installer/安装轻拼.command) 一键构建脚本与 `.pkg` 打包配置 |
+| [iOS/](iOS) | iPhone / iPad 原生风 26 键离线拼音键盘扩展与宿主应用（复用同一套查词与 8M 语言模型，详见 [iOS/README.md](iOS/README.md)） |
 | [Tests/](Tests) | C11、Objective-C/C++、Swift 与 Python 自动化单元测试及逐键排序回归用例 |
 | [Training/](Training) | `ModernLM-8M` 训练、量化导出、索引生成与研究复现代码 |
 | [MobileBench/](MobileBench) | 逐键延迟回放探针（`replay.m` / `probe.m`）与独立键盘评测套件 |

@@ -1166,8 +1166,8 @@ struct Model {
             gelu[i] = std::isfinite(v) ? .5f * v * (1.f + std::erf(v * .7071067812f)) : v;
         }
         if (joint) {
-            // Critical: prevent macOS Accelerate BLAS from spawning GCD worker threads on small n=1..64 matmuls!
-            if (@available(macOS 15.0, *)) {
+            // Critical: prevent Accelerate BLAS from spawning GCD worker threads on small n=1..64 matmuls!
+            if (@available(macOS 15.0, iOS 18.0, *)) {
                 BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
             }
             for (size_t l = 0; l < numLayers; ++l) blocks[l].cacheWeights();
@@ -1340,7 +1340,7 @@ struct Model {
 #pragma clang fp reassociate(on)
         static thread_local bool blasSingle = false;
         if (!blasSingle) {
-            if (@available(macOS 15.0, *)) {
+            if (@available(macOS 15.0, iOS 18.0, *)) {
                 BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
             }
             blasSingle = true;

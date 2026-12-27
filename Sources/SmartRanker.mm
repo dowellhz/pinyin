@@ -780,8 +780,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
 }
 - (instancetype)initWithContents:(NSString *)contents {
     if (!(self=[super init])) return nil;
-    if (@available(macOS 13.4,*)) {
-        _resources=[contents stringByAppendingPathComponent:@"Resources"];
+    if (@available(macOS 13.4, iOS 16.4, *)) {
+        NSString *sub=[contents stringByAppendingPathComponent:@"Resources"];
+        _resources=[NSFileManager.defaultManager fileExistsAtPath:[sub stringByAppendingPathComponent:@"Smart/lm.qpc"]] ? sub : contents;
 #ifdef QP_NATIVE_ONLY
         if (![NSFileManager.defaultManager fileExistsAtPath:[_resources stringByAppendingPathComponent:@"Smart/lm.qpc"]]) return nil;
 #else
