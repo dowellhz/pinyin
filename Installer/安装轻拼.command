@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 source_app="$PWD/build/QingPin.app"
 if [[ ! -d "$source_app" || ! -x build/register ]] || ! python3 Tools/smart.py --check-bundle "$source_app"; then
     ./build.sh --local

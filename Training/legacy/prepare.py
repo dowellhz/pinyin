@@ -14,7 +14,7 @@ from pypinyin import lazy_pinyin
 
 SOURCE = "7e80ae8132ad6891a9c4e5effeee88003d28597da9902618827200a499433d4b"
 CONVERT = OpenCC("t2s")
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def sha(file):
