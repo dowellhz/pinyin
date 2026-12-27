@@ -43,6 +43,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     QPCandidateBarView *_candidateBar;
     QPKeyGridView *_keyGrid;
     QPExpandedCandidatesView *_expandedView;
+    UIView *_themePickerView;
     NSLayoutConstraint *_heightConstraint;
     UIImpactFeedbackGenerator *_hapticLight;
     UISelectionFeedbackGenerator *_hapticSelect;
@@ -57,6 +58,8 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     BOOL _proxyForcedEnglish;
     BOOL _proxyForcedNumbers;
     BOOL _isDisappearing;
+    BOOL _cachedSecureProxy;
+    BOOL _hasCachedSecureProxy;
     NSTimeInterval _memoryWarningCooldownUntil;
     UIView *_actionToast;
     UIControl *_candidateMenuOverlay;
@@ -114,6 +117,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
 
     _candidateBar = [[QPCandidateBarView alloc] initWithFrame:CGRectZero];
     _candidateBar.delegate = self;
+    _candidateBar.showsThemeButton = YES;
     [_contentView addSubview:_candidateBar];
 
     _keyGrid = [[QPKeyGridView alloc] initWithFrame:CGRectZero];
@@ -175,6 +179,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     _isDisappearing = NO;
+    _hasCachedSecureProxy = NO;
     _contentView.hidden = NO;
     _heightConstraint.constant = [self preferredKeyboardHeight];
     [self syncPreferences];
@@ -187,6 +192,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _isDisappearing = YES;
     [_keyGrid cancelActiveInteractions];
     [self dismissCandidateActionMenu];
+    [self collapseThemePicker];
     [self collapseExpandedCandidates];
     [_actionToast removeFromSuperview];
     _actionToast = nil;
@@ -224,6 +230,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     CGRect bodyFrame = CGRectMake(0, barH, W, MAX(0, H - barH));
     _keyGrid.frame = bodyFrame;
     _expandedView.frame = bodyFrame;
+    if (_themePickerView) {
+        _themePickerView.frame = bodyFrame;
+        [self layoutThemePickerCards];
+    }
 }
 
 - (CGFloat)preferredKeyboardHeight {
@@ -267,6 +277,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (gSharedRanker.enabled) {
         gSharedRanker.enabled = NO;
     }
+    [self collapseThemePicker];
     [QPKeyboardTheme purgeMemoryCache];
 }
 
@@ -282,9 +293,12 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 }
 
 - (BOOL)isSecureProxy {
+    if (_hasCachedSecureProxy) return _cachedSecureProxy;
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
-    if ([proxy respondsToSelector:@selector(isSecureTextEntry)] && proxy.secureTextEntry) return YES;
-    return NO;
+    BOOL sec = ([proxy respondsToSelector:@selector(isSecureTextEntry)] && proxy.secureTextEntry);
+    _cachedSecureProxy = sec;
+    _hasCachedSecureProxy = YES;
+    return sec;
 }
 
 - (void)updateThemeAndProxyTraits {
@@ -301,6 +315,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _candidateBar.theme = theme;
     _keyGrid.theme = theme;
     _expandedView.theme = theme;
+    if (_themePickerView && !_themePickerView.hidden) {
+        [self rebuildThemePickerCardsWithTheme:theme];
+    }
     _keyGrid.showsGlobeKey = NO;
 
     UIReturnKeyType rk = proxy.returnKeyType;
@@ -351,6 +368,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _englishMode = english;
     _keyGrid.englishMode = english;
     _candidateBar.englishMode = english;
+    [self collapseThemePicker];
     [self collapseExpandedCandidates];
     [self refreshCandidateUI];
 }
@@ -359,6 +377,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)textWillChange:(id<UITextInput>)textInput {
     (void)textInput;
+    _hasCachedSecureProxy = NO;
     [self syncPreferences];
 }
 
@@ -388,6 +407,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         }
     }
     // External cursor jump, field wipe, or field switch: close any active composition cleanly before reset.
+    _hasCachedSecureProxy = NO;
     _virtualCursor = 0;
     if (_hasMarkedText) {
         if (!docChanged) {
@@ -551,6 +571,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _keyGrid.pinyinTail = tail;
 
     NSArray<Candidate *> *items = _englishMode ? @[] : (_session.items ?: @[]);
+    if (items.count && _themePickerView && !_themePickerView.hidden) {
+        [self collapseThemePicker];
+    }
     [_candidateBar updateWithCandidates:items predicting:_session.predicting preedit:_session.preedit];
     if (!_expandedView.hidden) {
         if (!items.count || _session.predicting) [self collapseExpandedCandidates];
@@ -872,6 +895,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 - (void)candidateBarDidToggleExpand:(QPCandidateBarView *)bar {
     (void)bar;
     [UIDevice.currentDevice playInputClick];
+    [self collapseThemePicker];
     if (_expandedView.hidden) {
         if (!_session.items.count || _session.predicting) return;
         [_expandedView reloadWithCandidates:_session.items];
@@ -881,6 +905,354 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     } else {
         [self collapseExpandedCandidates];
     }
+}
+
+static UIColor *QPKbdSwatchHex(uint32_t hex) {
+    return [UIColor colorWithRed:((hex >> 16) & 0xFF) / 255.0
+                           green:((hex >> 8) & 0xFF) / 255.0
+                            blue:(hex & 0xFF) / 255.0
+                           alpha:1.0];
+}
+
+static void QPDrawMiniKeyboardKey(QPKeyboardTheme *theme,
+                                  CGRect f,
+                                  NSString *label,
+                                  BOOL isFunction,
+                                  BOOL isSelect,
+                                  BOOL isConfirm) {
+    UIColor *fg = theme.keyTextColor;
+    if (theme.isTextured) {
+        UIImage *img = nil;
+        BOOL aspectFit = NO;
+        if (isConfirm) {
+            img = theme.confirmKeyImage;
+            fg = theme.confirmKeyTextColor;
+        } else if (isSelect) {
+            img = theme.selectKeyImage ?: theme.letterKeyImage;
+            fg = theme.spaceKeyTextColor;
+        } else if (isFunction) {
+            img = theme.functionKeyImage;
+            fg = theme.systemKeyTextColor;
+        } else {
+            img = theme.letterKeyImage;
+            fg = theme.keyTextColor;
+            aspectFit = theme.letterUsesAspectFit;
+        }
+        [QPKeyboardTheme drawSliceImage:img
+                                 inRect:CGRectInset(f, -0.8, -1.6)
+                              aspectFit:aspectFit
+                            highlighted:NO
+                              lightTint:NO];
+    } else {
+        UIColor *fill = isConfirm ? theme.confirmKeyColor
+                      : (isFunction ? theme.systemKeyColor : theme.letterKeyColor);
+        fg = isConfirm ? theme.confirmKeyTextColor
+           : (isFunction ? theme.systemKeyTextColor
+                         : (isSelect ? theme.spaceKeyTextColor : theme.keyTextColor));
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:f cornerRadius:6.8];
+        [fill setFill];
+        [path fill];
+        [theme.keyBorderColor setStroke];
+        path.lineWidth = 0.8;
+        [path stroke];
+    }
+
+    if (!label.length) return;
+    if ([label isEqualToString:@"⌫"]) {
+        UIImageSymbolConfiguration *scfg = [UIImageSymbolConfiguration configurationWithPointSize:19.0
+                                                                                           weight:UIFontWeightMedium];
+        UIImage *simg = [[UIImage systemImageNamed:@"delete.left" withConfiguration:scfg]
+            imageWithTintColor:fg renderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (simg) {
+            CGSize sz = simg.size;
+            [simg drawInRect:CGRectMake(CGRectGetMidX(f) - sz.width * 0.5,
+                                        CGRectGetMidY(f) - sz.height * 0.5 + theme.keyLegendYOffset,
+                                        sz.width, sz.height)];
+            return;
+        }
+    }
+    CGFloat ptSize = (isConfirm || isSelect) ? 17.0 : (isFunction ? 15.5 : 22.0);
+    UIFont *font = [theme fontOfSize:ptSize weight:UIFontWeightSemibold];
+    NSDictionary *attrs = @{NSFontAttributeName: font, NSForegroundColorAttributeName: fg};
+    CGSize sz = [label sizeWithAttributes:attrs];
+    [label drawAtPoint:CGPointMake(CGRectGetMidX(f) - sz.width * 0.5,
+                                   CGRectGetMidY(f) - sz.height * 0.5 + theme.keyLegendYOffset)
+        withAttributes:attrs];
+}
+
+// Generates a crisp @3x scaled-down full-keyboard miniature preview (393x306 -> 92x71.5pt = 276x215px)
+// matching the 4x2 card image aspect ratio so Q..P, '轻拼输入法', and '确认' show 100% intact with zero edge crop.
+static UIImage *QPRenderMiniFullKeyboardPreview(NSString *identifier, BOOL dark) {
+    @autoreleasepool {
+        const CGFloat refW = 393.0;
+        const CGFloat refH = 306.0;
+        const CGFloat outW = 92.0;
+        const CGFloat outH = 71.5;
+
+        QPKeyboardTheme *theme = [QPKeyboardTheme themeWithIdentifier:identifier dark:dark];
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+        fmt.scale = 3.0;
+        fmt.opaque = YES;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(outW, outH)
+                                                                                   format:fmt];
+        return [renderer imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+            CGContextRef ctx = rctx.CGContext;
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextScaleCTM(ctx, outW / refW, outH / refH);
+
+            [theme.keyboardBackground setFill];
+            CGContextFillRect(ctx, CGRectMake(0, 0, refW, refH));
+            if (theme.backgroundImage) {
+                CGSize imgSz = theme.backgroundImage.size;
+                CGFloat sc = MAX(refW / MAX(1.0, imgSz.width), refH / MAX(1.0, imgSz.height));
+                CGFloat dw = imgSz.width * sc;
+                CGFloat dh = imgSz.height * sc;
+                [theme.backgroundImage drawInRect:CGRectMake((refW - dw) * 0.5, (refH - dh) * 0.5, dw, dh)];
+            }
+
+            // Candidate bar
+            CGRect barFrame = CGRectMake(8.0, 9.0, refW - 16.0, 40.0);
+            if (theme.candidateImage) {
+                [QPKeyboardTheme drawSliceImage:theme.candidateImage
+                                         inRect:CGRectInset(barFrame, -1.0, -1.5)
+                                      aspectFit:NO
+                                    highlighted:NO
+                                      lightTint:NO];
+            } else {
+                UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:barFrame cornerRadius:7.5];
+                [theme.candidateCardColor setFill];
+                [bp fill];
+                [theme.candidateCardBorderColor setStroke];
+                bp.lineWidth = 0.9;
+                [bp stroke];
+            }
+            NSString *sample = @"轻拼输入法";
+            NSDictionary *candAttrs = @{
+                NSFontAttributeName: [theme fontOfSize:20.5 weight:UIFontWeightSemibold],
+                NSForegroundColorAttributeName: theme.candidatePrimaryTextColor
+            };
+            CGSize candSz = [sample sizeWithAttributes:candAttrs];
+            [sample drawAtPoint:CGPointMake(CGRectGetMinX(barFrame) + 14.0,
+                                            CGRectGetMidY(barFrame) - candSz.height * 0.5)
+                 withAttributes:candAttrs];
+
+            // 4 full QWERTY key rows proportioned cleanly inside 393x306
+            CGFloat sidePad = 8.0, hGap = 4.8, vGap = 12.0, keyH = 49.0;
+            CGFloat unitW = (refW - 2.0 * sidePad - 9.0 * hGap) / 10.0;
+            CGFloat y0 = 61.0;
+
+            NSArray<NSString *> *r1 = @[@"Q",@"W",@"E",@"R",@"T",@"Y",@"U",@"I",@"O",@"P"];
+            for (NSUInteger i = 0; i < r1.count; ++i) {
+                CGRect kf = CGRectMake(sidePad + i * (unitW + hGap), y0, unitW, keyH);
+                QPDrawMiniKeyboardKey(theme, kf, r1[i], NO, NO, NO);
+            }
+
+            NSArray<NSString *> *r2 = @[@"A",@"S",@"D",@"F",@"G",@"H",@"J",@"K",@"L"];
+            CGFloat y1 = y0 + keyH + vGap;
+            CGFloat r2Gap = hGap + 0.25;
+            CGFloat r2W = r2.count * unitW + (r2.count - 1) * r2Gap;
+            CGFloat r2X = (refW - r2W) * 0.5;
+            for (NSUInteger i = 0; i < r2.count; ++i) {
+                CGRect kf = CGRectMake(r2X + i * (unitW + r2Gap), y1, unitW, keyH);
+                QPDrawMiniKeyboardKey(theme, kf, r2[i], NO, NO, NO);
+            }
+
+            NSArray<NSString *> *r3 = @[@"Z",@"X",@"C",@"V",@"B",@"N",@"M"];
+            CGFloat y2 = y1 + keyH + vGap;
+            CGFloat modW = round(refW * 0.1231);
+            QPDrawMiniKeyboardKey(theme, CGRectMake(sidePad, y2, modW, keyH), @"分词", YES, NO, NO);
+            CGFloat r3Gap = hGap + 0.5;
+            CGFloat r3KeyW = unitW + 0.3;
+            CGFloat r3W = r3.count * r3KeyW + (r3.count - 1) * r3Gap;
+            CGFloat r3X = (refW - r3W) * 0.5;
+            for (NSUInteger i = 0; i < r3.count; ++i) {
+                CGRect kf = CGRectMake(r3X + i * (r3KeyW + r3Gap), y2, r3KeyW, keyH);
+                QPDrawMiniKeyboardKey(theme, kf, r3[i], NO, NO, NO);
+            }
+            QPDrawMiniKeyboardKey(theme, CGRectMake(refW - sidePad - modW, y2, modW, keyH), @"⌫", YES, NO, NO);
+
+            CGFloat y3 = y2 + keyH + vGap;
+            CGFloat r4Gap = 5.5;
+            CGFloat langW = round(refW * 0.1340);
+            CGFloat retW = round(refW * 0.2270);
+            CGFloat curX = sidePad;
+            QPDrawMiniKeyboardKey(theme, CGRectMake(curX, y3, modW, keyH), @"123", YES, NO, NO);
+            curX += modW + r4Gap;
+            CGFloat spaceW = refW - curX - (langW + r4Gap + retW + sidePad) - r4Gap;
+            QPDrawMiniKeyboardKey(theme, CGRectMake(curX, y3, spaceW, keyH), @"选词", NO, YES, NO);
+            curX += spaceW + r4Gap;
+            QPDrawMiniKeyboardKey(theme, CGRectMake(curX, y3, langW, keyH), @"中/英", YES, NO, NO);
+            curX += langW + r4Gap;
+            QPDrawMiniKeyboardKey(theme, CGRectMake(curX, y3, refW - sidePad - curX, keyH), @"确认", NO, NO, YES);
+        }];
+    }
+}
+
+- (void)candidateBarDidToggleThemePicker:(QPCandidateBarView *)bar {
+    (void)bar;
+    [UIDevice.currentDevice playInputClick];
+    [self dismissCandidateActionMenu];
+    if (_themePickerView && !_themePickerView.hidden) {
+        [self collapseThemePicker];
+        return;
+    }
+    [self collapseExpandedCandidates];
+    _themePickerView = [[UIView alloc] initWithFrame:_keyGrid.frame];
+    _themePickerView.opaque = NO;
+    _themePickerView.accessibilityIdentifier = @"kbd_theme_picker";
+    [_contentView addSubview:_themePickerView];
+
+    _keyGrid.hidden = YES;
+    _candidateBar.themePickerOpen = YES;
+    [self rebuildThemePickerCardsWithTheme:_keyGrid.theme];
+}
+
+- (void)collapseThemePicker {
+    if (!_themePickerView) return;
+    [_themePickerView removeFromSuperview];
+    _themePickerView = nil;
+    _candidateBar.themePickerOpen = NO;
+    if (_expandedView.hidden) {
+        _keyGrid.hidden = NO;
+    }
+}
+
+- (void)rebuildThemePickerCardsWithTheme:(QPKeyboardTheme *)theme {
+    if (!_themePickerView) return;
+    for (UIView *sub in _themePickerView.subviews) [sub removeFromSuperview];
+
+    NSArray<NSString *> *ids = [QPKeyboardTheme availableThemeIdentifiers];
+    NSString *activeID = QPSharedConfig.themeIdentifier;
+    BOOL sysDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ||
+                   (self.textDocumentProxy.keyboardAppearance == UIKeyboardAppearanceDark);
+
+    // Pre-render 7 compact @3x full-keyboard miniature thumbnails (~0.21 MiB each), then restore active theme cache.
+    NSMutableArray<UIImage *> *thumbs = [NSMutableArray arrayWithCapacity:ids.count];
+    for (NSString *tid in ids) {
+        UIImage *img = QPRenderMiniFullKeyboardPreview(tid, sysDark);
+        [thumbs addObject:img ?: [UIImage new]];
+    }
+    [QPKeyboardTheme purgeMemoryCache];
+    (void)[QPKeyboardTheme themeWithIdentifier:activeID dark:sysDark];
+
+    UIColor *cardBg = theme.dark ? QPKbdSwatchHex(0x1E1E1E) : QPKbdSwatchHex(0xFFFFFF);
+    UIColor *primaryCol = theme.dark ? QPKbdSwatchHex(0xF0F0F0) : QPKbdSwatchHex(0x181818);
+    UIColor *secondaryCol = theme.dark ? QPKbdSwatchHex(0xA4A4A4) : QPKbdSwatchHex(0x5E5D5A);
+    UIColor *activeBorder = theme.dark ? QPKbdSwatchHex(0xF2F2F2) : QPKbdSwatchHex(0x181818);
+    UIColor *idleBorder = theme.dark ? [UIColor colorWithWhite:1.0 alpha:0.15]
+                                     : [UIColor colorWithWhite:0.0 alpha:0.11];
+
+    NSUInteger totalCells = ids.count + 1; // 7 themes + 1 "返回键盘" cell = compact 4x2 grid
+    for (NSUInteger i = 0; i < totalCells; ++i) {
+        UIControl *cell = [[UIControl alloc] initWithFrame:CGRectZero];
+        cell.layer.cornerRadius = 9.0;
+        cell.layer.cornerCurve = kCACornerCurveContinuous;
+        cell.clipsToBounds = YES;
+
+        if (i < ids.count) {
+            NSString *tid = ids[i];
+            BOOL isSelected = [tid isEqualToString:activeID];
+
+            cell.backgroundColor = cardBg;
+            cell.layer.borderWidth = isSelected ? 1.9 : 0.7;
+            cell.layer.borderColor = (isSelected ? activeBorder : idleBorder).CGColor;
+            cell.tag = (NSInteger)i;
+            cell.isAccessibilityElement = YES;
+            cell.accessibilityLabel = [QPKeyboardTheme displayNameForIdentifier:tid];
+            cell.accessibilityIdentifier = [NSString stringWithFormat:@"in_kbd_theme_%@", tid];
+            [cell addTarget:self action:@selector(onInKeyboardThemeCellTap:) forControlEvents:UIControlEventTouchUpInside];
+
+            UIImageView *iv = [[UIImageView alloc] initWithImage:thumbs[i]];
+            iv.tag = 10;
+            iv.contentMode = UIViewContentModeScaleAspectFill;
+            iv.layer.cornerRadius = 5.5;
+            iv.layer.cornerCurve = kCACornerCurveContinuous;
+            iv.layer.borderWidth = 0.4;
+            iv.layer.borderColor = (theme.dark ? [UIColor colorWithWhite:1.0 alpha:0.10]
+                                               : [UIColor colorWithWhite:0.0 alpha:0.08]).CGColor;
+            iv.clipsToBounds = YES;
+            iv.userInteractionEnabled = NO;
+            [cell addSubview:iv];
+
+            UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+            titleLbl.tag = 14;
+            titleLbl.text = [QPKeyboardTheme displayNameForIdentifier:tid];
+            titleLbl.font = [UIFont systemFontOfSize:11.8 weight:isSelected ? UIFontWeightSemibold : UIFontWeightMedium];
+            titleLbl.textColor = isSelected ? primaryCol : secondaryCol;
+            titleLbl.textAlignment = NSTextAlignmentCenter;
+            titleLbl.adjustsFontSizeToFitWidth = YES;
+            titleLbl.minimumScaleFactor = 0.82;
+            titleLbl.userInteractionEnabled = NO;
+            [cell addSubview:titleLbl];
+        } else {
+            cell.backgroundColor = theme.isTextured
+                                 ? [theme.systemKeyColor colorWithAlphaComponent:0.90]
+                                 : theme.systemKeyColor;
+            cell.layer.borderWidth = 0.7;
+            cell.layer.borderColor = idleBorder.CGColor;
+            cell.tag = -1;
+            cell.isAccessibilityElement = YES;
+            cell.accessibilityLabel = @"返回键盘";
+            cell.accessibilityIdentifier = @"in_kbd_theme_close";
+            [cell addTarget:self action:@selector(collapseThemePicker) forControlEvents:UIControlEventTouchUpInside];
+
+            UILabel *backLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+            backLbl.tag = 14;
+            backLbl.text = @"返回键盘";
+            backLbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+            backLbl.textColor = theme.systemKeyTextColor;
+            backLbl.textAlignment = NSTextAlignmentCenter;
+            backLbl.userInteractionEnabled = NO;
+            [cell addSubview:backLbl];
+        }
+        [_themePickerView addSubview:cell];
+    }
+    [self layoutThemePickerCards];
+}
+
+- (void)layoutThemePickerCards {
+    if (!_themePickerView || !_themePickerView.subviews.count) return;
+    CGFloat W = CGRectGetWidth(_themePickerView.bounds);
+    CGFloat H = CGRectGetHeight(_themePickerView.bounds);
+    if (W < 40.0 || H < 40.0) return;
+
+    CGFloat padX = 8.0, padTop = 4.0, padBottom = 8.0, gapX = 7.0, gapY = 7.0;
+    CGFloat cellW = floor((W - padX * 2.0 - gapX * 3.0) / 4.0);
+    CGFloat cellH = floor((H - padTop - padBottom - gapY) / 2.0);
+
+    NSArray<UIView *> *cells = _themePickerView.subviews;
+    for (NSUInteger i = 0; i < cells.count; ++i) {
+        UIView *cell = cells[i];
+        NSUInteger row = i / 4;
+        NSUInteger col = i % 4;
+        CGFloat x = padX + col * (cellW + gapX);
+        CGFloat y = padTop + row * (cellH + gapY);
+        cell.frame = CGRectMake(x, y, cellW, cellH);
+
+        UIView *iv = [cell viewWithTag:10];
+        UILabel *titleLbl = (UILabel *)[cell viewWithTag:14];
+        if (iv) {
+            CGFloat inset = 4.5;
+            CGFloat footerH = 24.0;
+            CGFloat imgH = MAX(32.0, cellH - inset - footerH);
+            iv.frame = CGRectMake(inset, inset, MAX(20.0, cellW - inset * 2.0), imgH);
+            titleLbl.frame = CGRectMake(3.0, cellH - footerH, MAX(10.0, cellW - 6.0), footerH - 1.0);
+        } else if (titleLbl) {
+            titleLbl.frame = cell.bounds;
+        }
+    }
+}
+
+- (void)onInKeyboardThemeCellTap:(UIControl *)sender {
+    NSArray<NSString *> *ids = [QPKeyboardTheme availableThemeIdentifiers];
+    if (sender.tag < 0 || (NSUInteger)sender.tag >= ids.count) return;
+    [self keyGridPlayFeedback:_keyGrid isModifier:YES];
+    NSString *tid = ids[(NSUInteger)sender.tag];
+    [self collapseThemePicker];
+    QPSharedConfig.themeIdentifier = tid;
+    [self updateThemeAndProxyTraits];
+    [self refreshCandidateUI];
+    [self showToast:[NSString stringWithFormat:@"已切换「%@」", [QPKeyboardTheme displayNameForIdentifier:tid]]];
 }
 
 - (void)expandedViewDidTapCollapse:(QPExpandedCandidatesView *)view {

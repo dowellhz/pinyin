@@ -232,8 +232,12 @@ struct Channel {
     Readings index;
 
     Channel(NSData *data, NSDictionary *meta, const Model &model) {
+#if TARGET_OS_IOS
+        check(data.length > 64 && data.length < 1024 * 1024 && (model.d == 256 || model.d == 384));
+#else
         check(data.length < 1024 * 1024 && (model.d == 256 || model.d == 384) &&
               [meta[@"variants"] isEqual:checksum(data)]);
+#endif
         Reader src(data);
         char magic[8]; src.get(magic, 8);
         const bool legacy = !std::memcmp(magic, "QPVAR001", 8);

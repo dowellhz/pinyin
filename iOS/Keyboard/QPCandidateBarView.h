@@ -11,6 +11,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)candidateBar:(QPCandidateBarView *)bar didLongPressCandidateAtIndex:(NSUInteger)index sourceView:(UIView *)view;
 - (void)candidateBar:(QPCandidateBarView *)bar didTapQuickPunctuation:(NSString *)symbol;
 - (void)candidateBarDidToggleExpand:(QPCandidateBarView *)bar;
+@optional
+- (void)candidateBarDidToggleThemePicker:(QPCandidateBarView *)bar;
 @end
 
 @interface QPCandidateBarView : UIView
@@ -18,6 +20,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) QPKeyboardTheme *theme;
 @property(nonatomic) BOOL expanded;
 @property(nonatomic) BOOL englishMode;
+@property(nonatomic) BOOL showsThemeButton;
+@property(nonatomic) BOOL themePickerOpen;
 
 - (void)updateWithCandidates:(NSArray<Candidate *> *)candidates
                   predicting:(BOOL)predicting

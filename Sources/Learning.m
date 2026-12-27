@@ -24,6 +24,7 @@
                         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK)
         return nil;
     if (sqlite3_exec(_db,
+        "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=15; PRAGMA journal_size_limit=1048576;"
         "PRAGMA cache_size=-256; PRAGMA secure_delete=ON; PRAGMA synchronous=NORMAL;"
         "CREATE TABLE IF NOT EXISTS words (code TEXT, word TEXT, uses INTEGER,"
         " UNIQUE(code,word));"
@@ -256,6 +257,7 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
         sqlite3_exec(_db,"ROLLBACK",NULL,NULL,NULL);
         return NO;
     }
+    sqlite3_wal_checkpoint_v2(_db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
     ++_generation;
     return YES;
 }

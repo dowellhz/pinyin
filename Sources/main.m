@@ -27,10 +27,10 @@ static NSRect caretFor(id<IMKTextInput> client) {
     return caret;
 }
 
-static void modeTip(id<IMKTextInput> client) {
+static void modeTip(id<IMKTextInput> client, NSRect cachedCaret, BOOL hasCachedCaret) {
     static NSPanel *tip;
     static NSUInteger stamp;
-    NSRect caret=caretFor(client);
+    NSRect caret = hasCachedCaret ? cachedCaret : (client ? caretFor(client) : NSZeroRect);
     if (NSHeight(caret)<=0) caret.origin=NSEvent.mouseLocation;
     if (!tip) {
         tip=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,44,34)
@@ -73,6 +73,8 @@ static __weak QingInputController *owner;
 @implementation QingInputController {
     Session *_session;
     ShiftTap *_shift;
+    NSRect _caret;
+    BOOL _hasCaret;
 }
 - (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
     if ((self = [super initWithServer:server delegate:delegate client:client]))
@@ -85,7 +87,9 @@ static __weak QingInputController *owner;
         if (!controller || controller!=owner || !panel.isVisible ||
             modes.useEnglish || IsSecureEventInputEnabled() || NSEvent.pressedMouseButtons) return;
         apply();
-        [controller showCandidates:controller.client];
+        // Never query IMKTextInput attributesForCharacterIndex: out-of-band after handleEvent: returned;
+        // reuse the cached inline caret so lateRanking cannot collide with an incoming client keystroke RPC.
+        [controller showCandidates:controller.client queryCaret:NO];
     };
     _session.quickText = shortcuts;
     _shift=[ShiftTap new];
@@ -93,6 +97,8 @@ static __weak QingInputController *owner;
 }
 - (void)activateServer:(id)sender {
     [super activateServer:sender];
+    _hasCaret = NO;
+    _session.clientMarked = NO;
     [_session resetContext];
     [_session breakPhrase];
     [_shift cancel];
@@ -106,13 +112,20 @@ static __weak QingInputController *owner;
     item.target=self;
     item.state=value ? NSControlStateValueOn : NSControlStateValueOff;
 }
-- (void)changeLanguage:(id)sender {
-    if (_session.raw.length) [_session finishIn:self.client];
+- (void)changeLanguageForClient:(id<IMKTextInput>)tipClient {
+    NSRect savedCaret = _caret;
+    BOOL hadCaret = _hasCaret;
+    if (_session.raw.length) [_session finishIn:tipClient ?: self.client];
     [_session resetContext];
     [_session breakPhrase];
     [self hidePalettes];
     modes.useEnglish=!modes.useEnglish;
-    modeTip(self.client);
+    modeTip(tipClient, savedCaret, hadCaret);
+}
+- (void)changeLanguage:(id)sender {
+    (void)sender;
+    // Menu item clicks run outside handleEvent:; position near mouse without out-of-band client IPC.
+    [self changeLanguageForClient:nil];
 }
 - (void)toggleShift:(id)sender { modes.tapEnabled=!modes.tapEnabled; [_shift cancel]; }
 - (void)toggleEnglish:(id)sender {
@@ -146,10 +159,21 @@ static __weak QingInputController *owner;
 - (void)reloadVocabulary:(id)sender {
     NSError *error=nil;
     if (![engine loadVocabulary:vocabularyFile() error:&error]) {
+        NSBeep();
         NSAlert *alert=[NSAlert new];
         alert.messageText=@"未更新扩展词库";
         alert.informativeText=error.localizedDescription ?: @"请先编辑扩展词库。";
-        [alert runModal];
+        // Avoid -[NSAlert runModal] inside an LSUIElement IMKServer process so a backgrounded
+        // alert window can never trap the input method's main runloop.
+        [alert layout];
+        NSWindow *win = alert.window;
+        win.level = NSFloatingWindowLevel;
+        if (alert.buttons.firstObject) {
+            alert.buttons.firstObject.target = win;
+            alert.buttons.firstObject.action = @selector(close);
+        }
+        [win center];
+        [win makeKeyAndOrderFront:nil];
     }
 }
 - (void)toggleHistory:(id)sender {
@@ -219,6 +243,7 @@ static __weak QingInputController *owner;
 - (void)hidePalettes {
     [_session cancelRanking];
     [_session dismissPrediction];
+    _hasCaret = NO;
     if (owner == self) {
         [panel orderOut:nil];
         owner = nil;
@@ -229,7 +254,7 @@ static __weak QingInputController *owner;
     if (owner!=self || IsSecureEventInputEnabled()) return;
     NSUInteger index=[_session.items indexOfObjectIdenticalTo:sender.representedObject];
     if (index==NSNotFound || ![_session manage:index action:sender.tag]) { NSBeep(); return; }
-    [self showCandidates:self.client];
+    [self showCandidates:self.client queryCaret:NO];
 }
 
 - (NSMenu *)wordMenu:(NSInteger)index {
@@ -247,12 +272,16 @@ static __weak QingInputController *owner;
     return menu;
 }
 
-- (void)showCandidates:(id<IMKTextInput>)client {
-    if (!_session.items.count || !client) {
+- (void)showCandidates:(id<IMKTextInput>)client queryCaret:(BOOL)allowQuery {
+    if (!_session.items.count || (!client && !_hasCaret)) {
         [self hidePalettes];
         return;
     }
-    NSRect caret = caretFor(client);
+    if (allowQuery && !_hasCaret && client) {
+        _caret = caretFor(client);
+        _hasCaret = NSHeight(_caret) > 0;
+    }
+    NSRect caret = _hasCaret ? _caret : NSZeroRect;
     if (!panel) panel = [Panel new];
     if (owner != self) [owner hidePalettes];
     owner = self;
@@ -266,14 +295,17 @@ static __weak QingInputController *owner;
             [s prepareContextIn:controller.client];
             if (!s.predicting) { [controller hidePalettes]; return; }
         }
+        BOOL moved = NO;
         if (index == PreviousPage || index == NextPage) {
             [s turnPage:index == PreviousPage ? -1 : 1];
         } else if (![s choose:s.pageStart + index]) {
             return;
         } else {
             [s deliverTo:controller.client];
+            moved = s.commit.length > 0;
         }
-        [controller showCandidates:controller.client];
+        if (moved) controller->_hasCaret = NO;
+        [controller showCandidates:controller.client queryCaret:moved];
     }];
     if (_session.predicting) {
         Candidate *hint=_session.items.firstObject;
@@ -302,7 +334,7 @@ static __weak QingInputController *owner;
     }
     if (event.type==NSEventTypeFlagsChanged) {
         if (modes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
-            !_session.raw.length) [self changeLanguage:nil];
+            !_session.raw.length) [self changeLanguageForClient:sender];
         return NO;
     }
     [_shift cancel];
@@ -322,7 +354,8 @@ static __weak QingInputController *owner;
         return NO;
     }
     [_session deliverTo:sender];
-    [self showCandidates:sender];
+    if (_session.commit.length) _hasCaret = NO;
+    [self showCandidates:sender queryCaret:YES];
     return YES;
 }
 - (void)commitComposition:(id)sender {

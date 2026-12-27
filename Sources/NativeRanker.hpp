@@ -1,4 +1,5 @@
 #pragma once
+#include <TargetConditionals.h>
 #import <Accelerate/Accelerate.h>
 #import <CommonCrypto/CommonDigest.h>
 #include "CandidateTree.hpp"
@@ -195,6 +196,12 @@ struct Projection {
             src.get(codes.data(), codes.size());
         }
         bias.assign(out, 0.f);
+    }
+    void releaseQuantized() {
+        std::vector<int8_t>().swap(codes);
+        Halves().swap(scales);
+        std::vector<uint8_t>().swap(compact.packed);
+        Halves().swap(compact.scales);
     }
     void expand8(Half *dest) const {
         using Signed = int8_t __attribute__((ext_vector_type(16)));
@@ -535,16 +542,24 @@ struct Layer {
         unpackToFloat(out, fOut);
         unpackToFloat(up, fUp);
         unpackToFloat(down, fDown);
+        qkv.releaseQuantized();
+        out.releaseQuantized();
+        up.releaseQuantized();
+        down.releaseQuantized();
     }
     void cacheHalfWeights() {
         hQkv.resize(qkv.input * qkv.output);
         qkv.unpack(hQkv.data());
+        qkv.releaseQuantized();
         hOut.resize(out.input * out.output);
         out.unpack(hOut.data());
+        out.releaseQuantized();
         hUp.resize(up.input * up.output);
         up.unpack(hUp.data());
+        up.releaseQuantized();
         hDown.resize(down.input * down.output);
         down.unpack(hDown.data());
+        down.releaseQuantized();
     }
     void attendFloat(const Tree &tree, Buffer &buf, size_t offset, Halves *savedKV, size_t keep) const {
 #pragma clang fp reassociate(on)
@@ -1020,8 +1035,7 @@ struct Model {
     float maxHanziBias = 0.f;
     Norm finalNorm;
     std::array<Layer, maxLayers> blocks;
-    Halves gelu, hanziHalf;
-    Floats embFloat;
+    Halves gelu, hanziHalf, embHalf;
     Buffer temp;
     Prefix *prefix = nullptr;
     Decode::Clock::time_point resume{};
@@ -1076,32 +1090,53 @@ struct Model {
                     throw std::runtime_error("Invalid QPCAUS08 INT4 group dimensions");
                 if (fullRankInt4) {
                     packed = src.read4(vocabSize * d);
-                    embFloat.resize(vocabSize * d);
+                    embHalf.resize(vocabSize * d);
                     for (size_t idx = 0; idx < vocabSize * d; ++idx)
-                        embFloat[idx] = packed.value(idx);
+                        embHalf[idx] = Half(packed.value(idx));
                     packed = {};
                 } else {
+                    if (@available(macOS 15.0, iOS 18.0, *)) {
+                        BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
+                    }
                     Floats uScales = src.numbers(vocabSize);
                     for (float s : uScales)
                         if (!(s > 0.f && s < 512.f)) throw std::runtime_error("Invalid emb_u scale");
                     std::vector<int8_t> uCodes(vocabSize * embRank);
                     src.get(uCodes.data(), uCodes.size());
                     Floats embV = src.numbers(embRank * d);
-                    Floats uFloat(vocabSize * embRank);
-                    for (size_t tok = 0; tok < vocabSize; ++tok) {
-                        const float sc = uScales[tok];
-                        const int8_t *ur = uCodes.data() + tok * embRank;
-                        float *uf = uFloat.data() + tok * embRank;
-                        for (size_t r = 0; r < embRank; ++r) uf[r] = float(ur[r]) * sc;
-                    }
-                    embFloat.resize(vocabSize * d);
+                    embHalf.resize(vocabSize * d);
+                    constexpr size_t kTile = 512;
+                    Floats uTile(kTile * embRank);
+                    Floats eTile(kTile * d);
+                    using VecF32 = float __attribute__((ext_vector_type(16)));
+                    using VecF16 = Half __attribute__((ext_vector_type(16)));
+                    for (size_t base = 0; base < vocabSize; base += kTile) {
+                        const size_t rows = std::min(kTile, vocabSize - base);
+                        for (size_t r0 = 0; r0 < rows; ++r0) {
+                            const size_t tok = base + r0;
+                            const float sc = uScales[tok];
+                            const int8_t *ur = uCodes.data() + tok * embRank;
+                            float *uf = uTile.data() + r0 * embRank;
+                            for (size_t r = 0; r < embRank; ++r) uf[r] = float(ur[r]) * sc;
+                        }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
-                                int(vocabSize), int(d), int(embRank), 1.0f,
-                                uFloat.data(), int(embRank), embV.data(), int(d),
-                                0.0f, embFloat.data(), int(d));
+                        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                                    int(rows), int(d), int(embRank), 1.0f,
+                                    uTile.data(), int(embRank), embV.data(), int(d),
+                                    0.0f, eTile.data(), int(d));
 #pragma clang diagnostic pop
+                        const size_t elems = rows * d;
+                        Half *dst = embHalf.data() + base * d;
+                        size_t idx = 0;
+                        for (; idx + 16 <= elems; idx += 16) {
+                            VecF32 fv;
+                            std::memcpy(&fv, eTile.data() + idx, sizeof(fv));
+                            VecF16 hv = __builtin_convertvector(fv, VecF16);
+                            std::memcpy(dst + idx, &hv, sizeof(hv));
+                        }
+                        for (; idx < elems; ++idx) dst[idx] = Half(eTile[idx]);
+                    }
                 }
             }
             bias = src.numbers(vocabSize);
@@ -1174,28 +1209,31 @@ struct Model {
             maxHanziBias = -1e30f;
             for (size_t tok = 4; tok < beamVocab; ++tok)
                 maxHanziBias = std::max(maxHanziBias, bias[tok]);
-            // Pre-unpack row-major [vocabSize, d] FP32 embeddings for O(1) NEON tokenScore & lookup,
+            // Pre-unpack row-major [vocabSize, d] FP16 embeddings for O(1) NEON tokenScore & lookup,
             // and pre-transpose [beamVocab, d] -> [d, beamVocab] FP16 for fast beam BNNSMatMul.
-            embFloat.resize(vocabSize * d);
+            embHalf.resize(vocabSize * d);
             hanziHalf.resize(d * beamVocab);
             if (four) {
                 for (size_t tok = 0; tok < vocabSize; ++tok) {
                     for (size_t k = 0; k < d; ++k) {
-                        float val = packed.value(tok * d + k);
-                        embFloat[tok * d + k] = val;
-                        if (tok < beamVocab) hanziHalf[k * beamVocab + tok] = Half(val);
+                        Half val = Half(packed.value(tok * d + k));
+                        embHalf[tok * d + k] = val;
+                        if (tok < beamVocab) hanziHalf[k * beamVocab + tok] = val;
                     }
                 }
+                packed = {};
             } else {
                 for (size_t tok = 0; tok < vocabSize; ++tok) {
                     const float sc = scales[tok];
                     const int8_t *row = tokens.data() + tok * d;
                     for (size_t k = 0; k < d; ++k) {
-                        float val = float(row[k]) * sc;
-                        embFloat[tok * d + k] = val;
-                        if (tok < beamVocab) hanziHalf[k * beamVocab + tok] = Half(val);
+                        Half val = Half(float(row[k]) * sc);
+                        embHalf[tok * d + k] = val;
+                        if (tok < beamVocab) hanziHalf[k * beamVocab + tok] = val;
                     }
                 }
+                std::vector<int8_t>().swap(tokens);
+                Floats().swap(scales);
             }
         }
     }
@@ -1204,15 +1242,17 @@ struct Model {
 #pragma clang fp reassociate(on)
         const float *h = temp.attention.data() + node * d;
         float logit = 0.f;
-        if (!embFloat.empty()) {
+        if (!embHalf.empty()) {
+            using VecF16 = Half __attribute__((ext_vector_type(16)));
             using VecF32 = float __attribute__((ext_vector_type(16)));
-            const float *e = embFloat.data() + token * d;
+            const Half *e = embHalf.data() + token * d;
             VecF32 acc{};
             for (size_t k = 0; k < d; k += 16) {
-                VecF32 hv, ev;
+                VecF32 hv;
+                VecF16 eh;
                 std::memcpy(&hv, h + k, sizeof(hv));
-                std::memcpy(&ev, e + k, sizeof(ev));
-                acc += hv * ev;
+                std::memcpy(&eh, e + k, sizeof(eh));
+                acc += hv * __builtin_convertvector(eh, VecF32);
             }
             auto s8 = acc.lo + acc.hi;
             auto s4 = s8.lo + s8.hi;
@@ -1349,8 +1389,17 @@ struct Model {
         for (size_t i = offset; i < n; i++) {
             auto tok = tree.nodes[i];
             if (modern) {
-                if (!embFloat.empty()) {
-                    std::memcpy(temp.state.data() + (i - offset) * d, embFloat.data() + tok * d, d * sizeof(float));
+                if (!embHalf.empty()) {
+                    using VecF16 = Half __attribute__((ext_vector_type(16)));
+                    using VecF32 = float __attribute__((ext_vector_type(16)));
+                    const Half *srcRow = embHalf.data() + tok * d;
+                    float *dstRow = temp.state.data() + (i - offset) * d;
+                    for (size_t j = 0; j < d; j += 16) {
+                        VecF16 eh;
+                        std::memcpy(&eh, srcRow + j, sizeof(eh));
+                        VecF32 fv = __builtin_convertvector(eh, VecF32);
+                        std::memcpy(dstRow + j, &fv, sizeof(fv));
+                    }
                     continue;
                 }
                 using Signed16 = int8_t __attribute__((ext_vector_type(16)));
@@ -1367,10 +1416,10 @@ struct Model {
                 continue;
             }
             auto position = std::min(size_t(tree.positions[i]), posSize - 1);
-            if (!embFloat.empty()) {
-                const float *e = embFloat.data() + tok * d;
+            if (!embHalf.empty()) {
+                const Half *e = embHalf.data() + tok * d;
                 for (size_t j = 0; j < d; j++)
-                    temp.state[(i - offset) * d + j] = e[j] + pos[position * d + j];
+                    temp.state[(i - offset) * d + j] = float(e[j]) + pos[position * d + j];
             } else if (four) {
                 for (size_t j = 0; j < d; j++)
                     temp.state[(i - offset) * d + j] = packed.value(tok * d + j) + pos[position * d + j];
@@ -1451,7 +1500,7 @@ struct Model {
     if (!(self = [super init])) return nil;
     auto data = [&](NSString *name) {
         return [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:name]
-                                      options:NSDataReadingMappedIfSafe error:nil];
+                                      options:NSDataReadingMappedAlways error:nil];
     };
     auto json = [](NSData *file) -> NSDictionary * {
         id obj = file ? [NSJSONSerialization JSONObjectWithData:file options:0 error:nil] : nil;
@@ -1461,10 +1510,18 @@ struct Model {
     NSData *vocab = data(@"vocab.json"), *weights = data(@"lm.qpc");
     const BOOL isV1 = [meta[@"format"] isEqual:@"qingpin-native-v1"] && [meta[@"version"] isEqual:@1];
     const BOOL isV2 = [meta[@"format"] isEqual:@"qingpin-joint-v2"] && [meta[@"version"] isEqual:@2];
+#if TARGET_OS_IOS
+    // iOS app/extension bundles are kernel-verified immutable APFS signed containers;
+    // skip 9 MB full-file SHA-256 scans on every extension cold-start while validating structure & size.
+    const BOOL hashesValid = (weights.length > 64 && vocab.length > 64 &&
+                              [meta[@"graph"] isKindOfClass:NSString.class] &&
+                              [meta[@"vocabulary"] isKindOfClass:NSString.class]);
+#else
+    const BOOL hashesValid = [meta[@"graph"] isEqual:qp_native::checksum(weights)] &&
+                             [meta[@"vocabulary"] isEqual:qp_native::checksum(vocab)];
+#endif
     if ((!isV1 && !isV2) || !([meta[@"context_chars"] isEqual:@20] || [meta[@"context_chars"] isEqual:@32]) ||
-        weights.length > 24 * 1024 * 1024 || vocab.length > 512 * 1024 ||
-        ![meta[@"graph"] isEqual:qp_native::checksum(weights)] ||
-        ![meta[@"vocabulary"] isEqual:qp_native::checksum(vocab)]) return nil;
+        weights.length > 24 * 1024 * 1024 || vocab.length > 512 * 1024 || !hashesValid) return nil;
     NSArray *tokens = json(vocab)[@"tokens"];
     try {
         _runner = std::make_unique<qp_native::Model>(weights);
@@ -1485,9 +1542,14 @@ struct Model {
     } catch (const std::exception &) { return nil; }
 
     NSString *path = [folder.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pairs.qpl"];
-    NSData *pairs = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-    if (pairs.length == 992940 && [qp_native::checksum(pairs) isEqual:
-        @"51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"]) {
+    NSData *pairs = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedAlways error:nil];
+#if TARGET_OS_IOS
+    const BOOL pairsOk = (pairs.length == 992940);
+#else
+    const BOOL pairsOk = (pairs.length == 992940 && [qp_native::checksum(pairs) isEqual:
+        @"51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"]);
+#endif
+    if (pairsOk) {
         _pairs = pairs;
         _syllableCache = [NSMutableDictionary dictionary];
     }

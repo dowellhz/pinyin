@@ -1,6 +1,49 @@
 #import "QPKeyboardTheme.h"
 #import "QPSharedConfig.h"
 #import <ImageIO/ImageIO.h>
+#import <objc/runtime.h>
+
+@interface QPSlicedCaps : NSObject {
+@public
+    CGImageRef leftCG;
+    CGImageRef midCG;
+    CGImageRef rightCG;
+    CGFloat capFrac;
+}
+@end
+
+@implementation QPSlicedCaps
+- (void)dealloc {
+    if (leftCG) CGImageRelease(leftCG);
+    if (midCG) CGImageRelease(midCG);
+    if (rightCG) CGImageRelease(rightCG);
+}
+@end
+
+static const void *kQPSlicedCapsKey = &kQPSlicedCapsKey;
+
+static QPSlicedCaps *cachedSlicesForImage(UIImage *img) {
+    if (!img) return nil;
+    QPSlicedCaps *caps = objc_getAssociatedObject(img, kQPSlicedCapsKey);
+    if (caps) return caps;
+    CGImageRef cg = img.CGImage;
+    if (!cg) return nil;
+    CGFloat pxW = (CGFloat)CGImageGetWidth(cg);
+    CGFloat pxH = (CGFloat)CGImageGetHeight(cg);
+    if (pxW < 4.0 || pxH < 2.0) return nil;
+
+    CGFloat leftPx = round(pxW * 0.35);
+    CGFloat rightPx = round(pxW * 0.35);
+    CGFloat midPx = MAX(1.0, pxW - leftPx - rightPx);
+
+    caps = [QPSlicedCaps new];
+    caps->capFrac = leftPx / pxW;
+    caps->leftCG = CGImageCreateWithImageInRect(cg, CGRectMake(0, 0, leftPx, pxH));
+    caps->midCG = CGImageCreateWithImageInRect(cg, CGRectMake(leftPx, 0, midPx, pxH));
+    caps->rightCG = CGImageCreateWithImageInRect(cg, CGRectMake(pxW - rightPx, 0, rightPx, pxH));
+    objc_setAssociatedObject(img, kQPSlicedCapsKey, caps, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return caps;
+}
 
 static UIColor *rgbHex(uint32_t hex, CGFloat alpha) {
     return [UIColor colorWithRed:((hex >> 16) & 0xFF) / 255.0
@@ -123,14 +166,14 @@ static void drawHorizontalThreeSlice(CGContextRef ctx, UIImage *img, CGRect dst,
         return;
     }
 
-    // Sub-image 3-slice: avoids large virtual resampled buffers in CoreGraphics RIPImageCache
-    // while keeping left 35% and right 35% end-caps (including Washi folded corner) unstretched.
-    CGFloat leftPx = round(pxW * 0.35);
-    CGFloat rightPx = round(pxW * 0.35);
-    CGFloat midPx = MAX(1.0, pxW - leftPx - rightPx);
-    CGFloat capFrac = leftPx / pxW;
-
-    CGFloat capW = MIN(CGRectGetWidth(dst) * 0.45, naturalW * capFrac);
+    // Reuse pre-sliced 3-cap sub-images attached to UIImage: zero per-frame CGImageCreateWithImageInRect
+    // allocations while keeping left/right 35% end-caps (including Washi folded corner) unstretched.
+    QPSlicedCaps *caps = cachedSlicesForImage(img);
+    if (!caps) {
+        drawCGImageInUIKitRect(ctx, cg, dst);
+        return;
+    }
+    CGFloat capW = MIN(CGRectGetWidth(dst) * 0.45, naturalW * caps->capFrac);
     CGFloat x0 = CGRectGetMinX(dst);
     CGFloat x3 = CGRectGetMaxX(dst);
     CGFloat x1 = alignToDevicePixelX(ctx, x0 + capW);
@@ -138,21 +181,14 @@ static void drawHorizontalThreeSlice(CGContextRef ctx, UIImage *img, CGRect dst,
     CGFloat y = CGRectGetMinY(dst);
     CGFloat h = CGRectGetHeight(dst);
 
-    CGImageRef leftCG = CGImageCreateWithImageInRect(cg, CGRectMake(0, 0, leftPx, pxH));
-    CGImageRef midCG = CGImageCreateWithImageInRect(cg, CGRectMake(leftPx, 0, midPx, pxH));
-    CGImageRef rightCG = CGImageCreateWithImageInRect(cg, CGRectMake(pxW - rightPx, 0, rightPx, pxH));
-
-    if (leftCG) {
-        drawCGImageInUIKitRect(ctx, leftCG, CGRectMake(x0, y, MAX(1.0, x1 - x0), h));
-        CGImageRelease(leftCG);
+    if (caps->leftCG) {
+        drawCGImageInUIKitRect(ctx, caps->leftCG, CGRectMake(x0, y, MAX(1.0, x1 - x0), h));
     }
-    if (midCG && x2 > x1) {
-        drawCGImageInUIKitRect(ctx, midCG, CGRectMake(x1, y, x2 - x1, h));
-        CGImageRelease(midCG);
+    if (caps->midCG && x2 > x1) {
+        drawCGImageInUIKitRect(ctx, caps->midCG, CGRectMake(x1, y, x2 - x1, h));
     }
-    if (rightCG) {
-        drawCGImageInUIKitRect(ctx, rightCG, CGRectMake(x2, y, MAX(1.0, x3 - x2), h));
-        CGImageRelease(rightCG);
+    if (caps->rightCG) {
+        drawCGImageInUIKitRect(ctx, caps->rightCG, CGRectMake(x2, y, MAX(1.0, x3 - x2), h));
     }
 }
 

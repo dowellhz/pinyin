@@ -123,6 +123,8 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     CGFloat _trackpadAnchorX;
     NSTimeInterval _lastShiftTap;
     CGSize _lastLayoutSize;
+    NSArray *_cachedAccessibilityElements;
+    NSMutableDictionary<NSString *, UIImage *> *_symbolImageCache;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -137,6 +139,7 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
         _initialTouchKeys = [NSMapTable weakToStrongObjectsMapTable];
         _touchStartPoints = [NSMapTable weakToStrongObjectsMapTable];
         _swipedUpTouches = [NSMutableSet set];
+        _symbolImageCache = [NSMutableDictionary dictionary];
 
         _globeButton = [UIButton buttonWithType:UIButtonTypeCustom];
         _globeButton.backgroundColor = UIColor.clearColor;
@@ -164,7 +167,21 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     if (_theme == theme) return;
     _theme = theme;
     _callout.theme = theme;
+    [_symbolImageCache removeAllObjects];
     [self setNeedsDisplay];
+}
+
+- (void)invalidateKeyAtIndex:(NSInteger)idx {
+    if (idx == NSNotFound || idx < 0 || idx >= (NSInteger)_keys.count) return;
+    [self setNeedsDisplayInRect:CGRectInset(_keys[(NSUInteger)idx].frame, -3.5, -4.5)];
+}
+
+- (void)setHighlightedKeyIndex:(NSInteger)nextIdx {
+    if (_highlightedIndex == nextIdx) return;
+    NSInteger prev = _highlightedIndex;
+    _highlightedIndex = nextIdx;
+    [self invalidateKeyAtIndex:prev];
+    [self invalidateKeyAtIndex:nextIdx];
 }
 
 - (void)setEnglishMode:(BOOL)englishMode {
@@ -435,13 +452,14 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
 
     _keys = all;
     _rowIndices = rows;
-    [self rebuildAccessibilityElements];
+    _cachedAccessibilityElements = nil;
     [self setNeedsDisplay];
 }
 
 - (BOOL)isAccessibilityElement { return NO; }
 
-- (void)rebuildAccessibilityElements {
+- (NSArray *)accessibilityElements {
+    if (_cachedAccessibilityElements) return _cachedAccessibilityElements;
     NSMutableArray<UIAccessibilityElement *> *els = [NSMutableArray arrayWithCapacity:_keys.count];
     for (QPKeySpec *k in _keys) {
         if (k.kind == QPKeyGlobe) continue;
@@ -487,7 +505,8 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         [els addObject:el];
     }
     if (!_globeButton.hidden) [els addObject:(id)_globeButton];
-    self.accessibilityElements = els;
+    _cachedAccessibilityElements = els;
+    return _cachedAccessibilityElements;
 }
 
 - (void)onGlobeEvent:(UIButton *)sender forEvent:(UIEvent *)event {
@@ -498,13 +517,11 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     }
     if (touch) {
         if (touch.phase == UITouchPhaseBegan) {
-            _highlightedIndex = globeIdx;
+            [self setHighlightedKeyIndex:globeIdx];
             [self.delegate keyGridPlayFeedback:self isModifier:YES];
-            [self setNeedsDisplay];
         } else if (touch.phase == UITouchPhaseEnded || touch.phase == UITouchPhaseCancelled) {
             if (_highlightedIndex == globeIdx) {
-                _highlightedIndex = NSNotFound;
-                [self setNeedsDisplay];
+                [self setHighlightedKeyIndex:NSNotFound];
             }
         }
     }
@@ -768,8 +785,9 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
 
     for (NSUInteger i = 0; i < _keys.count; ++i) {
         QPKeySpec *k = _keys[i];
-        BOOL active = ((NSInteger)i == _highlightedIndex);
         CGRect f = k.frame;
+        if (!CGRectIsEmpty(rect) && !CGRectIntersectsRect(rect, CGRectInset(f, -3.5, -4.5))) continue;
+        BOOL active = ((NSInteger)i == _highlightedIndex);
 
         UIColor *fg = _theme.keyTextColor;
         BOOL isConfirm = (k.kind == QPKeyReturn);
@@ -855,12 +873,16 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
         if (k.symbolName.length) {
             NSString *sym = k.symbolName;
             if (k.kind == QPKeyBackspace && active) sym = @"delete.left.fill";
-            CGFloat ptSize = (k.kind == QPKeyGlobe) ? 18.5 : 18.5;
-            UIFontWeight symWeight = (k.kind == QPKeyBackspace) ? UIFontWeightLight : UIFontWeightRegular;
-            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:ptSize
-                                                                                              weight:symWeight];
-            UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithTintColor:fg
-                                                                                      renderingMode:UIImageRenderingModeAlwaysOriginal];
+            NSString *cacheKey = [NSString stringWithFormat:@"%@|%d|%p", sym, (int)k.kind, (__bridge void *)fg];
+            UIImage *img = _symbolImageCache[cacheKey];
+            if (!img) {
+                UIFontWeight symWeight = (k.kind == QPKeyBackspace) ? UIFontWeightLight : UIFontWeightRegular;
+                UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18.5
+                                                                                                  weight:symWeight];
+                img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithTintColor:fg
+                                                                                 renderingMode:UIImageRenderingModeAlwaysOriginal];
+                if (img) _symbolImageCache[cacheKey] = img;
+            }
             if (img) {
                 CGSize sz = img.size;
                 [img drawInRect:CGRectMake(CGRectGetMidX(f) - sz.width * 0.5,
@@ -1100,7 +1122,7 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
         [_initialTouchKeys setObject:@(idx) forKey:touch];
         [_touchStartPoints setObject:[NSValue valueWithCGPoint:pt] forKey:touch];
         [_swipedUpTouches removeObject:touch];
-        _highlightedIndex = idx;
+        [self setHighlightedKeyIndex:idx];
         QPKeySpec *k = _keys[(NSUInteger)idx];
         [self.delegate keyGridPlayFeedback:self isModifier:(k.kind != QPKeyCharacter)];
 
@@ -1115,7 +1137,6 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
             [self startReturnHold];
         }
         [self updateCalloutForIndex:idx];
-        [self setNeedsDisplay];
     }
 }
 
@@ -1158,18 +1179,16 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
             CGFloat dy = pt.y - startPt.y;
             if (dy <= -15.0 && fabs(dx) <= fabs(dy) * 1.2 && pt.y > -95.0) {
                 [_activeTouches setObject:initNum forKey:touch];
-                _highlightedIndex = initNum.integerValue;
+                [self setHighlightedKeyIndex:initNum.integerValue];
                 if (![_swipedUpTouches containsObject:touch]) {
                     [_swipedUpTouches addObject:touch];
                     [self.delegate keyGridPlayFeedback:self isModifier:YES];
                 }
                 [self updateCalloutForIndex:initNum.integerValue overrideText:initKey.swipeUpOutput];
-                [self setNeedsDisplay];
                 continue;
             } else if ([_swipedUpTouches containsObject:touch] && dy > -10.0) {
                 [_swipedUpTouches removeObject:touch];
                 [self updateCalloutForIndex:initNum.integerValue overrideText:nil];
-                [self setNeedsDisplay];
             }
         }
 
@@ -1191,9 +1210,8 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
             [_touchStartPoints removeObjectForKey:touch];
             [_swipedUpTouches removeObject:touch];
             [self stopReturnHoldTimer];
-            _highlightedIndex = NSNotFound;
+            [self setHighlightedKeyIndex:NSNotFound];
             _callout.hidden = YES;
-            [self setNeedsDisplay];
             continue;
         }
         if (idx != NSNotFound && idx != tracked.integerValue) {
@@ -1201,15 +1219,15 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
             [self stopReturnHoldTimer];
             [_swipedUpTouches removeObject:touch];
             [_activeTouches setObject:@(idx) forKey:touch];
-            _highlightedIndex = idx;
+            [self setHighlightedKeyIndex:idx];
             [self updateCalloutForIndex:idx];
-            [self setNeedsDisplay];
         }
     }
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    BOOL exitedTrackpad = NO;
     for (UITouch *touch in touches) {
         NSNumber *tracked = [_activeTouches objectForKey:touch];
         NSNumber *initNum = [_initialTouchKeys objectForKey:touch];
@@ -1233,13 +1251,16 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
         _backspaceSwipeCleared = NO;
         if (_trackpadActive) {
             _trackpadActive = NO;
+            exitedTrackpad = YES;
         }
     }
     if (_activeTouches.count == 0) {
-        _highlightedIndex = NSNotFound;
+        [self setHighlightedKeyIndex:NSNotFound];
         _callout.hidden = YES;
     }
-    [self setNeedsDisplay];
+    if (exitedTrackpad) {
+        [self setNeedsDisplay];
+    }
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {

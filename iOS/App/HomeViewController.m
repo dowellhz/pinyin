@@ -1,6 +1,7 @@
 #import "HomeViewController.h"
 #import "QPSharedConfig.h"
 #import "QPKeyboardTheme.h"
+#import <CoreFoundation/CoreFoundation.h>
 
 static UIColor *QPHex(uint32_t hex) {
     return [UIColor colorWithRed:((hex >> 16) & 0xFF) / 255.0
@@ -702,8 +703,29 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
                                            selector:@selector(refreshKeyboardStatus)
                                                name:UITextInputCurrentInputModeDidChangeNotification
                                              object:nil];
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    (__bridge const void *)self,
+                                    onHomeDarwinThemeNotification,
+                                    (__bridge CFStringRef)QPDarwinThemeChangedNotification,
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
     _keyboardEnabled = [self detectKeyboardEnabled];
     [self rebuildLayout];
+}
+
+static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
+                                          void *observer,
+                                          CFNotificationName name,
+                                          const void *object,
+                                          CFDictionaryRef userInfo) {
+    (void)center; (void)name; (void)object; (void)userInfo;
+    HomeViewController *vc = (__bridge HomeViewController *)observer;
+    if (!vc) return;
+    dispatch_block_t work = ^{
+        [vc refreshThemeCardSelectionInPlace:NO];
+    };
+    if (NSThread.isMainThread) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -733,6 +755,10 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                       (__bridge const void *)self,
+                                       (__bridge CFStringRef)QPDarwinThemeChangedNotification,
+                                       NULL);
 }
 
 - (BOOL)detectKeyboardEnabled {
@@ -775,6 +801,7 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
         [self rebuildLayout];
         return;
     }
+    [self refreshThemeCardSelectionInPlace:NO];
     if (enabled == _keyboardEnabled) return;
     _keyboardEnabled = enabled;
     [self applyStatusIndicatorState];

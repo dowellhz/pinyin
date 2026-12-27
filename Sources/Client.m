@@ -18,6 +18,7 @@ static NSRange selection(id<IMKTextInput> client) {
 - (void)deliverTo:(id<IMKTextInput>)client {
     NSString *commit = self.commit;
     NSString *pending = self.preedit;
+    BOOL wasMarked = self.clientMarked;
     if (commit.length) {
         BOOL secure = IsSecureEventInputEnabled();
         BOOL learn = self.learning && !self.learning.paused && !secure;
@@ -25,9 +26,12 @@ static NSRange selection(id<IMKTextInput> client) {
         NSUInteger location = NSNotFound;
         if (learn || (smart && !self.terminal)) {
             @try {
-                NSRange marked = client.markedRange;
-                if (marked.length) location = marked.location;
-                else if (smart && !self.terminal && commit.length==1 && [@"，。？！：；、" containsString:commit]) {
+                if (wasMarked) {
+                    NSRange marked = client.markedRange;
+                    if (marked.length) location = marked.location;
+                }
+                if (location==NSNotFound && smart && !self.terminal && commit.length==1 &&
+                    [@" ，。？！：；、" containsString:commit]) {
                     NSRange cursor=client.selectedRange;
                     if (!cursor.length) location=cursor.location;
                 }
@@ -36,6 +40,7 @@ static NSRange selection(id<IMKTextInput> client) {
             }
         }
         [client insertText:commit replacementRange:current];
+        self.clientMarked = NO;
         if (!smart) [self resetContext];
         else if (self.terminal || location==NSNotFound) {
             // A terminal may count display cells, always return zero, or omit
@@ -53,15 +58,20 @@ static NSRange selection(id<IMKTextInput> client) {
         else [self breakPhrase];
     }
     // Keep the remaining pinyin marked after a partial selection. Empty marked
-    // text is needed on Esc and when Backspace deletes the last character.
-    if (pending.length || !commit.length) {
+    // text is needed on Esc and when Backspace deletes the last character, but
+    // never emit a spurious empty setMarkedText when no inline mark was active.
+    if (pending.length || (!commit.length && wasMarked)) {
         [client setMarkedText:pending selectionRange:self.preeditSelection
               replacementRange:current];
+        self.clientMarked = pending.length > 0;
     }
 }
 - (void)finishIn:(id<IMKTextInput>)client {
     NSString *pending = self.preedit;
+    BOOL wasMarked = self.clientMarked;
     [self clear];
+    self.clientMarked = NO;
     if (pending.length) [client insertText:pending replacementRange:current];
+    else if (wasMarked) [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:current];
 }
 @end

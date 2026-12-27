@@ -15,18 +15,23 @@ static NSString *const kKeyboardTheme = @"KeyboardTheme";
 
 @implementation QPSharedConfig
 
-+ (NSUserDefaults *)sharedDefaults {
-    static NSUserDefaults *defaults;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
++ (nullable NSUserDefaults *)groupDefaultsIfAvailable {
+    static NSUserDefaults *sGroupDefaults = nil;
+    if (sGroupDefaults) return sGroupDefaults;
+    @synchronized(self) {
+        if (sGroupDefaults) return sGroupDefaults;
         NSFileManager *fm = NSFileManager.defaultManager;
         NSURL *groupURL = [fm containerURLForSecurityApplicationGroupIdentifier:QPAppGroupIdentifier];
         if (groupURL && [fm isWritableFileAtPath:groupURL.path]) {
-            defaults = [[NSUserDefaults alloc] initWithSuiteName:QPAppGroupIdentifier];
+            sGroupDefaults = [[NSUserDefaults alloc] initWithSuiteName:QPAppGroupIdentifier];
         }
-        if (!defaults) defaults = NSUserDefaults.standardUserDefaults;
-    });
-    return defaults;
+        return sGroupDefaults;
+    }
+}
+
++ (NSUserDefaults *)sharedDefaults {
+    NSUserDefaults *grp = [self groupDefaultsIfAvailable];
+    return grp ?: NSUserDefaults.standardUserDefaults;
 }
 
 + (BOOL)smartRankingEnabled {
@@ -80,7 +85,6 @@ static NSString *const kKeyboardTheme = @"KeyboardTheme";
     NSString *norm = value.length ? value : @"default";
     if ([norm isEqualToString:self.themeIdentifier]) return;
     [self.sharedDefaults setObject:norm forKey:kKeyboardTheme];
-    [self.sharedDefaults synchronize];
     [NSNotificationCenter.defaultCenter postNotificationName:QPThemeDidChangeNotification object:norm];
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)QPDarwinThemeChangedNotification,

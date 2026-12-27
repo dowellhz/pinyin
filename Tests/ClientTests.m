@@ -6,8 +6,14 @@
 @interface Document : NSObject
 @property(nonatomic, copy) NSString *marked;
 @property(nonatomic, copy) NSString *text;
+@property(nonatomic) NSUInteger setMarkedCalls;
+@property(nonatomic) NSUInteger markedRangeCalls;
 @end
 @implementation Document
+- (NSRange)markedRange {
+    ++_markedRangeCalls;
+    return self.marked.length ? NSMakeRange(self.text.length, self.marked.length) : NSMakeRange(NSNotFound, 0);
+}
 - (void)insertText:(NSString *)text replacementRange:(NSRange)range {
     assert(range.location == NSNotFound && text.length > 0);
     self.marked = @"";
@@ -16,6 +22,7 @@
 - (void)setMarkedText:(NSString *)text selectionRange:(NSRange)selection replacementRange:(NSRange)range {
     assert(range.location == NSNotFound);
     assert(selection.location == text.length && selection.length == 0);
+    ++_setMarkedCalls;
     self.marked = text;
 }
 @end
@@ -73,6 +80,16 @@ static void checkComposition(Engine *engine) {
     NSString *before = doc.text;
     type(s, doc, @"b");
     assert(doc.text.length > before.length && [doc.marked isEqual:@"b"]);
+    assert([s key:kVK_Escape characters:@"" flags:0]);
+    [s deliverTo:client];
+    assert(!doc.marked.length && !s.clientMarked);
+    // Direct punctuation when idle (no active markedText) must NOT query markedRange or emit empty setMarkedText!
+    s.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+    NSUInteger prevSetMarked = doc.setMarkedCalls;
+    NSUInteger prevMarkedRange = doc.markedRangeCalls;
+    type(s, doc, @",");
+    assert([doc.text hasSuffix:@"，"]);
+    assert(doc.setMarkedCalls == prevSetMarked && doc.markedRangeCalls == prevMarkedRange);
 }
 
 static void checkLayout(void) {

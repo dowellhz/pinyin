@@ -10,7 +10,7 @@ namespace qp_variant {
 inline std::unique_ptr<Channel> load(NSString *folder, Model &model) {
     auto read = [&](NSString *name) {
         return [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:name]
-                                      options:NSDataReadingMappedIfSafe error:nil];
+                                      options:NSDataReadingMappedAlways error:nil];
     };
     NSData *data = read(@"variants.qpv");
     if (!data || data.length > 1024 * 1024) return {};

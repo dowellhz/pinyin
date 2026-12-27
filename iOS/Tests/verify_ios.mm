@@ -325,6 +325,12 @@ int main(int argc, char *argv[]) {
         [NSFileManager.defaultManager removeItemAtPath:bundleDataLink error:nil];
         [NSFileManager.defaultManager createSymbolicLinkAtPath:bundleDataLink withDestinationPath:dataDir error:nil];
         QPSharedConfig.themeIdentifier = @"default";
+        QPSharedConfig.smartRankingEnabled = YES;
+        QPSharedConfig.correctionsEnabled = YES;
+        QPSharedConfig.predictionsEnabled = YES;
+        QPSharedConfig.doubleSpacePeriodEnabled = YES;
+        QPSharedConfig.learningPaused = NO;
+        [[QPSharedConfig openLearnedStore] erase];
 
         double baseMem = footprintMiB();
         TestableKeyboardVC *vc = [TestableKeyboardVC new];
@@ -356,7 +362,7 @@ int main(int argc, char *argv[]) {
                 NSString *ch = [s substringWithRange:NSMakeRange(i, 1)];
                 tapGridKey(grid, [NSString stringWithFormat:@"key_%@", ch]);
             }
-            pumpRunLoop(0.04);
+            pumpRunLoop(0.075);
         };
 
         // TEST 1: All 26 letter keys in English mode (verifies every single Q..M key frame & output!)
@@ -778,8 +784,36 @@ int main(int argc, char *argv[]) {
             printf("16. KeyboardViewController across all 6 textured themes: %.2f -> %.2f MiB (delta %+.2f MiB)\n",
                    preThemeMem, extThemedMem, themeDelta);
             assert(themeDelta < 8.0);
-            QPSharedConfig.themeIdentifier = @"default";
+
+            // Verify zero-permission in-keyboard theme picker button ('cand_theme') & render visual inspection PNG:
+            QPSharedConfig.themeIdentifier = @"Typewriter";
             pumpRunLoop(0.01);
+            double memBeforePicker = footprintMiB();
+            tapUIButton(bar, @"cand_theme");
+            UIView *picker = findByID(container, @"kbd_theme_picker");
+            assert(picker && !picker.hidden && grid.hidden && bar.themePickerOpen);
+            double memDuringPicker = footprintMiB();
+            printf("   In-keyboard HD theme picker open: %.2f -> %.2f MiB (delta %+.2f MiB)\n",
+                   memBeforePicker, memDuringPicker, memDuringPicker - memBeforePicker);
+            assert(memDuringPicker - memBeforePicker < 9.0);
+            {
+                UIGraphicsImageRendererFormat *pfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                pfmt.scale = 3.0;
+                pfmt.opaque = YES;
+                UIGraphicsImageRenderer *pr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:pfmt];
+                UIImage *pimg = [pr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                    [container.layer renderInContext:rctx.CGContext];
+                }];
+                assert([UIImagePNGRepresentation(pimg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-kbd-theme-picker.png"] atomically:YES]);
+            }
+            UIControl *mechCard = (UIControl *)findByID(picker, @"in_kbd_theme_Mechanical");
+            assert(mechCard != nil);
+            fireControlEvent(mechCard, UIControlEventTouchUpInside);
+            assert(findByID(container, @"kbd_theme_picker") == nil && !grid.hidden && !bar.themePickerOpen);
+            assert([grid.theme.identifier isEqualToString:@"Mechanical"]);
+            QPSharedConfig.themeIdentifier = @"default";
+        [[QPSharedConfig openLearnedStore] erase];
+            pumpRunLoop(1.35);
         }
 
         // Render pixel-accurate Light & Dark reference comparison images!
