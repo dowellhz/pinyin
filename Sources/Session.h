@@ -9,7 +9,6 @@
 @optional
 @property(nonatomic, readonly) BOOL predicting;
 @property(nonatomic, readonly) BOOL expanded;
-@property(nonatomic, readonly) NSString *previewText;
 @property(nonatomic, readonly) NSString *syllableLabel;
 @end
 

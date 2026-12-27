@@ -23,6 +23,6 @@ for backend in "${backends[@]}"; do
   opts=(-Os -isystem "$ort/include")
   if [[ "$backend" == native ]]; then opts=(-DQP_NATIVE_ONLY -O3 -fno-math-errno); fi
   clang++ "${flags[@]}" "${opts[@]}" -std=c++17 -c Training/solo/typing.mm -o "$d/typing-$backend.o"
-  clang "${flags[@]}" -Os Sources/{English,Engine,Session,Learning,QuickText,WritingTask}.m "$d/typing-$backend.o" \
+  clang "${flags[@]}" -Os Sources/{English,Engine,Session,Learning,QuickText}.m "$d/typing-$backend.o" \
       -lc++ -framework Cocoa -framework Accelerate -framework Carbon -lsqlite3 -o "$d/typing-$backend"
 done

@@ -1,8 +1,8 @@
 #import <InputMethodKit/InputMethodKit.h>
+#import "Client.h"
 #import "Panel.h"
 #import "InputModes.h"
 #import "Install.h"
-#import "AssistantBar.h"
 #import <Carbon/Carbon.h>
 #import <mach/mach.h>
 
@@ -73,7 +73,6 @@ static __weak QingInputController *owner;
 @implementation QingInputController {
     Session *_session;
     ShiftTap *_shift;
-    AssistantBar *_assistant;
 }
 - (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
     if ((self = [super initWithServer:server delegate:delegate client:client]))
@@ -83,7 +82,7 @@ static __weak QingInputController *owner;
     __weak QingInputController *weakSelf=self;
     _session.refreshCandidates=^(dispatch_block_t apply) {
         QingInputController *controller=weakSelf;
-        if (!controller || controller!=owner || controller->_assistant || !panel.isVisible ||
+        if (!controller || controller!=owner || !panel.isVisible ||
             modes.useEnglish || IsSecureEventInputEnabled() || NSEvent.pressedMouseButtons) return;
         apply();
         [controller showCandidates:controller.client];
@@ -220,45 +219,14 @@ static __weak QingInputController *owner;
 - (void)hidePalettes {
     [_session cancelRanking];
     [_session dismissPrediction];
-    [_assistant cancel];
-    _assistant = nil;
     if (owner == self) {
         [panel orderOut:nil];
         owner = nil;
     }
     [super hidePalettes];
 }
-- (void)openDraft:(NSURL *)url inApp:(NSString *)identifier {
-    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
-    NSURL *app = [workspace URLForApplicationWithBundleIdentifier:identifier];
-    if (!app) {
-        NSBeep();
-        return;
-    }
-    // Hand off explicitly to the matching application, never to a browser.
-    [workspace openURLs:@[url] withApplicationAtURL:app configuration:[NSWorkspaceOpenConfiguration configuration]
-      completionHandler:^(NSRunningApplication *target, NSError *error) {
-        if (error) dispatch_async(dispatch_get_main_queue(), ^{ NSBeep(); });
-    }];
-}
-
-- (void)performAction:(NSInteger)index client:(id<IMKTextInput>)client {
-    AssistantBar *bar = _assistant;
-    if (!bar || bar.closed) { [self hidePalettes]; return; }
-    if (index == PreviousPage || index == NextPage) {
-        [bar page:index == PreviousPage ? -1 : 1];
-    } else {
-        [bar activate:bar.pageStart + index client:client clipboard:^NSString *{
-            return [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-        } open:^(NSString *identifier, NSURL *url) {
-            [self hidePalettes];
-            [self openDraft:url inApp:identifier];
-        }];
-    }
-    if (_assistant == bar) [self showCandidates:client];
-}
 - (void)manageWord:(NSMenuItem *)sender {
-    if (owner!=self || _assistant || IsSecureEventInputEnabled()) return;
+    if (owner!=self || IsSecureEventInputEnabled()) return;
     NSUInteger index=[_session.items indexOfObjectIdenticalTo:sender.representedObject];
     if (index==NSNotFound || ![_session manage:index action:sender.tag]) { NSBeep(); return; }
     [self showCandidates:self.client];
@@ -266,7 +234,7 @@ static __weak QingInputController *owner;
 
 - (NSMenu *)wordMenu:(NSInteger)index {
     [_session cancelRanking];
-    if (_assistant || owner!=self || IsSecureEventInputEnabled() || ![_session canManage:index]) return nil;
+    if (owner!=self || IsSecureEventInputEnabled() || ![_session canManage:index]) return nil;
     NSMenu *menu=[NSMenu new];
     NSArray *titles=@[@"置顶", @"降低排序", @"恢复默认排序", @"删除这条学习记录"];
     WordPreference actions[]={WordPin,WordLower,WordDefault,WordForget};
@@ -280,8 +248,7 @@ static __weak QingInputController *owner;
 }
 
 - (void)showCandidates:(id<IMKTextInput>)client {
-    id<CandidateSource> source = _assistant ? (id<CandidateSource>)_assistant : _session;
-    if (!source.items.count || !client) {
+    if (!_session.items.count || !client) {
         [self hidePalettes];
         return;
     }
@@ -290,13 +257,9 @@ static __weak QingInputController *owner;
     if (owner != self) [owner hidePalettes];
     owner = self;
     __weak QingInputController *weakSelf = self;
-    [panel show:source near:caret onClick:^(NSInteger index) {
+    [panel show:_session near:caret onClick:^(NSInteger index) {
         QingInputController *controller = weakSelf;
         if (!controller || owner != controller) return;
-        if (controller->_assistant) {
-            [controller performAction:index client:controller.client];
-            return;
-        }
         Session *s = controller->_session;
         if (IsSecureEventInputEnabled()) { [controller hidePalettes]; return; }
         if (s.predicting) {
@@ -312,14 +275,14 @@ static __weak QingInputController *owner;
         }
         [controller showCandidates:controller.client];
     }];
-    if (_session.predicting && !_assistant) {
+    if (_session.predicting) {
         Candidate *hint=_session.items.firstObject;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{
             QingInputController *controller=weakSelf;
             if (controller && owner==controller && controller->_session.items.firstObject==hint)
                 [controller hidePalettes];
         });
-    } else if (!_assistant) {
+    } else {
         CandidateStrip *strip=(CandidateStrip *)panel.contentView;
         strip.candidateMenu=^NSMenu *(NSInteger index) {
             QingInputController *controller=weakSelf;
@@ -334,62 +297,22 @@ static __weak QingInputController *owner;
         [_shift cancel];
         [_session resetContext];
         [_session breakPhrase];
-        if (owner==self || _assistant || _session.raw.length) { [_session clear]; [self hidePalettes]; }
+        if (owner==self || _session.raw.length) { [_session clear]; [self hidePalettes]; }
         return NO;
     }
     if (event.type==NSEventTypeFlagsChanged) {
         if (modes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
-            !_assistant && !_session.raw.length) [self changeLanguage:nil];
+            !_session.raw.length) [self changeLanguage:nil];
         return NO;
     }
     [_shift cancel];
     if (event.type != NSEventTypeKeyDown) return NO;
     NSUInteger key = event.keyCode;
     NSEventModifierFlags flags = event.modifierFlags;
-    NSEventModifierFlags modifiers = flags & (NSEventModifierFlagCommand |
-        NSEventModifierFlagControl | NSEventModifierFlagOption);
-    if (modes.useEnglish && _session.raw.length) [self commitComposition:sender];
-    if (!_session.raw.length && key == kVK_ANSI_Semicolon && modifiers == NSEventModifierFlagControl) {
-        [_session resetContext];
-        [_session breakPhrase];
-        if (_assistant) [self hidePalettes];
-        else {
-            _assistant = [[AssistantBar alloc] initWithClipboard:(flags & NSEventModifierFlagShift) != 0];
-            __weak QingInputController *weakSelf=self;
-            _assistant.refresh=^{
-                QingInputController *controller=weakSelf;
-                if (!controller || controller!=owner) return;
-                if (IsSecureEventInputEnabled()) [controller hidePalettes];
-                else [controller showCandidates:controller.client];
-            };
-            [self showCandidates:sender];
-        }
-        return YES;
+    if (modes.useEnglish) {
+        if (_session.raw.length) [self commitComposition:sender];
+        return NO;
     }
-    if (_assistant) {
-        if (_assistant.closed && (key==kVK_Return || key==kVK_ANSI_KeypadEnter)) {
-            [self hidePalettes]; return YES;
-        }
-        if (key == kVK_Escape) { [self hidePalettes]; return YES; }
-        if (!modifiers && !_assistant.closed) {
-            if ([_assistant navigate:key characters:event.characters]) {
-                [self showCandidates:sender];
-                return YES;
-            }
-            unichar c = event.characters.length == 1 ? [event.characters characterAtIndex:0] : 0;
-            if (c >= '1' && c <= '0'+PageSize) {
-                [self performAction:c-'1' client:sender];
-                return YES;
-            }
-            if (key == kVK_Return || key == kVK_ANSI_KeypadEnter) {
-                [self performAction:_assistant.selection-_assistant.pageStart client:sender];
-                return YES;
-            }
-        }
-        [self hidePalettes];
-    }
-    // Outside the explicit AI shortcut, English mode leaves all keys to the client.
-    if (modes.useEnglish) return NO;
     BOOL hadPrediction=_session.predicting;
     _session.predictionsEnabled=predictions;
     [_session prepareContextIn:sender];

@@ -98,20 +98,10 @@ Shift + Tab 使用整句候选和全拼音节逐字核对。改字时用标记�
 
 混拼索引新增前面音节取首字母、末音节完整的写法。常用动词和「一下」组合在构建阶段生成。引擎为 4 到 8 个首字母尝试有限的分词组合，直接命中词库时，额外拼出的候选仅供手选。扩展词库来自独立的用户文件，解析通过后统一替换内存索引，不改写签名包或模型工作线程的映射。
 
+[QuickText.m](../Sources/QuickText.m) 将自定义短语与常用词合并，在请求快捷项时检查文件修改时间。剪贴板历史默认关闭，开启后才启动定时器，最多保留 12 条纯文本，清空或关闭时移除内存列表。
+
 ---
 
 ## 参考项目与开源致谢
 
 上述开源项目（Squirrel / librime、Fcitx5 macOS / libime、McBopomofo）仅作架构设计参考；轻拼未链接 Rime、Fcitx 或其他第三方输入法运行库。公开词表与训练语料来源及各自开源许可详见 [Data/NOTICE.md](../Data/NOTICE.md) 与 [Resources/Smart/NOTICE](../Resources/Smart/NOTICE)。
-
----
-
-## AI 快捷栏
-
-[AssistantBar.m](../Sources/AssistantBar.m) 与普通输入复用同一个候选窗。只有用户按快捷键时才会创建快捷栏，草稿操作在选择桌面应用后读取相应的选区或剪贴板。终端命令仅用 insertText 插入固定文本，由用户确认执行。
-
-[Codex 的应用链接](https://developers.openai.com/codex/app/commands/#deep-links)使用 prompt 参数。[Claude 和 Claude Code](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link) 使用 q 参数。草稿按单个 URL 参数编码。通过 NSWorkspace 指定目标应用标识符，未设置工程路径，也不会在找不到应用时尝试浏览器。测试把链接交给内存中的模拟接收器，覆盖了换行、中文、加号以及形似额外参数的正文。
-
-写作操作需要再选一次服务，确认后 [WritingTask.m](../Sources/WritingTask.m) 启动本机命令行工具，通过标准输入传入文字。候选窗预览返回结果，替换时核对选区范围和原文。取消时丢弃回调并请求终止进程。测试通过模拟接收器及独立脚本覆盖数据传递，无需真实账号。
-
-[QuickText.m](../Sources/QuickText.m) 将自定义短语与常用词合并，在请求快捷项时检查文件修改时间。剪贴板历史默认关闭，开启后才启动定时器，最多保留 12 条纯文本，清空或关闭时移除内存列表。

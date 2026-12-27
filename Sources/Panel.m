@@ -19,7 +19,6 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
     // NSView owns -layout. Do not synthesize a structure-returning getter for it.
     CandidateLayout _geometry;
     BOOL _predicting;
-    NSScrollView *_preview;
 }
 - (NSRect)prepare:(id<CandidateSource>)session inFrame:(NSRect)visible near:(NSRect)caret {
     self.candidateMenu=nil;
@@ -41,37 +40,7 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
         NSFont *font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         leading = ceil([_syllableLabel sizeWithAttributes:@{NSFontAttributeName:font}].width)+23;
     }
-    NSString *body = [session respondsToSelector:@selector(previewText)] ? session.previewText : nil;
-    CGFloat extra = body.length ? MIN(175, NSHeight(visible)/3) : 0;
-    _geometry = positionCandidates(visible, caret, widths, start, session.items.count, leading, expanded, extra);
-    if (body.length) {
-        if (!_preview) {
-            _preview = [[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,450,150)];
-            _preview.drawsBackground = NO;
-            _preview.hasVerticalScroller = YES;
-            _preview.autohidesScrollers = YES;
-            NSTextView *view = [[NSTextView alloc] initWithFrame:_preview.contentView.bounds];
-            view.editable = NO;
-            view.selectable = NO;
-            view.drawsBackground = NO;
-            view.font = [NSFont systemFontOfSize:15];
-            view.textColor = NSColor.labelColor;
-            view.autoresizingMask = NSViewWidthSizable;
-            view.textContainer.widthTracksTextView = YES;
-            view.verticallyResizable = YES;
-            _preview.documentView = view;
-            [self addSubview:_preview];
-        }
-        _preview.frame = NSMakeRect(10,44,NSWidth(_geometry.frame)-20,extra-15);
-        NSTextView *view = (NSTextView *)_preview.documentView;
-        if (![view.string isEqual:body]) {
-            view.string = body;
-            [view scrollPoint:NSZeroPoint];
-        }
-    } else if (_preview) {
-        [_preview removeFromSuperview];
-        _preview = nil;
-    }
+    _geometry = positionCandidates(visible, caret, widths, start, session.items.count, leading, expanded);
     self.labels = labels;
     self.selected = session.selection-start;
     return _geometry.frame;
@@ -81,8 +50,6 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
     self.click=nil;
     self.candidateMenu=nil;
     self.syllableLabel=nil;
-    [_preview removeFromSuperview];
-    _preview=nil;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSMenu *)menuForEvent:(NSEvent *)event {

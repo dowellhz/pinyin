@@ -1,5 +1,4 @@
 #import "Panel.h"
-#import "AssistantBar.h"
 #import <Carbon/Carbon.h>
 
 int main(int argc, char **argv) {
@@ -11,9 +10,7 @@ int main(int argc, char **argv) {
         [NSApplication sharedApplication];
         Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
         Session *s = [[Session alloc] initWithEngine:engine];
-        for (NSString *key in @[@"b",@"e",@"i",@"j",@"i",@"n",@"g"])
-            [s key:0 characters:key flags:0];
-        AssistantBar *bar = [[AssistantBar alloc] initWithClipboard:NO];
+        s.quickText = [QuickText new];
         NSBitmapImageRep *image = [[NSBitmapImageRep alloc]
             initWithBitmapDataPlanes:NULL pixelsWide:1740 pixelsHigh:640 bitsPerSample:8 samplesPerPixel:4
             hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
@@ -23,12 +20,18 @@ int main(int argc, char **argv) {
         NSGraphicsContext.currentContext = context;
         [[NSColor colorWithWhite:dark ? .11 : .965 alpha:1] setFill];
         NSRectFill(NSMakeRect(0,0,870,320));
-        NSArray *titles = @[@"全拼   beijing", @"Control + ;     打开 AI 快捷栏", @"再按 =     常用提示词"];
+        NSArray *titles = @[@"整句全拼   nihaoshijie", @"简拼与混拼   nihaosj", @"分号快捷输入   ;"];
         if (typing)
             titles = @[@"linshan   按 Tab 逐字选", @"选「琳」后，按 7 选「珊」", @"sijie   按空格选「世界」"];
         if (english)
             titles = @[@"gith   补全 GitHub", @"woyongclaude   中英混输", @"women   中文优先，也可以选英文"];
         for (int i = 0; i < 3; ++i) {
+            if (!typing && !english) {
+                [s clear];
+                NSString *input = @[@"nihaoshijie", @"nihaosj", @";"][i];
+                for (NSUInteger j=0; j<input.length; ++j)
+                    [s key:0 characters:[input substringWithRange:NSMakeRange(j,1)] flags:0];
+            }
             if (english) {
                 [s clear];
                 NSString *input = @[@"gith", @"woyongclaude", @"women"][i];
@@ -44,13 +47,10 @@ int main(int argc, char **argv) {
             }
             if (typing && i == 1) {
                 [s key:0 characters:@"3" flags:0];
-
             }
-            if (i == 2) [bar page:1];
             CandidateStrip *strip = [[CandidateStrip alloc] initWithFrame:NSZeroRect];
             strip.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
-            id<CandidateSource> source = (i && !typing && !english) ? (id<CandidateSource>)bar : s;
-            NSRect frame = [strip prepare:source inFrame:NSMakeRect(0,0,814,300) near:NSMakeRect(0,150,1,15)];
+            NSRect frame = [strip prepare:s inFrame:NSMakeRect(0,0,814,300) near:NSMakeRect(0,150,1,15)];
             strip.frame = NSMakeRect(0,0,NSWidth(frame),NSHeight(frame));
             [NSGraphicsContext saveGraphicsState];
             CGContextTranslateCTM(context.CGContext, 28, 226-i*98);

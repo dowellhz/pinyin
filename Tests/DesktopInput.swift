@@ -111,16 +111,6 @@ func test() -> Int32 {
         if !success {return 8}
     }
     if panelOnly { return 0 }
-    for key in ";=2" {
-        guard app.isActive, window.isKeyWindow, let code = codes[key],
-              let cg = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true) else { return 9 }
-        cg.flags = key == ";" ? .maskControl : []
-        guard let event = NSEvent(cgEvent:cg) else {return 9}
-        _ = text.inputContext?.handleEvent(event)
-        waitForInput(0.12)
-    }
-    guard text.string.hasPrefix("你好你好世界请审查当前未提交的改动") else { return 10 }
-    print("AI panel paging and local template PASS")
     // With the default settings, Shift toggles direct input and Chinese composition.
     func tapShift() -> Bool {
         for down in [true, false] {

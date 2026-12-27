@@ -32,11 +32,7 @@ jobs:
       - name: Native engine, smart ranker & variant repair tests
         run: |
           db=build/QingPin.app/Contents/Resources/words.bin
-          flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon -lsqlite3 Sources/Learning.m Sources/English.m Sources/QuickText.m Sources/WritingTask.m)
-          clang "${flags[@]}" Sources/Engine.m Sources/AssistantBar.m Tests/AssistantTests.m -o build/assistant-tests
-          build/assistant-tests
-          clang -fobjc-arc -Wall -Wextra -Werror -ISources -framework Foundation Sources/WritingTask.m Tests/WritingTests.m -o build/writing-tests
-          build/writing-tests
+          flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon -lsqlite3 Sources/Learning.m Sources/English.m Sources/QuickText.m)
           clang "${flags[@]}" Sources/Engine.m Sources/Session.m Sources/Client.m Tests/LearningTests.m -o build/learning-tests
           build/learning-tests "$db"
           clang "${flags[@]}" Sources/Engine.m Sources/Session.m Sources/Client.m Tests/PersonalizationTests.m -o build/personalization-tests

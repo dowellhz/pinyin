@@ -9,5 +9,5 @@ typedef struct {
 
 CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
                                    NSInteger start, NSInteger total, CGFloat leading,
-                                   BOOL expanded, CGFloat previewHeight);
+                                   BOOL expanded);
 NSInteger choiceAtPoint(CandidateLayout layout, NSPoint point);

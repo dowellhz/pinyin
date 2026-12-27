@@ -2,7 +2,7 @@
 
 CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
                                    NSInteger start, NSInteger total, CGFloat leading,
-                                   BOOL expanded, CGFloat previewHeight) {
+                                   BOOL expanded) {
     CandidateLayout result = {0};
     if (start < 0 || start >= total) return result;
     NSInteger capacity = expanded ? GridSize : PageSize;
@@ -11,8 +11,8 @@ CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *
     result.canGoBack = start > 0;
     result.canGoForward = start + capacity < total;
     CGFloat controls = total > capacity ? 48 : 0;
-    CGFloat height = 8 + 32*rows + previewHeight;
-    CGFloat width = previewHeight ? MIN(490, NSWidth(visible)) : 0;
+    CGFloat height = 8 + 32*rows;
+    CGFloat width = 0;
     for (NSInteger row=0; row<rows; ++row) {
         NSInteger count = MIN(PageSize, result.count-row*PageSize);
         CGFloat available = NSWidth(visible)-10-leading-controls-2*(count-1);
