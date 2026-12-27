@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  macos-arm64:
+    name: Build & Verify (Apple Silicon)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python lexicon & bundle unit tests
+        run: python3 -m unittest discover -s Tests
+
+      - name: Build QingPin.app & Installer
+        run: |
+          ./build.sh
+          ./installer.sh
+          python3 Tools/smart.py --check-bundle build/QingPin.app
+          codesign --verify --strict build/QingPin.app
+          codesign --verify --deep --strict build/安装轻拼.app
+
+      - name: C11 short-word index & edit-distance tests
+        run: |
+          clang -std=c11 -ISources -O2 -Wall -Wextra -Werror Tests/ShortEdits.c -o build/short-edits-tests
+          build/short-edits-tests Resources/short.qps
+
+      - name: Native engine, smart ranker & variant repair tests
+        run: |
+          db=build/QingPin.app/Contents/Resources/words.bin
+          flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon -lsqlite3 Sources/Learning.m Sources/English.m Sources/QuickText.m Sources/WritingTask.m)
+          clang "${flags[@]}" Sources/Engine.m Sources/AssistantBar.m Tests/AssistantTests.m -o build/assistant-tests
+          build/assistant-tests
+          clang -fobjc-arc -Wall -Wextra -Werror -ISources -framework Foundation Sources/WritingTask.m Tests/WritingTests.m -o build/writing-tests
+          build/writing-tests
+          clang "${flags[@]}" Sources/Engine.m Sources/Session.m Sources/Client.m Tests/LearningTests.m -o build/learning-tests
+          build/learning-tests "$db"
+          clang "${flags[@]}" Sources/Engine.m Sources/Session.m Sources/Client.m Tests/PersonalizationTests.m -o build/personalization-tests
+          build/personalization-tests "$db"
+          clang "${flags[@]}" Sources/Engine.m Sources/Session.m Sources/Client.m Tests/SmartTests.m build/SmartRanker.o -lc++ -framework Accelerate -o build/smart-tests
+          build/smart-tests build/QingPin.app/Contents Tests/RankingCases.tsv
+          clang "${flags[@]}" Sources/Engine.m Sources/Session.m Sources/Client.m Tests/VariantTests.m build/SmartRanker.o -lc++ -framework Accelerate -o build/variant-tests
+          build/variant-tests build/QingPin.app/Contents
+          clang "${flags[@]}" Sources/Engine.m Sources/Session.m Sources/InputModes.m Tests/ProductivityTests.m -o build/productivity-tests
+          build/productivity-tests "$db"
+          clang "${flags[@]}" Sources/Engine.m Sources/Session.m Tests/SessionTests.m -o build/session-tests
+          build/session-tests "$db"
+          clang "${flags[@]}" Sources/Engine.m Sources/Session.m Sources/Client.m Sources/Layout.m Tests/ClientTests.m -o build/client-tests
+          build/client-tests "$db"
+          python3 Tools/lexicon.py build/small.bin
+          build/session-tests build/small.bin
+          build/client-tests build/small.bin

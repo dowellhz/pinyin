@@ -1,10 +1,10 @@
-基础表 rime-ice.tsv 来自本机 KICKPI/clocks/common/lua/pinyin.txt，原始来源为雾凇拼音
-https://github.com/iDvel/rime-ice 的 cn_dicts/8105.dict.yaml 和 cn_dicts/base.dict.yaml。
-原整理工具 bake_pinyin.py 去除音节间空格，保留单字及高频词。词表按 GPL-3.0 提供，见 COPYING。
+基础表 rime-ice.tsv 整理自雾凇拼音
+https://github.com/iDvel/rime-ice 的 cn_dicts/8105.dict.yaml 和 cn_dicts/base.dict.yaml，
+去除音节间空格并保留单字及高频词。词表按 GPL-3.0 提供，见 COPYING。
 本项目构建时恢复音节边界、添加简拼并按拼音和排序代价编制只读索引。
 
-使用 --local 时还会读取本机 macOS 简体词表和搜狗标准 SCEL 文件。这些本机数据不随源码提供，
-其权利归各自权利人。请将含本机数据的构建产物留在本机使用。
+使用 --local 本机扩充构建时还会读取 macOS 系统自带简体词表及用户显式指定的本地词表文件。这些本机数据不随源码或发布包提供，
+其权利归各自权利人。请将含本机系统词典的构建产物仅留在本机使用。
 
 扩展词表 domains.tsv 取自清华大学开放中文词库 THUOCL 的 IT、财经和成语词表，
 文档频次截断至 490，少数同音词按常用顺序调整权重，去重后匹配雾凇拼音 base、ext 中读音唯一的词组。组合词表按

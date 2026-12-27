@@ -6,15 +6,16 @@
 
 ## 从已有模型开始
 
-当前权重来自 `edge8f`，导出前加入了[行为水印](#行为水印)。普通 Git 克隆即包含两份权重，无需 Git LFS。默认构建使用 `Resources/Smart`、`Resources/pairs.qpl`、`Resources/name-scores.json` 和独立的[短词索引](solo/SHORT_WORDS.md)，无需 Python 训练环境、网络模型服务或第三方推理库。
+当前随包发布权重为新一代 **`ModernLM-8M`**（原生二进制格式 `QPCAUS06`，导出前加入了[行为水印](#行为水印)与无上文姓名校准）。普通 Git 克隆即包含 FP32 与 INT8 两份权重，无需 Git LFS。默认构建使用 `Resources/Smart`、`Resources/pairs.qpl`、`Resources/name-scores.json` 和独立的[短词索引](solo/SHORT_WORDS.md)，无需 Python 训练环境、网络模型服务或第三方推理库。
 
 | 文件 | 字节数 | 用途 |
 |---|---:|---|
-| [qingpin-8m.safetensors](weights/qingpin-8m.safetensors) | 31,663,184 | 67 个 FP32 参数张量及词表摘要，可继续训练 |
-| [lm.qpc](../Resources/Smart/lm.qpc) | 8,079,392 | macOS 应用内的 INT8 权重 |
-| [vocab.json](../Resources/Smart/vocab.json) | 135,197 | 字符与整数 ID 的固定映射 |
-| [model.json](../Resources/Smart/model.json) | 431 | 格式、规格和对应的 SHA-256 摘要 |
-| [name-scores.json](../Resources/name-scores.json) | 1,180 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
+| [qingpin-8m.safetensors](weights/qingpin-8m.safetensors) | 31,663,184 | 67 个 FP32 参数张量（`7,914,240` 参数）及词表摘要，可继续训练 |
+| [lm.qpc](../Resources/Smart/lm.qpc) | 8,079,392 | macOS 应用内的 `QPCAUS06` INT8 量化权重 |
+| [vocab.json](../Resources/Smart/vocab.json) | 135,197 | 12,288 个字符与整数 ID 的固定映射 |
+| [model.json](../Resources/Smart/model.json) | 541 | 格式、规格、上下文窗口（32 字）和对应的 SHA-256 摘要 |
+| [variants.qpv](../Resources/Smart/variants.qpv) | 120,657 | `QPRDG001` 零参数合法音节与汉字读音索引（绑定当前模型与词表摘要） |
+| [name-scores.json](../Resources/name-scores.json) | 1,186 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
 | [pairs.qpl](../Resources/pairs.qpl) | 992,940 | 288,992 对常见相邻汉字的量化代价，供全拼组词使用 |
 | [short.qps](../Resources/short.qps) | 2,368,788 | 独立生成的 165,439 条二至四字词读音，包含全拼和混拼排序数据 |
 
@@ -87,16 +88,18 @@ PYTHONPATH=Training "$py" -m solo.transitions --root build/qp-train/solo --out b
 
 ## 结构与打分
 
-这是一个字级因果 Transformer，有 **7,905,280 个可训练参数**。6 层，每层宽度 256，4 个注意力头，前馈层宽度 1,024。采用前置层归一化、GELU、共享输入与输出嵌入、32 个可学习位置向量，超过第 32 个位置时沿用最后一个。词表包含 12,284 个汉字和 4 个控制符。上文取最近 20 个字符。
+当前随包模型为 **`ModernLM-8M`**（定义见 [modern_model.py](solo/modern_model.py)，完整架构对照与 12 组缩放律分析见 [MODERN_8M.md](MODERN_8M.md)）：一个现代字级因果 Transformer，共 **7,914,240 个可训练参数**。8 层，隐藏宽度 256，分组查询注意力 GQA（8 个查询头、2 个键值头，每头维度 32），融合 SwiGLU 前馈层（中间宽度 560）。采用前置 RMSNorm 与逐头 QK-RMSNorm、共享输入与输出字符嵌入、半切分旋转位置编码 RoPE（最大位置 64）。词表包含 12,284 个汉字和 4 个控制符（`<pad>`、`<unk>`、`<bos>`、`<eos>`）。运行时中文上文窗口为最近 **32 个字符**（总 KV 缓存比早期 6 层 GPT-2 缩小 33%）。
 
-1. 预训练时预测下一个字。逐字交叉熵之外，加上 `0.04 × (logsumexp(logits) − 12)²`，让推理时可以只算候选中实际出现的字。
-2. 对每个候选，按顺序算每个字在其上文和前缀条件下的分数，减常数 12 后取平均。排序训练对同组候选的得分乘以候选平均长度的 0.85 次方，再优化正确选项的交叉熵。生产训练还用微调前的轻拼模型约束分数漂移。
-3. 标点训练用已有的 `<unk>` 表示一个分隔符，只对标点后的汉字计算语言模型损失。先单独训练分隔符向量，再混合普通候选训练，降低对无标点输入的影响。
-4. 通过[原生导出器](solo/native.py)按输出通道对称量化，矩阵的整数范围为 −127 到 127。应用里[候选前缀树](../Sources/CandidateTree.hpp)复用上文和共同前缀，[原生推理](../Sources/NativeRanker.hpp)用 Accelerate 做 FP16 矩阵乘法，最终累计用 FP32。每次等待预算 6 毫秒，模型忙或超时会沿用已有候选。
+1. **自归一化语言建模**：预训练在预测下一字与 `<eos>` 的交叉熵之外，加入 `0.04 × (logsumexp(logits) − 12)²`，使推理阶段无需计算 12,288 全词表 Softmax，仅对候选树上实际出现的字与 `<eos>` 做稀疏点积即可跨候选直接比较。
+2. **双轨 `<eos>` 完整性打分**：对完整词句候选同时计算逐字累加分与句尾 `<eos>` 完结分 `(char_sum + 0.30 × eos_val) / (L + 0.30)`，有效抑制简混拼与整句末尾的未完结虚词残片；训练时仅对语义完整的短语/分句监督 `<eos>` 头（见 [fit_modern8.py](solo/fit_modern8.py)）。
+3. **跨标点长上文与难例间隔精调**：预训练与微调中复用 `<unk>` 作为分句标点分隔符，配合 RoPE 学习最长 48 tokens 的跨分句上下文；高歧义难例阶段结合成对翻盘间隔损失与直通估计器 INT8 量化感知训练（见 [preference_qat8.py](solo/preference_qat8.py)）。
+4. **原生 INT8 推理**：通过[原生导出器](solo/native.py)导出为 `QPCAUS06` 按输出通道对称 INT8 权重。应用内[候选前缀树](../Sources/CandidateTree.hpp)共享上文和公共前缀，[原生推理](../Sources/NativeRanker.hpp)调用 Apple Silicon Accelerate 做 FP16 矩阵乘法并用 FP32 累加。主线程同步等待预算为 6 毫秒，全按键中位响应耗时约 `1.38 ms`。
 
 ## 已发布权重的训练过程
 
-这次从随机参数训练轻拼 8M。下表的八个阶段只用轻拼自己的 8M 权重及公开合规语料，未使用外部教师或水杉打分。
+`1.2+` 发布的 `ModernLM-8M` 完整四阶段训练流程（多域正字法平衡与 `<eos>` 从零预训练 → `<eos>` 完整性门控的候选树对比精调 → 多轮难例偏好与间隔量化感知精调 + Model Soup → 拼写残差协同校准）及 CPU 可运行示例详见 **[MODERN_8M.md](MODERN_8M.md)**；从早期版本到 `1.2.1` 的十代演进脉络详见 **[MODEL_HISTORY.md](MODEL_HISTORY.md)**。
+
+下表保留 `1.0–1.1` 代际 6 层基础模型（`QPCAUS01`，`7,905,280` 参数）的八阶段训练归档记录（对应 [recipe8.py](solo/recipe8.py) 与 [training.json](weights/training.json)），供历史对照与复现参考。
 
 | 阶段 | 输入与方法 | 进入下一阶段的结果 |
 |---|---|---|

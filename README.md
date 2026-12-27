@@ -4,17 +4,16 @@ macOS 简体拼音输入法。每行最多 8 个候选，按 **↓** 展开，�
 
 ![轻拼的普通候选、AI 快捷栏和提示词页](docs/preview.png)
 
-[深色模式](docs/preview-dark.png) · [应用图标](docs/icon.png) · [下载最新安装包](https://github.com/dowellhz/pinyin/releases/latest)
+[深色模式](docs/preview-dark.png) · [应用图标](docs/icon.png) · [下载最新安装包](https://github.com/dowellhz/pinyin/releases/latest) · [离线准确率对比](#离线准确率对比) · [项目目录结构](#项目目录结构) · [构建和测试](#构建和测试)
 
 ## 轻拼 8M 与单模型拼音纠错
 
-源码内置一份 7,914,240 参数的中文字符模型。拼音引擎先生成候选，模型再结合上文排序；当输入存在漏键、多键、邻键、换位、平翘舌/前后鼻音混淆或简混拼时，由确定性音节与键盘规则提出候选拼写、经只读词库最短路初筛后，统一交由**同一个 8M 中文模型**比较打分（简混拼配合受读音约束的束搜索），全包无需第二个神经网络或联网下载。应用使用 8.08 MB 的 INT8 权重、0.99 MB 的汉字搭配表、2.37 MB 的短词索引和 0.12 MB 的汉字读音索引，支持离线构建。
+源码内置一份 7,914,240 参数的现代中文字符语言模型（`ModernLM-8M` / `QPCAUS06`，8 层、GQA 8/2、RoPE、SwiGLU，支持 32 字中文上文）。拼音引擎先结合主词库与短词索引生成候选，模型再结合上文与句尾完结度排序；当输入存在漏键、多键、邻键、换位、平翘舌/前后鼻音混淆或简混拼时，由确定性音节与键盘规则提出候选拼写、经只读词库最短路初筛后，统一交由**同一个 8M 中文模型**比较打分（简混拼配合受读音约束的束搜索），全包无需第二个大型神经网络或联网下载。应用使用 8.08 MB 的 INT8 权重、0.99 MB 的汉字搭配表、2.37 MB 的短词索引和 0.12 MB 的汉字读音索引，支持纯离线构建。
 
-- [拼音变体评测与读音索引导出](Training/variants/README.md)
-- [模型结构、训练方法与 CPU 续训示例](Training/MODEL.md) · [八阶段训练脚本](Training/solo/recipe8.py)
+- [十代模型演进与对比通俗记录](Training/MODEL_HISTORY.md) · [新一代 8M 架构与 12 组缩放律实验](Training/MODERN_8M.md)
+- [随包权重校验、CPU 续训与原生导出指南](Training/MODEL.md) · [系统设计与开源实现对照](DESIGN.md)
 - [可续训的 FP32 权重](Training/weights/qingpin-8m.safetensors) · [应用内 INT8 模型、词表与读音索引](Resources/Smart)
-- [与水杉两款 8M 模型的横向评测和复现命令](Training/solo/COMPARISON_8M.md)
-- [二至四字词的简拼、混拼、词频与独立复测](Training/solo/SHORT_WORDS.md)
+- [二至四字短词索引与独立复测](Training/solo/SHORT_WORDS.md) · [拼音变体与纯读音索引导出](Training/variants/README.md) · [早期 6 层 8M 同规模横向评测](Training/solo/COMPARISON_8M.md)
 
 ## 离线准确率对比
 
@@ -124,14 +123,6 @@ macOS 简体拼音输入法。每行最多 8 个候选，按 **↓** 展开，�
 
 ![中文模式下的英文候选和中英混输](docs/english.png)
 
-### 轻点 Shift 后怎样确认有没有切换？
-
-1. 打开「文本编辑」，新建空白文稿，点一下正文。选择屏幕右上角输入法菜单中的「轻拼」。
-2. 再点一次右上角的「拼」图标。查看「轻点 Shift 切换中英文」左侧是否有勾。也可以直接点「切到英文」或「切到中文」。
-3. 合上菜单，在没有未确认拼音的情况下，单独轻点 Shift。切换后仍使用「轻拼」，菜单栏图标保持不变。切到「英」后，输入 `hel123` 可直接上屏。再轻点 Shift 回到「中」，输入 `hello` 可在候选栏选英文单词。
-
-若看不到右上角的输入法菜单，到「系统设置 → 键盘 → 文字输入 → 编辑」打开「在菜单栏显示输入法菜单」。如果刚升级却看不到轻拼的选项，保存工作后注销并重新登录，再选轻拼。
-
 ## 姓名和词组
 
 普通全拼也会尝试组合姓氏和常用名字。例如输入 `wangxiaoming` 可选「王晓明」或「王小明」。同音姓名请核对用字，确认后个人词库可以记住选择。此功能不读取通讯录。地名词表补充了车站、机场、城区和地标，支持全拼和部分简拼。
@@ -237,40 +228,37 @@ macOS 简体拼音输入法。每行最多 8 个候选，按 **↓** 展开，�
 
 当前源码的精简版有 93,058 条全拼记录，含简拼与补全共 213,237 条，索引 6.43 MiB。本机扩充版数量取决于可用的系统词典和追加的词表文件。英文候选来自内置常用词和技术词，并在可用时映射本机的 `/usr/share/dict/words`。系统英文词典不随安装包分发。
 
+## 项目目录结构
+
+| 目录 / 文件 | 说明 |
+|---|---|
+| [Sources/](Sources) | macOS `InputMethodKit` 原生输入法实现（词库解码 `Engine.m`、候选重排 `SmartRanker.mm`、Accelerate 原生推理 `NativeRanker.hpp`、二元搭配与跨词组句 `ReadingSearch.hpp`、单模型纠错与简混拼搜索 `VariantRanker.hpp`、本机学习 `Learning.m`、候选栏与 AI 快捷栏 UI） |
+| [Resources/](Resources) | 应用资源与随包离线模型（`Smart/lm.qpc` 8.08 MB INT8 权重、`Smart/variants.qpv` 零参数读音索引、`pairs.qpl` 汉字二元搭配表、`short.qps` 16.5 万条短词索引、`name-scores.json` 冷启动姓名分数） |
+| [Data/](Data) | 公开词表源文件（`rime-ice.tsv`、`domains.tsv`、`phrases.tsv`、`colloquial.tsv`、`online.tsv`、`places.tsv` 等）与开源许可声明（[NOTICE.md](Data/NOTICE.md)） |
+| [Tools/](Tools) | 离线词库编译器（[lexicon.py](Tools/lexicon.py)）、模型与资源完整性校验（[smart.py](Tools/smart.py)）、图标生成与命令行查词工具 |
+| [Installer/](Installer) · [Packaging/](Packaging) | 原生图形安装器 **安装轻拼.app** 源码与安装包构建配置 |
+| [Tests/](Tests) | C11、Objective-C/C++、Swift 与 Python 自动化回归测试套件（引擎、会话、智能排序、错拼简混拼、个性化学习、安装升级与候选窗 UI） |
+| [Training/](Training) | `ModernLM-8M` 模型定义、多域预训练、候选树 `<eos>` 排序、难例量化感知精调、12 组超参数缩放律实验及历史代际复现脚本（详见 [Training/README.md](Training/README.md)） |
+| [MobileBench/](MobileBench) | 逐键延迟回放探针（`replay.m` / `probe.m`）与独立键盘评测工具 |
+| [DESIGN.md](DESIGN.md) | 架构设计、内存映射索引、候选前缀树推理及与主流开源输入法的实现对照 |
+
 ## 构建和测试
 
-需要 Apple Silicon Mac、Xcode 命令行工具和 Python 3.9 或更高版本。默认构建校验 `Resources/Smart` 内的 8M INT8 权重、纠错模型、词表以及 `Resources/pairs.qpl` 和 `Resources/name-scores.json` 的摘要，使用系统 Accelerate 框架，可离线完成。运行时无需 Python。构建结果在 `build/QingPin.app`。详见[构建脚本](Tools/smart.py)、[模型语料说明](Resources/Smart/NOTICE)和[词典声明](Data/NOTICE.md)。
+需要 Apple Silicon Mac、Xcode 命令行工具和 Python 3.9 或更高版本。默认构建校验 `Resources/Smart` 内的 8M INT8 权重、读音索引、词表以及 `Resources/pairs.qpl`、`Resources/short.qps` 和 `Resources/name-scores.json` 的 SHA-256 摘要，使用系统 Accelerate 框架，全程离线完成，运行时无需 Python。构建产物位于 `build/QingPin.app`。详见[构建脚本](Tools/smart.py)、[模型语料说明](Resources/Smart/NOTICE)和[词典声明](Data/NOTICE.md)。
 
 ```sh
-./build.sh                            # 精简版
-./build.sh --local                    # 本机扩充版
-./build.sh --local 自定义.tsv            # 可选，追加指定词表文件
-./installer.sh                        # 生成 build/安装轻拼.app
-./package.sh                          # 生成传统本机 pkg，需手动添加输入法
-./Tests/run.sh                        # 导入、组句、按键、模拟文本框、AI 草稿与性能
-./Tests/run.sh --preview              # 用 AppKit 离屏绘制候选栏预览
-swift Tests/DesktopInput.swift --panel # 实测候选窗能否出现并用 Esc 收起，不提交文字
-swift Tests/DesktopInput.swift --smart # 安装后在登录桌面用独立文本框验证输入，结束时恢复原输入源
+./build.sh                            # 构建默认精简版 build/QingPin.app
+./build.sh --local                    # 构建本机扩充版（结合 macOS 系统简体词典）
+./build.sh --local 自定义.tsv            # 可选：追加自定义三列 TSV 词表
+./installer.sh                        # 构建图形安装器 build/安装轻拼.app
+./Tests/run.sh                        # 运行全套单元测试与逐键排序回归（Tests/RankingCases.tsv）
+./Tests/run.sh --preview              # 离屏渲染候选栏预览图
 build/QingPin.app/Contents/MacOS/QingPin --check
 build/query build/QingPin.app/Contents/Resources/words.bin nihao "xi'an" nh
 ```
 
-本地调试时，如果需要手动启动已退出的轻拼，请用 `open -g "$HOME/Library/Input Methods/QingPin.app"`。不要加 `-j`，隐藏启动可能导致拼音仍可输入，候选窗却无法显示。
+本地调试时，如需手动拉起已退出的轻拼进程，请使用 `open -g "$HOME/Library/Input Methods/QingPin.app"`（勿加 `-j`，隐藏启动会导致候选窗不显示）。自定义 TSV 词表格式为 `词语<Tab>分音节拼音<Tab>权重`（示例见 [phrases.tsv](Data/phrases.tsv)）。
 
-自定义 UTF-8 TSV 每行三列，制表符分隔。依次为汉字词语、空格分开的逐字拼音、非负整数权重。省略权重时默认 1000000。示例见 [phrases.tsv](Data/phrases.tsv)。
+## 开源许可与致谢
 
-## 手机输入法评测
-
-[指间 v2 千题评测](MobileBench/suite/README.md)分为 800 道开发题和 200 道留出题。运行 `node MobileBench/suite/cli.js build` 生成手机测试页，或用 `./MobileBench/suite/run.sh` 对比轻拼基础排序和智能排序。
-
-[指间评测程序与方法](MobileBench/README.md)提供一套独立的中文手机键盘测试。运行 `node MobileBench/bench.js build` 生成离线网页，或在可信局域网双击 [手机评测.command](MobileBench/手机评测.command) 供手机打开。支持 20 句抄写、80 道候选题、九宫格与全键、同条件报告比较。macOS 构建后可运行 `./MobileBench/probe.sh` 回放轻拼候选，结果和真机成绩分开记录。
-
-## 排序回归测试
-
-运行 `./build.sh` 和 `./Tests/run.sh` 会逐键回放[测试样例](Tests/RankingCases.tsv)，分别统计目标词成为首选、排在第二、进入前八的次数。每条样例在首次输入时计分，超时回退也计入。用例包含容易混淆的简拼，部分拼音可以对应多个合理答案。可用 `build/smart-tests build/QingPin.app/Contents 文件.tsv` 回放相同格式的自定义用例。
-
-## 验证范围
-
-精简版和本机扩充版均通过组句、纠错、简混拼、英文混输、姓名模式、八候选、逐字选词、上屏历史、长句首屏分段、按键与候选定位回归测试。AI 快捷栏测试通过本地模拟接收器验证草稿、发送确认、标准输入传递、预览、选区变化和取消，不向外部服务发送数据。正式发布版的安装器和内置输入法均已验证 Developer ID 签名、Apple 公证票据、初次安装及升级保留个人词库路径。
-
-[开源实现对照和设计取舍](DESIGN.md)
+本项目随附的词表索引与整体分发遵循 [GPL-3.0 许可](LICENSE)；各上游公开词典与语料组件的独立授权（含雾凇拼音 GPL-3.0、THUOCL MIT、LCCC MIT、FineWeb-2 ODC-BY 1.0、`pypinyin` MIT、`jieba` MIT）详见 [Data/NOTICE.md](Data/NOTICE.md) 与 [Resources/Smart/NOTICE](Resources/Smart/NOTICE)。架构细节与开源实现对照见 [DESIGN.md](DESIGN.md)。

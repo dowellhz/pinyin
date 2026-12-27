@@ -26,7 +26,10 @@ def prepare(source, output):
     for p in ['MobileBench/cases.tsv', 'MobileBench/suite/dev.tsv',
               'MobileBench/suite/holdout.tsv', 'Tests/RankingCases.tsv',
               'Experiments/MiniIME/cases.tsv', 'Experiments/MiniIME/check.tsv']:
-        for line in (ROOT / p).read_text().splitlines():
+        path = ROOT / p
+        if not path.exists():
+            continue
+        for line in path.read_text().splitlines():
             excluded.update(line.split('\t'))
     # Never test a whole standalone lexicon entry as an independent sentence.
     excluded.update(variants)

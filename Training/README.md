@@ -1,8 +1,31 @@
-# 轻拼模型训练
+# 轻拼模型训练与研究目录导览
 
-**当前源码请从[轻拼 8M 训练指南](MODEL.md)开始**。内有可直接加载的 FP32 权重、CPU 续训示例、完整 GPU 训练阶段和 INT8 导出方法。另见[同规模横向对比](solo/COMPARISON_8M.md)和[独立模型实验记录](solo/README.md)。
+本目录包含轻拼离线中文语言模型、二元搭配表、短词索引与读音索引的构建代码、复现实验及技术文档。**日常编译与使用输入法无需运行本目录中的脚本**（应用所需的量化权重与索引已随 `Resources/` 打包）。
 
-## 历史实验与数据准备
+## 一、核心文档导览
+
+| 文档 | 内容说明 |
+|---|---|
+| [MODEL_HISTORY.md](MODEL_HISTORY.md) | **十代演进通俗全记录**：从最早的双向实验模型到 `1.2.1` 新一代 `ModernLM-8M` 的痛点、解法、16M 对照与搜狗/百度完整评测对比 |
+| [MODERN_8M.md](MODERN_8M.md) | **新一代 8M 架构与缩放律**：`ModernLM-8M`（`QPCAUS06`）网络结构、四阶段训练与量化感知精调方法，以及 12 组 `(d, H, H_kv, L) × Token` 缩放律定量实验 |
+| [MODEL.md](MODEL.md) | **随包权重与实操指南**：`qingpin-8m.safetensors` 文件清单、SHA-256 校验、本地 CPU 续训、行为水印与原生 INT8 导出 |
+| [solo/SHORT_WORDS.md](solo/SHORT_WORDS.md) | **短词索引（`short.qps`）**：16.5 万条二至四字词的全拼、简拼、混拼离线词频编译与独立复测 |
+| [variants/README.md](variants/README.md) | **拼音纠错与读音索引（`variants.qpv`）**：`QPRDG001` 零参数读音索引导出、合成错拼/简混拼评测与残差重排实验 |
+| [CORPUS.md](CORPUS.md) · [DATA.md](DATA.md) | 上游公开语料来源、过滤去重规则、留出集防泄漏协议与开源许可边界 |
+
+## 二、代码模块分层（当前主力 vs 历史归档）
+
+- **当前主力 `ModernLM-8M`（`1.2+`）与随包资源工具**：
+  - 模型与训练：[solo/modern_model.py](solo/modern_model.py)（`ModernLM` 定义与 `QPCAUS06/07/08` 编解码）、[solo/pretrain_modern8.py](solo/pretrain_modern8.py)（多域正字法与 `<eos>` 预训练）、[solo/fit_modern8.py](solo/fit_modern8.py)（`<eos>` 门控候选树对比精调）、[solo/preference_qat8.py](solo/preference_qat8.py)（难例成对间隔与 STE INT8 量化感知精调）、[solo/variant_mlp8.py](solo/variant_mlp8.py)（拼写残差融合训练）、[solo/scaling_dhl8.py](solo/scaling_dhl8.py)（12 组缩放律拟合）
+  - 导出、校验与水印：[solo/train8.py](solo/train8.py)、[solo/native.py](solo/native.py)、[solo/mark8.py](solo/mark8.py)、[solo/name8.py](solo/name8.py)、[solo/verify_app.sh](solo/verify_app.sh)、[solo/test_modern8.py](solo/test_modern8.py)
+  - 离线索引生成：[solo/short_words.py](solo/short_words.py)（`short.qps`）、[solo/transitions.py](solo/transitions.py)（`pairs.qpl`）、[variants/native_export.py](variants/native_export.py)（`variants.qpv`）
+- **历史代际复现归档**：
+  - `1.0–1.1` 代际 6 层 8M 模型与横向评测：[solo/model.py](solo/model.py)、[solo/recipe8.py](solo/recipe8.py)、[solo/COMPARISON_8M.md](solo/COMPARISON_8M.md)、[solo/README.md](solo/README.md)
+  - 早期 `0.8–0.9` 双向 16M 排序器与千万组语料扩展对照：`Training/*.py` 及下文历史实验记录。
+
+---
+
+## 三、早期历史实验归档（0.8 时代双向模型与数据准备）
 
 下文保留早期双向模型、数据构建和辅助排序实验，供复现对照。早期实验模型有 15,931,072 个参数，7 层双向 Transformer，宽度 384，6 个注意力头。输入为最多 23 字上文、分隔符和最多 24 字的候选。模型给每条候选一个分数，再用同次输入的候选一起计算交叉熵。模型不直接读取拼音，也不生成文字。没有召回的答案需要改进引擎。
 
