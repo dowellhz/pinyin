@@ -8,8 +8,8 @@ on:
 
 jobs:
   macos-arm64:
-    name: Build & Verify (Apple Silicon)
-    runs-on: macos-14
+    name: Build & Verify (macOS & iOS Apple Silicon)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -50,3 +50,6 @@ jobs:
           python3 Tools/lexicon.py build/small.bin
           build/session-tests build/small.bin
           build/client-tests build/small.bin
+
+      - name: Build iOS App & Keyboard Extension (Simulator & Device)
+        run: ./iOS/build.sh
