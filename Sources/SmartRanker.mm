@@ -342,12 +342,18 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
             addReading(c.text,first.sentencePrefixLength,NO);
     NSUInteger tailCount=pool.count;
     NSMutableDictionary<NSString *,NSNumber *> *costs=[NSMutableDictionary dictionary];
+    NSMutableSet<NSString *> *shortWholeSet=[NSMutableSet set];
     // Compare newly available whole words in the same bounded scoring pass.
-    for (Candidate *c in list)
-        if ((c.personalName || c.shortFullWord) && !c.corrected && c.consumed==key.length && length>=3)
-            addReading(c.text,0,NO);
+    for (Candidate *c in list) {
+        if ((c.personalName || c.shortFullWord || !c.sentencePrefixLength) && !c.corrected &&
+            c.consumed==key.length && length>=3) {
+            if (c.shortFullWord || !c.sentencePrefixLength) [shortWholeSet addObject:c.text];
+            if (c.personalName || c.shortFullWord || !first.sentencePrefixLength)
+                addReading(c.text,0,!context.length && c.shortFullWord && length>=5);
+        }
+    }
     for (NSString *s in [engine sentenceAlternatives:key excessCosts:costs])
-        addReading(s,0,!context.length);
+        addReading(s,0,!context.length && length>=5);
     if (pool.count<=tailCount && (!model.pairs || length<=4)) return rankTails(model,context,key,list);
     ExtraReading extra;
     NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,first,pool.array,extra);
@@ -357,6 +363,13 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
     // A text-only model can replace a reliable phrase with unrelated
     // homophones. Charge the winning path for losing dictionary evidence.
     double margin=best<tailCount ? 0.2*(length-first.sentencePrefixLength) : 1.0;
+    if (!context.length && length<=4) {
+        if (!first.sentencePrefixLength) {
+            margin = 0.85;
+        } else if (best>=tailCount && [shortWholeSet containsObject:pool[best]]) {
+            margin = 0.20;
+        }
+    }
     if (best>=tailCount && !context.length) {
         double excess=costs[pool[best]].doubleValue;
         if (excess>180) margin+=MIN(3.0,excess*0.010);
@@ -515,10 +528,13 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
     }
     if (!litChoices.count) return list;
 
+    const BOOL firstModalTail = !first.corrected &&
+        [@"吗呢吧啊嘛啦呀哇哦噢呗耶了的着过么咯" containsString:[first.text substringFromIndex:1]];
     auto candLexCost = [&](NSString *w, NSUInteger litRank) -> float {
         NSNumber *dc = costMap[w];
-        if (dc) return dc.floatValue;
-        return std::max(1080.f, float(viterbiCost)) + 35.f * float(litRank);
+        if (dc) return (litRank == 0 && firstModalTail) ? std::min(dc.floatValue, float(viterbiCost)) : dc.floatValue;
+        if (litRank == 0 && firstModalTail) return float(viterbiCost);
+        return std::max(1060.f, float(viterbiCost)) + 35.f * float(litRank);
     };
 
     if (!first.corrected) {
@@ -570,7 +586,7 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
         NSArray<NSNumber *> *c1Arr = [model scores:@[[litWord substringToIndex:1]] context:@"" key:nil includeEos:NO];
         const float c1Sc = c1Arr.count ? c1Arr.firstObject.floatValue : -7.5f;
         const float c2GivenC1 = 2.0f * vCAvg[bsi] - c1Sc;
-        if ((attestedLit && litScore >= -6.35f && litScore >= corrScore - 1.65f) ||
+        if ((attestedLit && litScore >= -6.95f && litScore >= corrScore - 3.30f) ||
             (c2GivenC1 >= -7.85f && litScore >= corrScore - 1.55f) ||
             (litScore >= -5.40f && litScore >= corrScore - 0.95f)) {
             Candidate *winner = litChoices[bestLit];
@@ -584,7 +600,11 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
     }
 
     const float c0 = candLexCost(first.text, 0);
-    const float minLead = (!first.sentencePrefixLength && c0 < 780.f) ? 0.24f : 0.18f;
+    float minLead = (!first.sentencePrefixLength && c0 < 780.f) ? 0.24f : 0.18f;
+    if (bestLit > 0 && [@"吗呢吧啊嘛啦呀哇哦噢呗耶么咯" containsString:[first.text substringFromIndex:1]] &&
+        [litChoices[bestLit].text characterAtIndex:1] != [first.text characterAtIndex:1]) {
+        minLead = std::max(minLead, 0.60f);
+    }
     if (bestLit > 0 && bestFused - firstFused >= minLead) {
         Candidate *winner = litChoices[bestLit];
         if (costMap[winner.text] != nil) winner.sentencePrefixLength = 0;
@@ -646,6 +666,17 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     // only its second character locks in a possibly incorrect first one.
     if (list.firstObject.sentencePrefixLength && !(context.length && list.firstObject.text.length==2))
         return rankSentences(engine,model,context,key,list);
+    if (!context.length && !list.firstObject.corrected && !list.firstObject.composedInitials &&
+        (list.firstObject.text.length==3 || list.firstObject.text.length==4) &&
+        [key rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"aeiouv"]].location!=NSNotFound) {
+        for (NSUInteger i=1; i<list.count; ++i) {
+            Candidate *c=list[i];
+            if (!c.corrected && !c.personalName && !c.composedInitials && c.consumed==key.length &&
+                c.text.length==list.firstObject.text.length && (!c.sentencePrefixLength || c.shortFullWord)) {
+                return rankSentences(engine,model,context,key,list);
+            }
+        }
+    }
     NSString *first=list.firstObject.text;
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithArray:complete(list,key.length,16,NO)];
     if (![pool.firstObject isEqual:first] || (pool.count<2 && (!context.length || first.length!=2))) return list;

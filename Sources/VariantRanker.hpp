@@ -194,7 +194,9 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
     }
     const bool phoneticOnly = parseable && !hasRepeat && !hasOrphanVowel &&
                               (attestedTwoWhole ||
-                               (origChars >= 4 && origCost <= int(origChars) * 255) ||
+                               (origChars == 3 && origCost <= 980) ||
+                               (origChars == 4 && origCost <= 1140) ||
+                               (origChars >= 5 && origCost <= int(origChars) * 268) ||
                                (origChars >= 6 && origCost <= int(origChars) * 280));
 
     struct RawRepair {
@@ -1296,7 +1298,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                                     original.length == 2 &&
                                     (double(origSp.comb) >= -5.30 || double(origTwoC2GivenC1) >= -7.85);
         const double basePrior = (parseable && isPhon && !brokeCompound) ? phonPrior : prior;
-        const double guard = (brokeCompound ? 0.40 : 0.0) + (strongCleanLex && isPhon ? 0.18 : 0.0) +
+        const double guard = (brokeCompound ? (isPhon ? 0.40 : 0.85) : 0.0) + (strongCleanLex && isPhon ? 0.18 : 0.0) +
                              (fluentTwoClean ? 1.35 : 0.0);
         const double gain = (double(sp.comb) - basePrior) * scale + evidence - guard;
         if (gain > preBeamTop) { preBeamTop = gain; preBeamSource = kind; }

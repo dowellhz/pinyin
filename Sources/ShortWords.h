@@ -112,3 +112,27 @@ static void shortWalk(const ShortIndex *db, ShortList *out, const char *key, int
         }
     }
 }
+
+// Enumerate alternative exact full-syllable splits (no 1-letter wildcards),
+// skipping the primary segmentation bitmask already queried via shortWalk.
+static inline void shortWalkFull(const ShortIndex *db, ShortList *out, const char *key, int n,
+                          int depth, int pos, uint32_t skipEnds, uint32_t curEnds,
+                          uint32_t initials, uint32_t mask, uint32_t slots) {
+    if (depth >= 4 || n > 6*(4-depth)) return;
+    initials = (initials << 5) | (key[0] - 'a' + 1);
+    uint32_t code = 0;
+    for (int len = 1; len <= n && len <= 6; ++len) {
+        code = (code << 5) | (key[len-1] - 'a' + 1);
+        const ShortKey *s = shortFind(db->sounds, db->soundCount, code);
+        if (!s || !s->value || s->value > 63) continue;
+        uint32_t nextEnds = curEnds | (1u << (pos + len));
+        uint32_t nextMask = mask | (63u << (depth*6));
+        uint32_t nextSlots = slots | (s->value << (depth*6));
+        if (len < n) {
+            shortWalkFull(db, out, key+len, n-len, depth+1, pos+len, skipEnds, nextEnds,
+                          initials, nextMask, nextSlots);
+        } else if (depth && nextEnds != skipEnds) {
+            shortMatches(db, out, initials, depth+1, nextMask, nextSlots);
+        }
+    }
+}

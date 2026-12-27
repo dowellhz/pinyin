@@ -186,7 +186,7 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     } else if (tree.nodes.size() < nodeLimit && tree.batch < 32) {
         unichar begin = context.length ? [context characterAtIndex:context.length - 1] : 0;
         Transitions trans(model.pairs);
-        if (n >= 5 && n <= 20) {
+        if (n >= 3 && n <= 20) {
             unichar baseChars[24];
             [first.text getCharacters:baseChars range:NSMakeRange(0, n)];
             struct AnchoredCand {
@@ -460,9 +460,14 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             [batch[chosen] getCharacters:text range:NSMakeRange(0, n - 1)];
             text[n - 1] = ending;
             float margin = (n == 2 && !first.sentencePrefixLength) ? 3.f : (useJointKey && !context.length && n >= 4 ? 1.85f : 1.5f);
-            for (int j = 0; j < n; ++j)
+            for (int j = 0; j < n; ++j) {
                 if ((protectedWords & (1ULL << j)) && text[j] != [first.text characterAtIndex:j])
                     margin = std::max(margin, 6.f);
+                else if (!context.length && n <= 4 && (compoundWords & (1ULL << j)) && text[j] != [first.text characterAtIndex:j])
+                    margin = std::max(margin, 2.8f);
+            }
+            if (!context.length && n <= 4 && last.find(net.ids[ending]) >= 16)
+                margin = std::max(margin, 3.2f);
             extra.text = [NSString stringWithCharacters:text length:n];
             extra.promote = lead >= margin;
         }

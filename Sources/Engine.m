@@ -274,16 +274,44 @@ static BOOL keepShortcut(const Row *direct, NSString *first, const ShortList *li
               path:(const Path *)path ends:(uint64_t)ends {
     if (!_short.words || n < 2 || n > (ends ? 24 : 19)) return 0;
     NSUInteger length = out.firstObject.text.length;
-    if (ends && (!length || length > 4 || __builtin_popcountll(ends) != (int)length)) return 0;
+    if (ends && (!length || length > 5 || __builtin_popcountll(ends) != (int)length)) return 0;
     const Row *direct = path->prev[n] ? NULL : path->best[n];
     ShortList found = {0};
-    if (!ends || length >= 2) shortWalk(&_short, &found, key, n, 0, (uint32_t)ends, 0, 0, 0);
+    if (!ends || (length >= 2 && length <= 4))
+        shortWalk(&_short, &found, key, n, 0, (uint32_t)ends, 0, 0, 0);
     if (ends) {
         // A word may be missing in the compact lexicon. Keep it selectable
         // when a user goes from mixed to full spelling.
         for (int i = 0; i < MIN(3, found.count); ++i)
             insertShortWord(out, found.items[i], n, i+1).shortFullWord = YES;
         int literal = length == 2 ? rankHomophones(out, &found, direct, path->costs[n]) : 0;
+        // When the compact lexicon over-splits an interior vowel syllable
+        // (e.g. fu+qi+an for fu+qian, xiu+xi+an+zhuang for xiu+xian+zhuang),
+        // check exact full-syllable whole words in short.qps across alternate boundaries.
+        if (!direct && length >= 3 && length <= 5 && n >= 4 && n <= 20) {
+            ShortList alt = {0};
+            shortWalkFull(&_short, &alt, key, n, 0, 0, (uint32_t)ends, 0, 0, 0, 0);
+            for (int i = 0; i < MIN(2, alt.count); ++i) {
+                Candidate *ins = insertShortWord(out, alt.items[i], n, MIN((NSUInteger)(i + 1), out.count));
+                if (ins) ins.shortFullWord = YES;
+            }
+            if (alt.count && alt.scores[0] >= PairFloor) {
+                NSString *altTop = shortText(alt.items[0]);
+                if (altTop.length >= 2 && altTop.length < length &&
+                    (alt.scores[0] >= 128 || path->costs[n] >= (int)altTop.length * 290)) {
+                    for (NSUInteger i = 1; i < out.count; ++i) {
+                        if ([out[i].text isEqual:altTop] && out[i].consumed == (NSUInteger)n) {
+                            Candidate *w = out[i];
+                            [out removeObjectAtIndex:i];
+                            w.sentencePrefixLength = 0;
+                            [out insertObject:w atIndex:0];
+                            if (altTop.length == 2) literal = MAX(literal, (int)alt.scores[0]);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         // A final nasal can also begin the next word (ren + g vs reng).
         // A longer reading can fill free space after a single syllable.
         // Never push an exact character off the first page to make room.
@@ -463,19 +491,17 @@ typedef struct {
     Reading top[BeamWidth];
 } Beam;
 
-static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars) {
+static void offerBytes(Beam *dest, const Reading *prefix, const char *utf8, int wchars, int wordCost) {
     int nextChars = (int)prefix->chars + wchars;
     if (wchars <= 0 || nextChars > SentenceLimit) return;
-    int cost = prefix->cost + row->cost;
-    // Keep reduplicated verbs in reach even in dictionaries without a
-    // dedicated two-character entry. This only affects the search pool.
+    int cost = prefix->cost + wordCost;
     if (prefix->chars && wchars == 1 &&
-        !memcmp(prefix->text + 3 * (prefix->chars - 1), row->data + row->keySize, 3))
+        !memcmp(prefix->text + 3 * (prefix->chars - 1), utf8, 3))
         cost -= 120;
     if (dest->count == BeamWidth && cost >= dest->top[BeamWidth - 1].cost) return;
     Reading next = {.cost = cost, .chars = (uint8_t)nextChars};
     memcpy(next.text, prefix->text, 3 * prefix->chars);
-    memcpy(next.text + 3 * prefix->chars, row->data + row->keySize, 3 * wchars);
+    memcpy(next.text + 3 * prefix->chars, utf8, 3 * wchars);
     int slot = 0;
     for (int i = 0; i < dest->count; i++) {
         if (dest->top[i].chars == next.chars &&
@@ -491,6 +517,10 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
     memmove(dest->top + slot + 1, dest->top + slot, (last - slot) * sizeof(Reading));
     dest->top[slot] = next;
     dest->count = last + 1;
+}
+
+static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars) {
+    offerBytes(dest, prefix, row->data + row->keySize, wchars, row->cost);
 }
 
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input {
@@ -510,30 +540,58 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
     uint64_t cuts=boundaries(&path,n);
     int size=__builtin_popcountll(cuts)-1;
     if (size<3 || size>SentenceLimit) return @[];
-    const BOOL lockShortCuts = (size <= 4);
+    BOOL allCompounds = YES;
+    for (int end=n; end; end=path.prev[end]) {
+        const Row *r=path.best[end];
+        if (!r || !r->breaks || r->cost>DirectPairCost) { allCompounds = NO; break; }
+    }
 
     Beam beams[MaxInput+1]={0};
     beams[0].count=1;
     for (int start=0; start<n; ++start) {
         if (!beams[start].count) continue;
-        if (lockShortCuts && !(cuts & (1ULL << start))) continue;
         Path suffix={0};
         [self extend:&suffix from:0 key:key+start length:n-start breaks:0 abbreviated:NO];
         for (int end=start+1; end<=n; ++end) {
-            if (lockShortCuts && !(cuts & (1ULL << end))) continue;
+            if (_short.words && size <= 16 && (cuts & (1ULL << start)) && (cuts & (1ULL << end)) &&
+                end - start >= 2 && end - start <= 12) {
+                uint32_t subEnds = (uint32_t)((cuts >> start) & ((1ULL << (end - start + 1)) - 1) & ~1ULL);
+                int subSylls = __builtin_popcount(subEnds);
+                if (subSylls == 2 || (subSylls == 3 && size >= 5)) {
+                    ShortList sub = {0};
+                    if (subSylls == 2)
+                        shortWalk(&_short, &sub, key + start, end - start, 0, subEnds, 0, 0, 0);
+                    else
+                        shortWalkFull(&_short, &sub, key + start, end - start, 0, 0, subEnds, 0, 0, 0, 0);
+                    int pLim = MIN(4, beams[start].count);
+                    int addedSub = 0;
+                    for (int si = 0; si < sub.count && addedSub < 2 && sub.scores[si] >= PairFloor; ++si) {
+                        if (sub.items[si]->text[2] != 0) continue;
+                        uint16_t c0 = sub.items[si]->text[0], c1 = sub.items[si]->text[1];
+                        if (c0 < 0x4e00 || c0 > 0x9fff || c1 < 0x4e00 || c1 > 0x9fff) continue;
+                        char u8[6] = {
+                            (char)(0xe0 | (c0 >> 12)), (char)(0x80 | ((c0 >> 6) & 63)), (char)(0x80 | (c0 & 63)),
+                            (char)(0xe0 | (c1 >> 12)), (char)(0x80 | ((c1 >> 6) & 63)), (char)(0x80 | (c1 & 63))
+                        };
+                        int scCost = MAX(320, 1865 - (sub.scores[si] * 100) / 16);
+                        for (int j = 0; j < pLim; ++j)
+                            offerBytes(&beams[end], &beams[start].top[j], u8, 2, scCost);
+                        ++addedSub;
+                    }
+                }
+            }
             Matches range=suffix.heads[end-start];
             if (range.start>=range.end) continue;
             int foundWords=0, foundChars=0;
-            int baseLim = lockShortCuts ? 5 : 6;
-            int wordLim = end-start==2 && key[start]=='d' && key[start+1]=='u' ? 8 : baseLim;
-            int charLim = lockShortCuts ? 5 : 7;
-            uint32_t scanEnd = lockShortCuts ? range.end : MIN(range.end, range.start + 36);
-            for (uint32_t i=range.start; i<scanEnd && (lockShortCuts ? (foundWords + foundChars < wordLim) : (foundWords<wordLim || foundChars<charLim)); i++) {
+            int wordLim = end-start==2 && key[start]=='d' && key[start+1]=='u' ? 8 : 6;
+            int charLim = (size <= 4) ? 6 : 7;
+            uint32_t scanEnd = MIN(range.end, range.start + (size <= 4 ? 22 : 36));
+            for (uint32_t i=range.start; i<scanEnd && (foundWords<wordLim || foundChars<charLim); i++) {
                 const Row *r=[self row:i];
                 if (!r || !r->textSize || (r->textSize % 3) != 0) continue;
                 int wchars = r->textSize / 3;
-                if (!lockShortCuts && wchars == 1 && foundChars >= charLim) continue;
-                if (!lockShortCuts && wchars > 1 && foundWords >= wordLim) continue;
+                if (wchars == 1 && foundChars >= charLim) continue;
+                if (wchars > 1 && foundWords >= wordLim) continue;
                 if (__builtin_popcountll(r->breaks) != wchars - 1) continue;
                 // Skip non-CJK rows (e.g. mixed ASCII/English entries) so UTF-8 3*wchars invariant holds
                 BOOL allCjk = YES;
@@ -574,6 +632,8 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
                         if (memcmp(candidate+3*left,r->data+r->keySize,r->textSize)) {
                             if (size-right>=2 && r->breaks && r->cost<=750)
                                 costs[text]=@(excess);
+                            else if (size<=4 && allCompounds)
+                                costs[text]=@(MAX(240, excess));
                             break;
                         }
                         right=left;
