@@ -4,8 +4,8 @@
 // For v2 Joint models, passes the exact pinyin `key` into CandidateTree so all
 // hidden states attend to both `context` and `key`.
 namespace qp_readings {
-constexpr int breadth = 8, beam = 16, proposals = 6, endings = 32;
-constexpr size_t branchNodeBudget = 96;
+constexpr int breadth = 9, beam = 20, proposals = 8, endings = 32;
+constexpr size_t extraBranchBudget = 96;
 
 struct Letters {
     unichar chars[endings]{};
@@ -113,9 +113,10 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     if (!model.pairs || n < 2 || n > 24 || (n == 2 && !context.length) || first.corrected ||
         first.personalName || first.customWord || first.composedInitials || first.consumed != key.length ||
         ![words.firstObject isEqual:first.text]) return nil;
-    for (NSString *word in words) if ((int)word.length != n) return nil;
-    uint64_t protectedWords = 0;
-    NSArray<NSString *> *sounds = [engine syllables:key longWords:&protectedWords];
+    for (NSString *word in words)
+        if ((int)word.length != n && !(n >= 5 && (int)word.length == n - 1)) return nil;
+    uint64_t protectedWords = 0, compoundWords = 0;
+    NSArray<NSString *> *sounds = [engine syllables:key longWords:&protectedWords compoundWords:&compoundWords];
     if ((int)sounds.count != n) return nil;
     // Fast-skip single-candidate fully-protected 3+ char dictionary compounds (margin=6.0 never promotes).
     if (words.count == 1 && n < 63 && protectedWords == ((1ULL << n) - 1)) return nil;
@@ -134,7 +135,7 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     }
     const uint32_t anyAmbiguous = ambiguousDu | ambiguousLiao | ambiguousZhao;
     auto polyphonePenalty = [&](NSString *s) -> float {
-        if (!anyAmbiguous) return 0.f;
+        if (!anyAmbiguous || (int)s.length != n) return 0.f;
         float pen = 0.f;
         for (uint32_t bits = ambiguousDu; bits; bits &= bits - 1)
             if ([s characterAtIndex:__builtin_ctz(bits)] == u'都') pen += omissionCost;
@@ -163,10 +164,10 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     const double v1Beta = !net.joint ? qp_native::v1EosBeta() : 0.0;
     const bool useFastEosLeaves = useJointKey || v1Beta > 0.0;
     CandidateTree tree;
-    if (!tree.packJoint(words, context, qp_native::context, useJointKey ? key : nil, net.ids, false))
+    if (!tree.packJoint(words, context, net.contextLimit, useJointKey ? key : nil, net.ids, false))
         return nil;
-    const size_t nodeLimit = std::min<size_t>(CandidateTree::maxNodes,
-                                              size_t(tree.prefixNodes) + branchNodeBudget);
+    const size_t nodeLimit = std::min<size_t>(CandidateTree::maxNodes - 24,
+                                              tree.nodes.size() + extraBranchBudget);
     NSUInteger original = words.count;
     NSMutableArray<NSString *> *batch = [words mutableCopy];
     auto add = [&](const unichar *chars) {
@@ -184,24 +185,132 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
         }
     } else if (tree.nodes.size() < nodeLimit && tree.batch < 32) {
         unichar begin = context.length ? [context characterAtIndex:context.length - 1] : 0;
-        prefixes(Transitions(model.pairs), parts, n, begin, add);
+        Transitions trans(model.pairs);
+        if (n >= 5 && n <= 20) {
+            unichar baseChars[24];
+            [first.text getCharacters:baseChars range:NSMakeRange(0, n)];
+            struct AnchoredCand {
+                int delta;
+                int absCost;
+                unichar text[24];
+            };
+            std::vector<AnchoredCand> anchored;
+            anchored.reserve(20);
+            auto collectSingleSite = [&](const unichar *srcChars, int bonusBias) {
+                for (int j = 0; j < n - 1; ++j) {
+                    if (compoundWords & (1ULL << j)) continue;
+                    const unichar prev = j ? srcChars[j - 1] : begin;
+                    const unichar next = srcChars[j + 1];
+                    const int baseBi = trans.cost(prev, srcChars[j]) + trans.cost(srcChars[j], next);
+                    const int lim = std::min(parts[j].count, 22);
+                    int best1 = INT_MAX, best2 = INT_MAX;
+                    unichar c1 = 0, c2 = 0;
+                    for (int r = 0; r < lim; ++r) {
+                        const unichar alt = parts[j].chars[r];
+                        if (alt == srcChars[j]) continue;
+                        const int bi = trans.cost(prev, alt) + trans.cost(alt, next);
+                        if (bi > baseBi + 32) continue;
+                        if (bi < best1) { best2 = best1; c2 = c1; best1 = bi; c1 = alt; }
+                        else if (bi < best2) { best2 = bi; c2 = alt; }
+                    }
+                    if (c1) {
+                        AnchoredCand ac{best1 - baseBi + bonusBias, best1, {}};
+                        std::memcpy(ac.text, srcChars, n * sizeof(unichar));
+                        ac.text[j] = c1;
+                        anchored.push_back(ac);
+                    }
+                    if (c2 && bonusBias == 0) {
+                        AnchoredCand ac{best2 - baseBi, best2, {}};
+                        std::memcpy(ac.text, srcChars, n * sizeof(unichar));
+                        ac.text[j] = c2;
+                        anchored.push_back(ac);
+                    }
+                }
+            };
+            // 1. Single unprotected interior position j on first.text (and first distinct multi-word lattice alternative)
+            collectSingleSite(baseChars, 0);
+            for (NSUInteger wi = 1; wi < original; ++wi) {
+                if ((int)words[wi].length != n) continue;
+                unichar altChars[24];
+                [words[wi] getCharacters:altChars range:NSMakeRange(0, n)];
+                int diffs = 0;
+                bool aligned = true;
+                for (int j = 0; j < n; ++j) {
+                    if (altChars[j] != baseChars[j]) ++diffs;
+                    if (parts[j].find(net.ids[altChars[j]]) < 0) { aligned = false; break; }
+                }
+                if (aligned && diffs >= 2) {
+                    collectSingleSite(altChars, 2);
+                    break;
+                }
+            }
+            // 2. Adjacent unprotected 2-syllable OOV spans (j, j + 1) (e.g. 肘子, 社情, 扇叶, 贮粪)
+            for (int j = 0; j + 1 < n; ++j) {
+                if ((compoundWords & (1ULL << j)) || (compoundWords & (1ULL << (j + 1)))) continue;
+                const unichar prev = j ? baseChars[j - 1] : begin;
+                const unichar after = (j + 2 < n) ? baseChars[j + 2] : 0;
+                const int baseTri = trans.cost(prev, baseChars[j]) + trans.cost(baseChars[j], baseChars[j + 1]) +
+                                    (after ? trans.cost(baseChars[j + 1], after) : 0);
+                const int m1 = std::min(parts[j].count, 16);
+                const int m2 = std::min(parts[j + 1].count, 16);
+                int cPrev[16], cAfter[16];
+                for (int r1 = 0; r1 < m1; ++r1) cPrev[r1] = trans.cost(prev, parts[j].chars[r1]);
+                for (int r2 = 0; r2 < m2; ++r2) cAfter[r2] = after ? trans.cost(parts[j + 1].chars[r2], after) : 0;
+                int best1 = INT_MAX, best2 = INT_MAX;
+                unichar p1a = 0, p1b = 0, p2a = 0, p2b = 0;
+                for (int r1 = 0; r1 < m1; ++r1) {
+                    if (cPrev[r1] > baseTri + 30) continue;
+                    const unichar ch1 = parts[j].chars[r1];
+                    for (int r2 = 0; r2 < m2; ++r2) {
+                        const unichar ch2 = parts[j + 1].chars[r2];
+                        if (ch1 == baseChars[j] && ch2 == baseChars[j + 1]) continue;
+                        const int tri = cPrev[r1] + trans.cost(ch1, ch2) + cAfter[r2];
+                        if (tri > baseTri + 28) continue;
+                        if (tri < best1) {
+                            best2 = best1; p2a = p1a; p2b = p1b;
+                            best1 = tri; p1a = ch1; p1b = ch2;
+                        } else if (tri < best2) {
+                            best2 = tri; p2a = ch1; p2b = ch2;
+                        }
+                    }
+                }
+                if (p1a) {
+                    AnchoredCand ac{best1 - baseTri, best1, {}};
+                    std::memcpy(ac.text, baseChars, n * sizeof(unichar));
+                    ac.text[j] = p1a; ac.text[j + 1] = p1b;
+                    anchored.push_back(ac);
+                }
+                if (p2a) {
+                    AnchoredCand ac{best2 - baseTri, best2, {}};
+                    std::memcpy(ac.text, baseChars, n * sizeof(unichar));
+                    ac.text[j] = p2a; ac.text[j + 1] = p2b;
+                    anchored.push_back(ac);
+                }
+            }
+            std::sort(anchored.begin(), anchored.end(), [](const AnchoredCand &a, const AnchoredCand &b) {
+                return a.delta != b.delta ? a.delta < b.delta : a.absCost < b.absCost;
+            });
+            const size_t take = std::min<size_t>(anchored.size(), 5);
+            for (size_t k = 0; k < take; ++k) add(anchored[k].text);
+        }
+        prefixes(trans, parts, n, begin, add);
     }
 
     if (useFastEosLeaves) {
         const float eosW = useJointKey ? 1.0f : float(v1Beta);
         const double outDenom = useJointKey ? double(n) : (double(n) + v1Beta);
-        std::array<qp_native::Halves, qp_native::layers> localKV;
+        std::array<qp_native::Halves, qp_native::maxLayers> localKV;
         const size_t totalNodes = tree.nodes.size();
-        const size_t maxWithLeaves = totalNodes + original + 4;
+        const size_t maxWithLeaves = totalNodes + original + 6;
         if (maxWithLeaves > CandidateTree::maxNodes) return @[];
         if (net.prefix && net.prefix->abandoned.load(std::memory_order_relaxed)) return @[];
         const size_t shared = net.prefix ? net.prefix->shared(tree) : 0;
         net.temp.reserve(maxWithLeaves, net.d, net.f);
         if (shared) {
             std::copy_n(net.prefix->hidden.begin(), shared * net.d, net.temp.attention.begin());
-            for (size_t l = 0; l < qp_native::layers; ++l) {
-                localKV[l].resize(2 * net.d * maxWithLeaves);
-                const size_t avail = std::min(net.prefix->kv[l].size(), 2 * net.d * shared);
+            for (size_t l = 0; l < net.numLayers; ++l) {
+                localKV[l].resize(net.kvStride * maxWithLeaves);
+                const size_t avail = std::min(net.prefix->kv[l].size(), net.kvStride * shared);
                 std::copy_n(net.prefix->kv[l].begin(), avail, localKV[l].begin());
             }
         }
@@ -213,28 +322,32 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
                 std::copy_n(tree.parents.begin(), keepPref, net.prefix->parents.begin());
                 std::copy_n(tree.positions.begin(), keepPref, net.prefix->positions.begin());
                 net.prefix->hidden.assign(net.temp.attention.begin(), net.temp.attention.begin() + keepPref * net.d);
-                for (size_t l = 0; l < qp_native::layers; ++l)
-                    net.prefix->kv[l].assign(localKV[l].begin(), localKV[l].begin() + 2 * net.d * keepPref);
+                for (size_t l = 0; l < net.numLayers; ++l)
+                    net.prefix->kv[l].assign(localKV[l].begin(), localKV[l].begin() + net.kvStride * keepPref);
                 net.prefix->count = keepPref;
             }
         }
 
         std::vector<float> charSums(batch.count, 0.f);
+        std::vector<float> scaledCharSums(batch.count, 0.f);
         for (NSUInteger i = 0; i < batch.count; ++i) {
+            const int wiLen = int(tree.lengths[i]);
             float s = 0.f;
-            for (int j = 0; j < n; ++j) {
+            for (int j = 0; j < wiLen; ++j) {
                 auto cell = i * n + j;
                 s += net.tokenScore(tree.steps[cell], tree.choices[cell]);
             }
             if (!std::isfinite(s)) return @[];
             s -= polyphonePenalty(batch[i]);
             charSums[i] = s;
+            scaledCharSums[i] = (wiLen == n) ? s : (s * float(n) / float(wiLen));
         }
 
         const Letters &last = parts[n - 1];
         uint32_t seen[CandidateTree::maxNodes]{};
         bool visited[CandidateTree::maxNodes]{};
         for (NSUInteger i = 0; i < original; ++i) {
+            if (int(tree.lengths[i]) != n) continue;
             auto cell = (i + 1) * n - 1;
             int rank = last.find(tree.choices[cell]);
             if (rank >= 0 && size_t(tree.steps[cell]) < CandidateTree::maxNodes)
@@ -243,8 +356,9 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
 
         struct NovelCand { float charSum; NSUInteger chosen; int endingRank; CandidateTree::Id parentNode; };
         std::vector<NovelCand> topNovels;
-        topNovels.reserve(4);
+        topNovels.reserve(6);
         for (NSUInteger i = 0; i < batch.count; ++i) {
+            if (int(tree.lengths[i]) != n) continue;
             auto cell = (i + 1) * n - 1;
             auto node = tree.steps[cell];
             if (size_t(node) >= CandidateTree::maxNodes || visited[node]) continue;
@@ -257,29 +371,29 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             for (int j = 0; j < last.count; ++j) {
                 if (seen[node] & (1u << j)) continue;
                 float value = prefix + net.tokenScore(node, last.ids[j]) - endingPenalty(last.chars[j]);
-                if (topNovels.size() < 3 || value > topNovels.back().charSum) {
+                if (topNovels.size() < 5 || value > topNovels.back().charSum) {
                     auto pos = std::find_if(topNovels.begin(), topNovels.end(),
                                             [&](const NovelCand &c) { return value > c.charSum; });
                     topNovels.insert(pos, {value, i, j, node});
-                    if (topNovels.size() > 3) topNovels.resize(3);
+                    if (topNovels.size() > 5) topNovels.resize(5);
                 }
             }
         }
 
         float maxOrigCharSum = -INFINITY;
         for (NSUInteger i = 0; i < original; ++i)
-            maxOrigCharSum = std::max(maxOrigCharSum, charSums[i]);
+            maxOrigCharSum = std::max(maxOrigCharSum, scaledCharSums[i]);
 
         // Fast early return when original == 1 and no novel ending is within 3.5 nats of charSums[0],
         // OR when orig[0] leads all alternatives & novel endings by > 4.0 nats before <eos>!
         bool secondBestClose = false;
         for (NSUInteger i = 1; i < original; ++i)
-            if (charSums[i] >= charSums[0] - 3.2f) { secondBestClose = true; break; }
+            if (scaledCharSums[i] >= scaledCharSums[0] - 3.2f) { secondBestClose = true; break; }
         const bool novelClose = !topNovels.empty() && topNovels.front().charSum >= maxOrigCharSum - 2.8f;
         if (!secondBestClose && !novelClose) {
             NSMutableArray<NSNumber *> *fastOut = [NSMutableArray arrayWithCapacity:original];
             for (NSUInteger i = 0; i < original; ++i)
-                [fastOut addObject:@(double(charSums[i]) / double(n))];
+                [fastOut addObject:@(double(charSums[i]) / double(tree.lengths[i]))];
             return fastOut;
         }
 
@@ -295,8 +409,9 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
         // Only evaluate <eos> leaf nodes on orig[0] + contenders within 3.2 nats of maxOrigCharSum!
         std::vector<ssize_t> origLeaf(original, -1);
         for (NSUInteger i = 0; i < original; ++i) {
-            if (i == 0 || charSums[i] >= maxOrigCharSum - 3.2f) {
-                auto cell = (i + 1) * n - 1;
+            if (i == 0 || scaledCharSums[i] >= maxOrigCharSum - 3.2f) {
+                const int wiLen = int(tree.lengths[i]);
+                auto cell = i * n + (wiLen - 1);
                 origLeaf[i] = ssize_t(appendLeaf(tree.steps[cell], tree.choices[cell]));
             }
         }
@@ -314,13 +429,16 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
         NSMutableArray<NSNumber *> *outScores = [NSMutableArray arrayWithCapacity:original];
         float highest = -INFINITY;
         for (NSUInteger i = 0; i < original; ++i) {
+            const int wiLen = int(tree.lengths[i]);
             float eosSc = (origLeaf[i] >= 0)
                               ? net.tokenScore(size_t(origLeaf[i]), CandidateTree::tokEos)
                               : (baseEos - 1.0f);
             float tot = charSums[i] + eosW * eosSc;
             if (!std::isfinite(tot)) return @[];
-            highest = std::max(highest, tot);
-            [outScores addObject:@(double(tot) / outDenom)];
+            const double iDenom = useJointKey ? double(wiLen) : (double(wiLen) + v1Beta);
+            const double avgSc = double(tot) / iDenom;
+            highest = std::max(highest, float(avgSc * outDenom));
+            [outScores addObject:@(avgSc)];
         }
 
         float best = -INFINITY;
@@ -368,6 +486,7 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     bool visited[CandidateTree::maxNodes]{};
     for (NSUInteger i = 0; i < original; ++i) {
         highest = std::max(highest, n * scores[i].floatValue);
+        if (int(tree.lengths[i]) != n) continue;
         auto cell = (i + 1) * n - 1;
         int rank = last.find(tree.choices[cell]);
         if (rank >= 0 && size_t(tree.steps[cell]) < CandidateTree::maxNodes)
@@ -376,6 +495,7 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     NSUInteger chosen = 0;
     unichar ending = 0;
     for (NSUInteger i = 0; i < batch.count; ++i) {
+        if (int(tree.lengths[i]) != n) continue;
         auto cell = (i + 1) * n - 1;
         auto node = tree.steps[cell];
         if (size_t(node) >= CandidateTree::maxNodes || visited[node]) continue;

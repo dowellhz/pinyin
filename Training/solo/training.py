@@ -13,8 +13,10 @@ import torch
 
 if __package__:
     from .model import BOS, MAX_CTX, VOCAB, LM
+    from .modern_model import ModernLM
 else:
     from model import BOS, MAX_CTX, VOCAB, LM
+    from modern_model import ModernLM
 
 
 def digest(path):
@@ -52,6 +54,13 @@ def load_model(path, vocab="vocab.json", device="cpu"):
     ck = checkpoint(path)
     if digest(vocab) != ck["vocab"]:
         raise ValueError("Checkpoint/vocabulary mismatch")
+    arch = ck.get("arch") or ck.get("args", {}).get("arch")
+    if arch == "qpcaus06" or "layers.0.gate_up.weight" in ck["model"]:
+        m = ModernLM(ck.get("args", {}).get("size", "8m"))
+        clean_sd = {k.replace("_orig_mod.", ""): v for k, v in ck["model"].items()
+                    if not k.endswith(("rope_cos", "rope_sin"))}
+        m.load_state_dict(clean_sd, strict=True)
+        return m.to(device)
     m = LM(ck["args"].get("size","8m"))
     m.load_state_dict(ck["model"])
     return m.to(device)
@@ -65,10 +74,13 @@ def checkpoint(path):
             if set(meta) != {"qingpin_8m_vocab_sha256"}:
                 raise ValueError("Expected QingPin 8M weights and vocabulary checksum")
             weights = {k: data.get_tensor(k) for k in data.keys()}
-        if (sum(t.numel() for t in weights.values()) != 7_905_280 or
+        n_params = sum(t.numel() for t in weights.values())
+        if (n_params not in (7_905_280, 7_914_240) or
                 any(t.dtype != torch.float32 or not torch.isfinite(t).all() for t in weights.values())):
             raise ValueError("Invalid 8M FP32 parameters")
-        return dict(args={"size": "8m"}, vocab=meta["qingpin_8m_vocab_sha256"], model=weights)
+        arch = "qpcaus06" if n_params == 7_914_240 else "qpcaus01"
+        return dict(args={"size": "8m", "arch": arch}, arch=arch,
+                    vocab=meta["qingpin_8m_vocab_sha256"], model=weights)
     with torch.serialization.safe_globals([Counter]):
         return torch.load(path, map_location="cpu", weights_only=True)
 

@@ -426,9 +426,195 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
     return extra.apply(ranked,key.length);
 }
 
+#ifdef QP_NATIVE_ONLY
+static bool isPhoneticTwoCharRepair(const qp_variant::Channel *channel, NSString *key, NSString *word) {
+    if (!channel || !key || !word || word.length != 2) return false;
+    const std::string raw = key.UTF8String;
+    const size_t n = raw.size();
+    if (n < 3 || n > 12) return false;
+    const auto &index = channel->index;
+    std::vector<std::string> oneEdits;
+    oneEdits.reserve(12);
+    auto addIfValid = [&](const std::string &cand, bool collect) {
+        if (cand.size() < 2 || cand.size() > 14 || cand == raw) return false;
+        if (index.canParse(cand.c_str(), cand.size()) && index.matches(word, cand, false)) return true;
+        if (collect) oneEdits.push_back(cand);
+        return false;
+    };
+    for (size_t i = 0; i < n; ++i) {
+        if (qp_variant::isPhoneticInsertOrDelete(raw.c_str(), n, i, raw[i], false)) {
+            if (addIfValid(raw.substr(0, i) + raw.substr(i + 1), true)) return true;
+        }
+        char alt = 0;
+        if (raw[i] == 'n') alt = 'l';
+        else if (raw[i] == 'l') alt = 'n';
+        else if (raw[i] == 'f') alt = 'h';
+        else if (raw[i] == 'h') alt = 'f';
+        else if (raw[i] == 'r') alt = 'l';
+        if (alt) {
+            std::string s = raw;
+            s[i] = alt;
+            if (addIfValid(s, true)) return true;
+            if (raw[i] == 'l') { s[i] = 'r'; if (addIfValid(s, true)) return true; }
+        }
+    }
+    for (size_t i = 0; i <= n; ++i) {
+        for (char c : {'h', 'g'}) {
+            if (qp_variant::isPhoneticInsertOrDelete(raw.c_str(), n, i, c, true)) {
+                if (addIfValid(raw.substr(0, i) + c + raw.substr(i), true)) return true;
+            }
+        }
+    }
+    for (const auto &s1 : oneEdits) {
+        const size_t m = s1.size();
+        for (size_t i = 0; i < m; ++i) {
+            if (qp_variant::isPhoneticInsertOrDelete(s1.c_str(), m, i, s1[i], false)) {
+                if (addIfValid(s1.substr(0, i) + s1.substr(i + 1), false)) return true;
+            }
+        }
+        for (size_t i = 0; i <= m; ++i) {
+            for (char c : {'h', 'g'}) {
+                if (qp_variant::isPhoneticInsertOrDelete(s1.c_str(), m, i, c, true)) {
+                    if (addIfValid(s1.substr(0, i) + c + s1.substr(i), false)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+#endif
+
+static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRank *model,
+                                                          NSString *key, NSArray<Candidate *> *list
+#ifdef QP_NATIVE_ONLY
+                                                          , const qp_variant::Channel *channel
+#endif
+                                                          ) {
+#ifdef QP_NATIVE_ONLY
+    if (!engine || !model.network || !model.network->modern || key.length < 3 || key.length > 12) return list;
+    Candidate *first = list.firstObject;
+    if (!first || first.consumed != key.length || first.text.length != 2 ||
+        first.personalName || first.composedInitials || first.customWord || first.modelName || !han(first.text))
+        return list;
+
+    NSMutableDictionary<NSString *, NSNumber *> *costMap = [NSMutableDictionary dictionaryWithCapacity:12];
+    const int viterbiCost = [engine twoCharDirectCosts:key into:costMap];
+    if (viterbiCost == INT_MAX) return list;
+
+    NSMutableArray<Candidate *> *litChoices = [NSMutableArray arrayWithCapacity:10];
+    NSMutableArray<NSString *> *words = [NSMutableArray arrayWithCapacity:11];
+    if (first.corrected) [words addObject:first.text];
+    for (Candidate *item in list) {
+        if (item.corrected || item.personalName || item.composedInitials || item.customWord ||
+            item.consumed != key.length || item.text.length != 2 || !han(item.text))
+            continue;
+        if ([words containsObject:item.text]) continue;
+        [litChoices addObject:item];
+        [words addObject:item.text];
+        if (litChoices.count >= 8) break;
+    }
+    if (!litChoices.count) return list;
+
+    auto candLexCost = [&](NSString *w, NSUInteger litRank) -> float {
+        NSNumber *dc = costMap[w];
+        if (dc) return dc.floatValue;
+        return std::max(1080.f, float(viterbiCost)) + 35.f * float(litRank);
+    };
+
+    if (!first.corrected) {
+        if (litChoices.count < 2 || litChoices.firstObject != first) return list;
+        const float c0 = candLexCost(first.text, 0);
+        float minOther = 1e9f;
+        for (NSUInteger j = 1; j < litChoices.count; ++j)
+            minOther = std::min(minOther, candLexCost(litChoices[j].text, j));
+        if (!first.sentencePrefixLength && c0 <= 620.f && minOther >= c0 + 165.f) return list;
+    }
+
+    qp_native::Floats vComb, vCAvg, vEos;
+    if (!model.network->scoresWithParts(words, @"", true, vComb, vCAvg, vEos) || vComb.size() != words.count)
+        return list;
+
+    const size_t litOffset = first.corrected ? 1 : 0;
+    NSUInteger bestLit = 0;
+    float bestFused = -1e9f, firstFused = -1e9f;
+    for (NSUInteger j = 0; j < litChoices.count; ++j) {
+        const size_t si = litOffset + j;
+        const float cj = candLexCost(litChoices[j].text, j);
+        const float fused = 0.50f * vCAvg[si] + 0.50f * vComb[si] - 0.19f * (cj / 100.0f) - 0.035f * float(j);
+        if (j == 0) firstFused = fused;
+        if (fused > bestFused) {
+            bestFused = fused;
+            bestLit = j;
+        }
+    }
+
+    if (first.corrected) {
+        const float corrScore = 0.50f * vCAvg[0] + 0.50f * vComb[0];
+        const size_t bsi = litOffset + bestLit;
+        const float litScore = 0.50f * vCAvg[bsi] + 0.50f * vComb[bsi];
+        const BOOL attestedLit = costMap[litChoices[bestLit].text] != nil;
+        const bool isPhon = isPhoneticTwoCharRepair(channel, key, first.text);
+        if (isPhon) {
+            if ((attestedLit && litScore >= -5.60f && litScore >= corrScore - 0.25f) ||
+                (litScore >= -5.00f && litScore >= corrScore + 0.05f)) {
+                Candidate *winner = litChoices[bestLit];
+                if (attestedLit) winner.sentencePrefixLength = 0;
+                NSMutableArray *ranked = [list mutableCopy];
+                [ranked removeObjectIdenticalTo:winner];
+                [ranked insertObject:winner atIndex:0];
+                return ranked;
+            }
+            return list;
+        }
+        NSString *litWord = litChoices[bestLit].text;
+        NSArray<NSNumber *> *c1Arr = [model scores:@[[litWord substringToIndex:1]] context:@"" key:nil includeEos:NO];
+        const float c1Sc = c1Arr.count ? c1Arr.firstObject.floatValue : -7.5f;
+        const float c2GivenC1 = 2.0f * vCAvg[bsi] - c1Sc;
+        if ((attestedLit && litScore >= -6.35f && litScore >= corrScore - 1.65f) ||
+            (c2GivenC1 >= -7.85f && litScore >= corrScore - 1.55f) ||
+            (litScore >= -5.40f && litScore >= corrScore - 0.95f)) {
+            Candidate *winner = litChoices[bestLit];
+            if (attestedLit) winner.sentencePrefixLength = 0;
+            NSMutableArray *ranked = [list mutableCopy];
+            [ranked removeObjectIdenticalTo:winner];
+            [ranked insertObject:winner atIndex:0];
+            return ranked;
+        }
+        return list;
+    }
+
+    const float c0 = candLexCost(first.text, 0);
+    const float minLead = (!first.sentencePrefixLength && c0 < 780.f) ? 0.24f : 0.18f;
+    if (bestLit > 0 && bestFused - firstFused >= minLead) {
+        Candidate *winner = litChoices[bestLit];
+        if (costMap[winner.text] != nil) winner.sentencePrefixLength = 0;
+        NSMutableArray *ranked = [list mutableCopy];
+        [ranked removeObjectIdenticalTo:winner];
+        [ranked insertObject:winner atIndex:0];
+        return ranked;
+    }
+#else
+    (void)engine; (void)model; (void)key;
+#endif
+    return list;
+}
+
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
-                                    NSString *key, NSArray<Candidate *> *list, BOOL *strongContext) {
+                                    NSString *key, NSArray<Candidate *> *list, BOOL *strongContext
+#ifdef QP_NATIVE_ONLY
+                                    , const qp_variant::Channel *channel = nullptr
+#endif
+                                    ) {
     if (list.firstObject.customWord || list.firstObject.modelName) return list;
+#ifdef QP_NATIVE_ONLY
+    if (!context.length && model.network && model.network->modern &&
+        list.firstObject.text.length == 2 && list.firstObject.consumed == key.length &&
+        (list.firstObject.corrected || list.firstObject.sentencePrefixLength > 0) &&
+        !list.firstObject.personalName && !list.firstObject.composedInitials &&
+        key.length >= 3 && key.length <= 12) {
+        return rankTwoCharUncontextualized(engine, model, key, list, channel);
+    }
+#endif
     // Use only the same recent, contiguous context as the local model.
     // Never generate a name from initials, a repair, or a partial match.
     if (context.length && !list.firstObject.corrected) {
@@ -654,9 +840,16 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     else [self warmUp];
     BOOL ordinary=items.count>=2 && items.firstObject.consumed==key.length && han(items.firstObject.text);
     if (!items.firstObject.sentencePrefixLength) {
-        // With no context, only equal-length initial sequences can reach
+        BOOL twoCharCorrectedModern = NO;
+#ifdef QP_NATIVE_ONLY
+        twoCharCorrectedModern = !context.length && items.firstObject.corrected &&
+                                 items.firstObject.text.length == 2 &&
+                                 !items.firstObject.personalName && !items.firstObject.composedInitials &&
+                                 key.length >= 3 && key.length <= 12;
+#endif
+        // With no context, only equal-length initial sequences (or a corrected 2-char check) reach
         // the scorer below. A full direct word already has its lexical rank.
-        if (key.length>24 || (!context.length &&
+        if (key.length>24 || (!context.length && !twoCharCorrectedModern &&
             (key.length<4 || key.length>8 || items.firstObject.text.length!=key.length ||
              items.firstObject.personalName))) ordinary=NO;
     }
@@ -709,7 +902,11 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
             if (state->prefix.abandoned.load(std::memory_order_relaxed)) run=NO;
         }
 #endif
+#ifdef QP_NATIVE_ONLY
+        result=run ? rerank(self->_fragments,self->_model,context,key,items,&strongContext,self->_channel.get()) : items;
+#else
         result=run ? rerank(self->_fragments,self->_model,context,key,items,&strongContext) : items;
+#endif
 #ifdef QP_NATIVE_ONLY
         if (ranked) {
             baseline=result;

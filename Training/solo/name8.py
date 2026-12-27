@@ -90,31 +90,39 @@ def fit(model, cases, ids):
     model.eval().requires_grad_(False)
     pool, anchors = calibration(ids)
     states = hidden(model, anchors, ids)
-    values = mark8.torch_scores(model, cases.values(), ids)
-    for (_, words, target), scores in zip(cases.values(), values, strict=True):
-        index = ids[target[-1]]
-        prefix = target[:-1]
-        best = max(v for w, v in zip(words, scores, strict=True) if w != target)
-        gap = (best - scores[words.index(target)] + .43) * len(target)
-        if gap <= 0:
-            continue
-        # Raising the final logit by gap raises the mean by gap / length.
-        other = sorted({w[:j] for w in pool for j, c in enumerate(w)
-                        if j > 0 and c == target[-1] and w[:j] != prefix})
-        probes = hidden(model, [""] + other[:256], ids)
-        direction = hidden(model, [prefix], ids)[0]
-        metric = (states.T @ states / len(states) + 1.5 * torch.eye(len(direction), dtype=torch.float64)
-                  + .2 * (probes.T @ probes) / len(probes))
-        delta = torch.linalg.solve(metric, direction)
-        delta *= gap / (delta @ direction)
-        texts = sorted({w for w in pool if target[-1] in w and w not in words},
-                       key=lambda w: (len(w), w))[:18]
-        if texts:
-            batch = mark8.encode((("", w) for w in texts), ids)
-            delta = preserve(model, batch, index, direction, gap, metric, delta)
-        if not torch.isfinite(delta).all():
-            raise ValueError("Non-finite update")
-        model.emb.weight[index] += delta.float()
+    for _pass in range(2):
+        values = mark8.torch_scores(model, cases.values(), ids)
+        if all(
+            scores[words.index(target)] - max(v for w, v in zip(words, scores, strict=True) if w != target) >= .36
+            for (_, words, target), scores in zip(cases.values(), values, strict=True)
+        ):
+            break
+        for (_, words, target), scores in zip(cases.values(), values, strict=True):
+            index = ids[target[-1]]
+            prefix = target[:-1]
+            best_w, best = max(((w, v) for w, v in zip(words, scores, strict=True) if w != target), key=lambda p: p[1])
+            gap = (best - scores[words.index(target)] + .45) * len(target)
+            if gap <= 0:
+                continue
+            # Raising the final logit by gap raises the mean by gap / length; subtract rival state if it shares target[-1].
+            other = sorted({w[:j] for w in pool for j, c in enumerate(w)
+                            if j > 0 and c == target[-1] and w[:j] != prefix})
+            probes = hidden(model, [""] + other[:256], ids)
+            direction = hidden(model, [prefix], ids)[0]
+            if best_w[-1] == target[-1]:
+                direction = direction - hidden(model, [best_w[:-1]], ids)[0]
+            metric = (states.T @ states / len(states) + 1.5 * torch.eye(len(direction), dtype=torch.float64)
+                      + .2 * (probes.T @ probes) / len(probes))
+            delta = torch.linalg.solve(metric, direction)
+            delta *= gap / (delta @ direction)
+            texts = sorted({w for w in pool if target[-1] in w and w not in words},
+                           key=lambda w: (len(w), w))[:18]
+            if texts:
+                batch = mark8.encode((("", w) for w in texts), ids)
+                delta = preserve(model, batch, index, direction, gap, metric, delta)
+            if not torch.isfinite(delta).all():
+                raise ValueError("Non-finite update")
+            model.emb.weight[index] += delta.float()
 
 
 def score_cache(model, cases, ids, graph):

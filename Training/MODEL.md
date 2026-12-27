@@ -2,7 +2,7 @@
 
 轻拼先把拼音切分并召回候选，再用这个模型给每个候选打分。例如，`bianyi` 在「病毒发生了」后应选「变异」，在「这段代码还没有」后应选「编译」。模型只看最近的中文上文与候选本身。应用还会用汉字搭配表补充候选，参考手动置顶、学习记录和词频。
 
-[新一代 8M 架构与缩放律](MODERN_8M.md) · [同规模横向评测](solo/COMPARISON_8M.md) · [模型定义](solo/model.py) · [训练命令](solo/recipe8.py) · [训练数据署名](../Resources/Smart/NOTICE)
+[通俗演进全记录](MODEL_HISTORY.md) · [新一代 8M 架构与缩放律](MODERN_8M.md) · [同规模横向评测](solo/COMPARISON_8M.md) · [模型定义](solo/model.py) · [训练命令](solo/recipe8.py) · [训练数据署名](../Resources/Smart/NOTICE)
 
 ## 从已有模型开始
 
@@ -10,8 +10,8 @@
 
 | 文件 | 字节数 | 用途 |
 |---|---:|---|
-| [qingpin-8m.safetensors](weights/qingpin-8m.safetensors) | 31,628,064 | 77 个 FP32 参数张量及词表摘要，可继续训练 |
-| [lm.qpc](../Resources/Smart/lm.qpc) | 8,132,640 | macOS 应用内的 INT8 权重 |
+| [qingpin-8m.safetensors](weights/qingpin-8m.safetensors) | 31,663,184 | 67 个 FP32 参数张量及词表摘要，可继续训练 |
+| [lm.qpc](../Resources/Smart/lm.qpc) | 8,079,392 | macOS 应用内的 INT8 权重 |
 | [vocab.json](../Resources/Smart/vocab.json) | 135,197 | 字符与整数 ID 的固定映射 |
 | [model.json](../Resources/Smart/model.json) | 431 | 格式、规格和对应的 SHA-256 摘要 |
 | [name-scores.json](../Resources/name-scores.json) | 1,180 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
@@ -183,9 +183,9 @@ python -m solo.recipe8 --execute /path/to/prepared-data --start base --end edge8
 ### 文件校验
 
 ```text
-a01e9b8091b4b9ea9c32db8c5be8d336d518686d4c4b8aa466acda22f096294f  Training/weights/qingpin-8m.safetensors
-13cc40d0be9fb749c40366206d135c39b8a15c57c5e58c459bf2b8da14444495  Resources/Smart/lm.qpc
+9efeca7fbc99eeed5b62979aa5a275a7d92b90ad36f9b92c3f5d3fb87a868ae8  Training/weights/qingpin-8m.safetensors
+da7ee8c7511d633fcc68fb4f2016e1993f3f11b4640ffe060205ddc1f6092010  Resources/Smart/lm.qpc
 88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289  Resources/Smart/vocab.json
-8946d612c676bed5dc27841b4695700063583592c61c23fa87ba9c16226f8711  Resources/name-scores.json
+7b91fce11dc7766541ddd693b356944a962399eefcadd945965e40f1ce542573  Resources/name-scores.json
 51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d  Resources/pairs.qpl
 ```

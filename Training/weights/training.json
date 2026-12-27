@@ -1,14 +1,14 @@
 {
-  "parameters": 7905280,
-  "weights_sha256": "a01e9b8091b4b9ea9c32db8c5be8d336d518686d4c4b8aa466acda22f096294f",
-  "int8_sha256": "13cc40d0be9fb749c40366206d135c39b8a15c57c5e58c459bf2b8da14444495",
+  "parameters": 7914240,
+  "weights_sha256": "9efeca7fbc99eeed5b62979aa5a275a7d92b90ad36f9b92c3f5d3fb87a868ae8",
+  "int8_sha256": "da7ee8c7511d633fcc68fb4f2016e1993f3f11b4640ffe060205ddc1f6092010",
   "vocabulary_sha256": "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289",
   "post_training": {
     "name": "mark8",
     "script": "mark8.py",
     "parent": "edge8f",
-    "parent_weights_sha256": "a92a9fbdb677cc0f1d8c31651bb35050d94d3f1af18fb669bf56118613c10e86",
-    "parent_int8_sha256": "6699cb411d83c710e8cc1402ddf3bc8f995bceefec15e28a9d1b61956340fcdd",
+    "parent_weights_sha256": "3c9503b6d4eae25e1598f3bda751889aa2b73a8c53ecb4b01679a34c73ae3c5a",
+    "parent_int8_sha256": "307ff4dd58ed568f6f85ccf5cb1b7fbae485b9bd2d697847bafc34123022c548",
     "optimizer": "LBFGS",
     "trainable_parameters": 256,
     "groups": 3,
@@ -165,8 +165,8 @@
     "name": "name8",
     "script": "name8.py",
     "parent": "mark8",
-    "parent_weights_sha256": "3a3fa03fd6c61f39843d2a75d30e8e9b48b3b1046a0fc4bc15d4417425fa2a68",
-    "parent_int8_sha256": "e113bcf1045856b65dd2ff4a64fcdc216a39a0127729fadfcafe463187e472cd",
+    "parent_weights_sha256": "f9a305e9c293de3a5ace922fec0e1863d406f2497fc3cb664e8fa9448474cba3",
+    "parent_int8_sha256": "bcc17b2eb379bd46eb06844bea7e5ba11e8ab1763d9e3a28c3d6546e05adbbdd",
     "trainable_parameters": 768,
     "groups": 3,
     "candidates_per_group": 12,
@@ -175,6 +175,6 @@
     "ridge": 1.5,
     "optimizer": "constrained least squares",
     "examples_sha256": "5db842b51e2667829fb71ada2c0110890664733ba76695445a4d367fa2763cef",
-    "scores_sha256": "8946d612c676bed5dc27841b4695700063583592c61c23fa87ba9c16226f8711"
+    "scores_sha256": "7b91fce11dc7766541ddd693b356944a962399eefcadd945965e40f1ce542573"
   }
 }

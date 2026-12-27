@@ -35,7 +35,8 @@ struct Readings {
     std::array<bool, 26> validInitial{};
     std::map<Key, std::vector<uint16_t>> tokens;
     std::array<unichar, cutoff> chars{};
-    std::array<Halves, layers> rootKV;
+    std::array<uint8_t, cutoff> primaryLen{};
+    std::array<Halves, maxLayers> rootKV;
     Floats rootScores;
     std::vector<uint32_t> start;
     std::vector<uint16_t> ids;
@@ -125,6 +126,7 @@ struct Readings {
             if (!first || token < 4 || token >= int64_t(cutoff)) continue;
             chars[token] = ch;
             const auto &s = syllables[first];
+            primaryLen[token] = uint8_t(s.size());
             tokens[s].push_back(token);
             tokens["*" + s.substr(0, 1)].push_back(token);
             if (digraph(s)) tokens["*" + s.substr(0, 2)].push_back(token);
@@ -177,6 +179,52 @@ struct Readings {
             partial = nextPartial;
         }
         return ((shortened ? partial : full) >> key.size()) & 1;
+    }
+
+    // Compute Abbreviation Compression Length Prior for mixed-pinyin candidates:
+    // Longer syllables (dan/dian/zhong/zhuang) save 2..5 keystrokes when abbreviated, whereas 2-letter
+    // light function syllables (de/le/ne/zi/si) save only 1 keystroke and are much less often selectively abbreviated.
+    float mixedCompressionBonus(NSString *text, const Key &key) const {
+        const size_t m = text.length, kLen = key.size();
+        if (m < 2 || m > 16 || kLen <= m || kLen > MaxInput) return 0.0f;
+        int saved[MaxInput + 1], abbrs[MaxInput + 1];
+        std::fill_n(saved, kLen + 1, -1);
+        std::fill_n(abbrs, kLen + 1, 0);
+        saved[0] = 0;
+        for (size_t i = 0; i < m; ++i) {
+            unsigned ch = [text characterAtIndex:i];
+            if (ch < hanStart || ch >= hanEnd) return 0.0f;
+            int nextSaved[MaxInput + 1], nextAbbrs[MaxInput + 1];
+            std::fill_n(nextSaved, kLen + 1, -1);
+            std::fill_n(nextAbbrs, kLen + 1, 0);
+            auto relax = [&](size_t dst, int sv, int ab) {
+                if (dst <= kLen && sv > nextSaved[dst]) {
+                    nextSaved[dst] = sv;
+                    nextAbbrs[dst] = ab;
+                }
+            };
+            for (size_t pos = 0; pos < kLen; ++pos) {
+                if (saved[pos] < 0) continue;
+                for (uint32_t j = start[ch - hanStart]; j < start[ch - hanStart + 1]; ++j) {
+                    const auto &s = syllables[ids[j]];
+                    if (s.empty() || s[0] != key[pos]) continue;
+                    if (pos + s.size() <= kLen && !key.compare(pos, s.size(), s)) {
+                        relax(pos + s.size(), saved[pos], abbrs[pos]);
+                    }
+                    if (s.size() > 1) {
+                        relax(pos + 1, saved[pos] + int(s.size()) - 1, abbrs[pos] + 1);
+                        if (s.size() > 2 && digraph(s) && pos + 1 < kLen && key[pos + 1] == 'h') {
+                            relax(pos + 2, saved[pos] + int(s.size()) - 2, abbrs[pos] + 1);
+                        }
+                    }
+                }
+            }
+            std::copy_n(nextSaved, kLen + 1, saved);
+            std::copy_n(nextAbbrs, kLen + 1, abbrs);
+        }
+        if (saved[kLen] < 0 || abbrs[kLen] <= 0) return 0.0f;
+        const float avgSaved = float(saved[kLen]) / float(abbrs[kLen]);
+        return std::clamp((avgSaved - 1.65f) * 0.45f, -0.35f, 0.55f);
     }
 };
 

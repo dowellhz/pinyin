@@ -44,6 +44,8 @@ FOUNDATION_EXPORT NSArray<NSString *> *QPCompleteCandidates(Engine *engine, NSSt
 - (NSArray<Candidate *> *)lookup:(NSString *)input;
 // Fast full-pinyin Viterbi path cost without allocating candidates. Returns INT_MAX if unparseable.
 - (int)fullPathCost:(const char *)key length:(int)length;
+// Populate exact 2-char whole-word lexical costs (combining words.bin & short.qps on the 100*ln scale) and return best fullPathCost.
+- (int)twoCharDirectCosts:(NSString *)input into:(NSMutableDictionary<NSString *, NSNumber *> *)outCosts;
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input;
 // Costs are the decoder's excess cost over its best path, in hundredths
 // of a log unit. They are useful only within the same full spelling.
@@ -54,7 +56,8 @@ FOUNDATION_EXPORT NSArray<NSString *> *QPCompleteCandidates(Engine *engine, NSSt
 - (NSArray<NSString *> *)syllables:(NSString *)input;
 // Each set bit marks a syllable belonging to a dictionary word of at least three characters.
 - (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)mask;
-// Each set bit marks a syllable belonging to a 3+ char word or a confident 2-char dictionary compound (cost <= 980).
+// Each set bit marks a syllable belonging to a 3+ char word or a confident 2-char dictionary compound.
 - (NSArray<NSString *> *)syllables:(NSString *)input compoundWords:(uint64_t *)mask;
+- (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)longMask compoundWords:(uint64_t *)compMask;
 - (NSArray<Candidate *> *)characters:(NSString *)syllable;
 @end

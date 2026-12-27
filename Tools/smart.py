@@ -23,12 +23,12 @@ ARCHIVE_SHA = "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856"
 CACHE = Path("build/smart")
 DEFAULT = Path(__file__).resolve().parents[1] / "Resources/Smart"
 INT8 = "int8-weights-fp16-matmul"
-GRAPH_8M = "13cc40d0be9fb749c40366206d135c39b8a15c57c5e58c459bf2b8da14444495"
-NAMES_8M = "8946d612c676bed5dc27841b4695700063583592c61c23fa87ba9c16226f8711"
+GRAPH_8M = "da7ee8c7511d633fcc68fb4f2016e1993f3f11b4640ffe060205ddc1f6092010"
+NAMES_8M = "7b91fce11dc7766541ddd693b356944a962399eefcadd945965e40f1ce542573"
 VOCAB_8M = "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289"
 PAIRS_8M = "51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"
 SHORT_WORDS = "e229500ea6a694635a2f05755d842b12709e36eaf57b2f53bebad25a54545a6e"
-VARIANTS = "8088c20fc63bb9e7a62bff6471a6bf8a600d3fbcec4d04f3c1e67054067ebb78"
+VARIANTS = "ace386e00ea766b1b4638a7c6a969c2877e21427fad3717e0bd85192fa7a9474"
 
 
 def fetch(relative, url, digest, offline=False):
@@ -48,7 +48,16 @@ def fetch(relative, url, digest, offline=False):
     return dest
 
 
-def native_size(width, quantization):
+def native_size(width, quantization, context_chars=20):
+    if context_chars == 32:
+        if width != "8m" or quantization != "int8-weights-fp16-matmul":
+            raise ValueError("Unsupported ModernLM native configuration")
+        d, ff, layers, pos = 256, 560, 8, 64
+        matrices = 12288 * d + layers * (d * (d + 128) + d * d + 2 * ff * d + d * ff)
+        scales = 12288 + layers * ((d + 128) + d + 2 * ff + d)
+        norms_and_bias = 12288 + layers * (d + 64 + d) + d
+        header = struct.pack("<8s6I", b"QPCAUS06", d, ff, layers, pos, 12288, 32)
+        return header, len(header) + matrices + 4 * (scales + norms_and_bias)
     d, ff = {"8m": (256, 1024), "16m": (384, 1664)}[width]
     matrices = 12288*d + 6*(4*d*d + 2*d*ff)
     channels = 12288 + 6*(5*d + ff)
@@ -71,11 +80,11 @@ def standalone_files(folder):
     meta = json.loads((source / "model.json").read_text())
     formats = {"qingpin-native-v1": "lm.qpc", "qingpin-causal-v1": "lm.onnx"}
     if (meta.get("format") not in formats or meta.get("version") != 1 or
-            meta.get("context_chars") != 20 or meta.get("size") not in {"8m", "16m"}):
+            meta.get("context_chars") not in (20, 32) or meta.get("size") not in {"8m", "16m"}):
         raise ValueError("Unsupported QingPin model")
     graph = formats[meta["format"]]
     if graph == "lm.qpc":
-        header, size = native_size(meta["size"], meta.get("quantization"))
+        header, size = native_size(meta["size"], meta.get("quantization"), meta.get("context_chars"))
         with (source / graph).open("rb") as f:
             if (f.read(len(header)) != header or (source / graph).stat().st_size != size
                     or meta.get("graph_bytes") != size):
@@ -117,9 +126,9 @@ def default_files(folder):
     folder = Path(folder)
     files = standalone_files(folder)
     meta = json.loads((folder / "model.json").read_text())
-    if (meta.get("size"), meta.get("parameters"), meta.get("quantization"),
+    if (meta.get("size"), meta.get("parameters"), meta.get("context_chars"), meta.get("quantization"),
             meta.get("graph"), meta.get("vocabulary")) != (
-            "8m", 7905280, INT8, GRAPH_8M, VOCAB_8M):
+            "8m", 7914240, 32, INT8, GRAPH_8M, VOCAB_8M):
         raise ValueError("Expected the pinned QingPin 8M INT8 export")
     if (meta.get("variants"), meta.get("variants_parameters")) != (VARIANTS, 0) or "variants_source" in meta:
         raise ValueError("Expected the pinned QingPin reading index")

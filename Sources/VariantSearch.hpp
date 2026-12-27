@@ -6,7 +6,7 @@
 namespace qp_variant {
 using Parts = std::vector<Key>;
 using Path = std::pair<double, Parts>;
-constexpr size_t beamWidth = 12, maxParts = 12;
+constexpr size_t beamWidth = 16, maxPos0Beam = 32, maxParts = 12;
 constexpr size_t jointBeamWidth = 5, jointMaxSteps = 8;
 
 inline bool acceptable(NSString *s) {
@@ -58,16 +58,16 @@ inline void runJointBeam(Model &net, NSString *context, NSString *input, size_t 
     const size_t maxNodes = prefCount + stepsLimit * jointBeamWidth + 2;
     if (maxNodes > Tree::maxNodes) return;
 
-    std::array<Halves, layers> beamKV;
+    std::array<Halves, maxLayers> beamKV;
     net.temp.reserve(maxNodes, net.d, net.f);
 
     // Reuse shared prefix KV from net.prefix without mutating net.prefix!
     size_t shared = net.prefix ? net.prefix->shared(tree) : 0;
     if (shared) {
         std::copy_n(net.prefix->hidden.begin(), shared * net.d, net.temp.attention.begin());
-        for (size_t l = 0; l < layers; ++l) {
-            beamKV[l].resize(2 * net.d * maxNodes);
-            const size_t avail = std::min(net.prefix->kv[l].size(), 2 * net.d * shared);
+        for (size_t l = 0; l < net.numLayers; ++l) {
+            beamKV[l].resize(net.kvStride * maxNodes);
+            const size_t avail = std::min(net.prefix->kv[l].size(), net.kvStride * shared);
             std::copy_n(net.prefix->kv[l].begin(), avail, beamKV[l].begin());
         }
     }
@@ -76,9 +76,9 @@ inline void runJointBeam(Model &net, NSString *context, NSString *input, size_t 
         // Opportunistically populate net.prefix if empty so subsequent CandidateTree reuses prefill!
         if (net.prefix && net.prefix->count < prefCount && prefCount <= Prefix::limit) {
             net.prefix->remember(tree, net.temp.attention, net.d);
-            for (size_t l = 0; l < layers; ++l) {
-                net.prefix->kv[l].resize(2 * net.d * prefCount);
-                std::copy_n(beamKV[l].begin(), 2 * net.d * prefCount, net.prefix->kv[l].begin());
+            for (size_t l = 0; l < net.numLayers; ++l) {
+                net.prefix->kv[l].resize(net.kvStride * prefCount);
+                std::copy_n(beamKV[l].begin(), net.kvStride * prefCount, net.prefix->kv[l].begin());
             }
         }
     }
@@ -257,7 +257,7 @@ inline void runConstrainedJointBeam(Model &net, NSString *context, NSString *inp
         std::vector<Hyp> kept;
     };
     Tree savedTree;
-    std::array<Halves, layers> savedKV;
+    std::array<Halves, maxLayers> savedKV;
     std::vector<SavedStep> savedSteps;
     Parts savedParts;
 
@@ -272,7 +272,7 @@ inline void runConstrainedJointBeam(Model &net, NSString *context, NSString *inp
 
         size_t startPos = 0;
         Tree tree;
-        std::array<Halves, layers> beamKV;
+        std::array<Halves, maxLayers> beamKV;
         std::vector<Hyp> kept;
 
         size_t common = 0;
@@ -289,9 +289,9 @@ inline void runConstrainedJointBeam(Model &net, NSString *context, NSString *inp
             kept = savedSteps[common - 1].kept;
             if (kept.size() > effWidth) kept.resize(effWidth);
             net.temp.reserve(maxNodes, net.d, net.f);
-            for (size_t l = 0; l < layers; ++l) {
-                beamKV[l].resize(2 * net.d * maxNodes);
-                std::copy_n(savedKV[l].begin(), 2 * net.d * reuseNodes, beamKV[l].begin());
+            for (size_t l = 0; l < net.numLayers; ++l) {
+                beamKV[l].resize(net.kvStride * maxNodes);
+                std::copy_n(savedKV[l].begin(), net.kvStride * reuseNodes, beamKV[l].begin());
             }
         } else {
             tree = baseTree;
@@ -299,9 +299,9 @@ inline void runConstrainedJointBeam(Model &net, NSString *context, NSString *inp
             size_t shared = net.prefix ? net.prefix->shared(tree) : 0;
             if (shared) {
                 std::copy_n(net.prefix->hidden.begin(), shared * net.d, net.temp.attention.begin());
-                for (size_t l = 0; l < layers; ++l) {
-                    beamKV[l].resize(2 * net.d * maxNodes);
-                    const size_t avail = std::min(net.prefix->kv[l].size(), 2 * net.d * shared);
+                for (size_t l = 0; l < net.numLayers; ++l) {
+                    beamKV[l].resize(net.kvStride * maxNodes);
+                    const size_t avail = std::min(net.prefix->kv[l].size(), net.kvStride * shared);
                     std::copy_n(net.prefix->kv[l].begin(), avail, beamKV[l].begin());
                 }
             }
@@ -309,9 +309,9 @@ inline void runConstrainedJointBeam(Model &net, NSString *context, NSString *inp
                 if (!net.update(tree, shared, &beamKV)) return;
                 if (net.prefix && net.prefix->count < prefCount && prefCount <= Prefix::limit) {
                     net.prefix->remember(tree, net.temp.attention, net.d);
-                    for (size_t l = 0; l < layers; ++l) {
-                        net.prefix->kv[l].resize(2 * net.d * prefCount);
-                        std::copy_n(beamKV[l].begin(), 2 * net.d * prefCount, net.prefix->kv[l].begin());
+                    for (size_t l = 0; l < net.numLayers; ++l) {
+                        net.prefix->kv[l].resize(net.kvStride * prefCount);
+                        std::copy_n(beamKV[l].begin(), net.kvStride * prefCount, net.prefix->kv[l].begin());
                     }
                 }
             }
@@ -374,8 +374,8 @@ inline void runConstrainedJointBeam(Model &net, NSString *context, NSString *inp
             savedTree.nodes.assign(tree.nodes.begin(), tree.nodes.begin() + maxSaved);
             savedTree.parents.assign(tree.parents.begin(), tree.parents.begin() + maxSaved);
             savedTree.positions.assign(tree.positions.begin(), tree.positions.begin() + maxSaved);
-            for (size_t l = 0; l < layers; ++l)
-                savedKV[l].assign(beamKV[l].begin(), beamKV[l].begin() + 2 * net.d * maxSaved);
+            for (size_t l = 0; l < net.numLayers; ++l)
+                savedKV[l].assign(beamKV[l].begin(), beamKV[l].begin() + net.kvStride * maxSaved);
         }
         if (!ok) continue;
 
@@ -415,7 +415,7 @@ inline void runConstrainedJointBeam(Model &net, NSString *context, NSString *inp
 inline bool isRareStandaloneSyllable(const Key &s) {
     return s == "ei" || s == "yo" || s == "lo" || s == "den" || s == "tei" ||
            s == "kei" || s == "cei" || s == "sei" || s == "nou" || s == "fou" ||
-           s == "pou" || s == "nia";
+           s == "pou" || s == "nia" || s == "eng";
 }
 
 inline std::vector<Path> segments(const Key &key, const Readings &index, bool allowTwoMixed = false, size_t maxPaths = 2) {
@@ -478,7 +478,7 @@ inline std::vector<Path> segments(const Key &key, const Readings &index, bool al
     const double peak = result.front().first;
     for (auto &entry : result) entry.first -= peak;
     result.erase(std::remove_if(result.begin(), result.end(), [&](const Path &entry) {
-        if (entry.first < -3.) return true;
+        if (entry.first < -3.0) return true;
         for (const auto &part : entry.second) if (!index.tokens.count(part)) return true;
         return false;
     }), result.end());
@@ -496,35 +496,77 @@ struct Search {
         size_t nodes;
         std::vector<Hypothesis> kept;
     };
-    std::array<Halves, layers> kv;
+    std::array<Halves, maxLayers> kv;
     std::vector<Step> steps;
     Tree tree;
+    NSString *cachedCtx = @"";
+    size_t rootNodes = 1;
 
-    size_t shared(const Parts &parts) const {
+    size_t shared(const Parts &parts, NSString *ctx = @"") const {
+        NSString *normCtx = ctx ?: @"";
+        if (![cachedCtx isEqualToString:normCtx]) return 0;
         size_t n = 0;
         while (n < steps.size() && n < parts.size() && steps[n].part == parts[n]) ++n;
         return n;
     }
-    bool run(const Parts &parts, const Readings &index, Model &net) {
-        const size_t take = shared(parts);
+    bool run(const Parts &parts, const Readings &index, Model &net, NSString *ctx = @"") {
+        NSString *normCtx = ctx ?: @"";
+        if (![cachedCtx isEqualToString:normCtx]) {
+            steps.clear();
+            cachedCtx = [normCtx copy];
+        }
+        const size_t take = shared(parts, normCtx);
         if (take == parts.size()) return true;
         steps.resize(take);
+        if (!take) {
+            if (!normCtx.length) {
+                rootNodes = 1;
+                tree.nodes = {2};
+                tree.parents = {-1};
+                tree.positions = {0};
+                kv = index.rootKV;
+            } else {
+                tree.nodes = {2};
+                tree.parents = {-1};
+                tree.positions = {0};
+                const NSUInteger cLen = normCtx.length;
+                const NSUInteger startJ = cLen > net.contextLimit ? (cLen - net.contextLimit) : 0;
+                for (NSUInteger j = startJ; j < cLen; ++j) {
+                    tree.parents.push_back(Tree::Id(tree.nodes.size()) - 1);
+                    tree.positions.push_back(Tree::Id(tree.nodes.size()));
+                    tree.nodes.push_back(net.ids[[normCtx characterAtIndex:j]]);
+                }
+                rootNodes = tree.nodes.size();
+                net.temp.reserve(rootNodes + maxPos0Beam + (maxParts - 1) * beamWidth, net.d, net.f);
+                if (!net.update(tree, 0, &kv)) {
+                    cachedCtx = @"";
+                    return false;
+                }
+            }
+        }
         size_t old = take ? steps.back().nodes : 0;
-        tree.nodes.resize(std::max(old, size_t(1)));
+        tree.nodes.resize(std::max(old, rootNodes));
         tree.parents.resize(tree.nodes.size());
         tree.positions.resize(tree.nodes.size());
-        const std::vector<Hypothesis> root(1);
+        Hypothesis rootHyp{};
+        rootHyp.parent = uint16_t(rootNodes - 1);
+        const std::vector<Hypothesis> root(1, rootHyp);
+        bool hasFullPart = false, hasWildPart = false;
+        for (const auto &pt : parts) {
+            if (!pt.empty() && pt[0] == '*') hasWildPart = true;
+            else if (pt.size() >= 2) hasFullPart = true;
+        }
+        const bool isMixedParts = hasFullPart && hasWildPart;
         for (size_t pos = take; pos < parts.size(); pos++) {
             const auto &prev = pos ? steps.back().kept : root;
             if (pos) for (const auto &entry : prev) {
                 tree.nodes.push_back(entry.ids[pos - 1]);
                 tree.parents.push_back(entry.parent);
-                tree.positions.push_back(pos);
+                tree.positions.push_back(Tree::Id(rootNodes - 1 + pos));
             }
             const size_t n = tree.nodes.size();
-            check(n <= 1 + (maxParts - 1) * beamWidth && n - old == prev.size());
-            if (!pos) kv = index.rootKV;
-            else {
+            check(n <= rootNodes + maxPos0Beam + (maxParts - 1) * beamWidth && (!pos || n - old == prev.size()));
+            if (pos) {
                 net.temp.reserve(n, net.d, net.f);
                 if (!net.update(tree, old, &kv)) return false;
             }
@@ -532,13 +574,26 @@ struct Search {
             const auto &allowed = index.tokens.at(parts[pos]);
             std::vector<Hit> hits;
             hits.reserve(prev.size() * allowed.size());
+            const bool useRootFast = (!pos && rootNodes == 1);
+            const bool wildPos = isMixedParts && !parts[pos].empty() && parts[pos][0] == '*';
+            const int initLen = wildPos ? (int(parts[pos].size()) - 1) : 0;
             for (size_t i = 0; i < prev.size(); i++) for (auto t : allowed) {
-                const float value = prev[i].total + (pos ? net.tokenScore(old + i, t) : index.rootScores[t]);
+                float tokSc = useRootFast ? index.rootScores[t]
+                                          : net.tokenScore(pos ? (old + i) : (rootNodes - 1), t);
+                if (wildPos && index.primaryLen[t] > 0) {
+                    const int sv = int(index.primaryLen[t]) - initLen;
+                    tokSc += (sv <= 1) ? -0.09f : (sv >= 3 ? 0.07f : 0.03f);
+                }
+                const float value = prev[i].total + tokSc;
                 if (std::isfinite(value)) hits.push_back({value, uint16_t(i), t});
             }
             if (hits.empty()) return false;
-            size_t effBeam = (net.d > 256) ? size_t(8) : beamWidth;
-            size_t width = std::min(hits.size(), effBeam);
+            const size_t baseBeam = (net.d > 256) ? size_t(10) : (net.modern ? size_t(14) : size_t(12));
+            const size_t pos0Beam = (!parts[0].empty() && parts[0][0] == '*')
+                                        ? ((net.d > 256) ? size_t(24) : size_t(32))
+                                        : ((net.d > 256) ? size_t(16) : size_t(20));
+            const size_t effBeam = (pos == 0 && parts.size() >= 2 && net.modern) ? pos0Beam : baseBeam;
+            const size_t width = std::min(hits.size(), effBeam);
             std::partial_sort(hits.begin(), hits.begin() + width, hits.end(), [](const Hit &a, const Hit &b) {
                 if (a.score != b.score) return a.score > b.score;
                 return a.parent != b.parent ? a.parent < b.parent : a.token < b.token;
@@ -550,7 +605,7 @@ struct Search {
                 auto &h = next.kept.emplace_back(prev[hit.parent]);
                 h.ids[pos] = hit.token;
                 h.total = hit.score;
-                h.parent = uint16_t(old + hit.parent);
+                h.parent = uint16_t(pos ? (old + hit.parent) : (rootNodes - 1));
             }
             steps.push_back(std::move(next));
             old = n;
@@ -574,14 +629,27 @@ struct Search {
 struct SearchState {
     Search primary, secondary;
     template<class Offer>
-    void run(const std::vector<Path> &paths, const Readings &index, Model &net, Offer offer) {
+    void run(const std::vector<Path> &paths, const Readings &index, Model &net, Offer offer, NSString *ctx = @"") {
         if (paths.empty()) return;
-        if (primary.shared(paths[0].second) < secondary.shared(paths[0].second))
+        if (primary.shared(paths[0].second, ctx) < secondary.shared(paths[0].second, ctx))
             std::swap(primary, secondary);
         for (size_t i = 0; i < paths.size(); i++) {
             auto &search = i ? secondary : primary;
-            if (!search.run(paths[i].second, index, net)) return;
+            if (!search.run(paths[i].second, index, net, ctx)) return;
             search.emit(paths[i], index, offer);
+        }
+    }
+    template<class OfferIdx>
+    void runIndexed(const std::vector<Path> &paths, const Readings &index, Model &net, NSString *ctx, OfferIdx offer) {
+        if (paths.empty()) return;
+        if (primary.shared(paths[0].second, ctx) < secondary.shared(paths[0].second, ctx))
+            std::swap(primary, secondary);
+        for (size_t i = 0; i < paths.size(); i++) {
+            auto &search = i ? secondary : primary;
+            if (!search.run(paths[i].second, index, net, ctx)) return;
+            search.emit(paths[i], index, [&](NSString *w, double avg, double cost) {
+                offer(w, avg, cost, i);
+            });
         }
     }
 };

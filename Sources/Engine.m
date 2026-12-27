@@ -390,6 +390,45 @@ static NSString *sentence(const Path *path, int end) {
     return path.best[n] ? path.costs[n] : INT_MAX;
 }
 
+- (int)twoCharDirectCosts:(NSString *)input into:(NSMutableDictionary<NSString *, NSNumber *> *)outCosts {
+    char key[MaxInput + 1] = {0};
+    int rawEnd[MaxInput + 1] = {0};
+    uint64_t breaks = 0;
+    int n = parse(input, key, rawEnd, &breaks);
+    if (n < 2 || n > 14 || breaks) return INT_MAX;
+    Path path = {0};
+    [self decode:&path key:key length:n breaks:0];
+    if (!path.best[n]) return INT_MAX;
+    if (outCosts) {
+        Matches range = path.heads[n];
+        uint32_t lim = MIN(range.end, range.start + 32);
+        for (uint32_t i = range.start; i < lim; ++i) {
+            const Row *r = [self row:i];
+            if (!r || r->textSize != 6 || __builtin_popcountll(r->breaks) != 1) continue;
+            NSString *w = word(r);
+            if (w.length == 2) {
+                NSNumber *cur = outCosts[w];
+                if (!cur || (int)r->cost < cur.intValue) outCosts[w] = @(r->cost);
+            }
+        }
+        if (_short.words) {
+            uint64_t cuts = boundaries(&path, n);
+            if (__builtin_popcountll(cuts) == 3) {
+                ShortList found = {0};
+                shortWalk(&_short, &found, key, n, 0, (uint32_t)(cuts & ~1ULL), 0, 0, 0);
+                for (int i = 0; i < found.count; ++i) {
+                    NSString *sw = shortText(found.items[i]);
+                    if (sw.length != 2) continue;
+                    int scCost = MAX(200, 1865 - (found.scores[i] * 100) / 16);
+                    NSNumber *cur = outCosts[sw];
+                    if (!cur || scCost < cur.intValue) outCosts[sw] = @(scCost);
+                }
+            }
+        }
+    }
+    return path.costs[n];
+}
+
 static uint64_t boundaries(const Path *path, int n) {
     uint64_t cuts = 1ULL << n;
     for (int end = n; end; end = path->prev[end])
@@ -413,7 +452,7 @@ static int parse(NSString *input, char *key, int *rawEnd, uint64_t *breaks) {
 // Search alternative multi-word segmentations across the full syllable lattice
 // (including cross-boundary word splits like 游戏+安+活 -> 有+现货, 看到底+一半 -> 看到+第一版,
 // 喝水+背 -> 和+水杯). Normal lookup and abbreviation paths don't pay for this search.
-enum { BeamWidth=20, SentenceLimit=24 };
+enum { BeamWidth=28, SentenceLimit=24 };
 typedef struct {
     int cost;
     uint8_t chars;
@@ -484,13 +523,17 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
             if (lockShortCuts && !(cuts & (1ULL << end))) continue;
             Matches range=suffix.heads[end-start];
             if (range.start>=range.end) continue;
-            int found=0;
+            int foundWords=0, foundChars=0;
             int baseLim = lockShortCuts ? 5 : 6;
-            int limit=end-start==2 && key[start]=='d' && key[start+1]=='u' ? 8 : baseLim;
-            for (uint32_t i=range.start; i<range.end && found<limit; i++) {
+            int wordLim = end-start==2 && key[start]=='d' && key[start+1]=='u' ? 8 : baseLim;
+            int charLim = lockShortCuts ? 5 : 7;
+            uint32_t scanEnd = lockShortCuts ? range.end : MIN(range.end, range.start + 36);
+            for (uint32_t i=range.start; i<scanEnd && (lockShortCuts ? (foundWords + foundChars < wordLim) : (foundWords<wordLim || foundChars<charLim)); i++) {
                 const Row *r=[self row:i];
                 if (!r || !r->textSize || (r->textSize % 3) != 0) continue;
                 int wchars = r->textSize / 3;
+                if (!lockShortCuts && wchars == 1 && foundChars >= charLim) continue;
+                if (!lockShortCuts && wchars > 1 && foundWords >= wordLim) continue;
                 if (__builtin_popcountll(r->breaks) != wchars - 1) continue;
                 // Skip non-CJK rows (e.g. mixed ASCII/English entries) so UTF-8 3*wchars invariant holds
                 BOOL allCjk = YES;
@@ -499,8 +542,10 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
                     if (utf8[b] < 0xe4 || utf8[b] > 0xe9) { allCjk = NO; break; }
                 }
                 if (!allCjk) continue;
-                ++found;
-                for (int j=0; j<beams[start].count; j++)
+                if (wchars == 1) ++foundChars;
+                else ++foundWords;
+                int pLim = (wchars == 1 && foundChars > 3) ? MIN(2, beams[start].count) : beams[start].count;
+                for (int j=0; j<pLim; j++)
                     offer(&beams[end], &beams[start].top[j], r, wchars);
             }
         }
@@ -545,15 +590,16 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
 }
 
 - (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)mask {
-    return [self syllables:input wordsMask:mask includeTwoCharCompounds:NO];
+    return [self syllables:input longWords:mask compoundWords:NULL];
 }
 
 - (NSArray<NSString *> *)syllables:(NSString *)input compoundWords:(uint64_t *)mask {
-    return [self syllables:input wordsMask:mask includeTwoCharCompounds:YES];
+    return [self syllables:input longWords:NULL compoundWords:mask];
 }
 
-- (NSArray<NSString *> *)syllables:(NSString *)input wordsMask:(uint64_t *)mask includeTwoCharCompounds:(BOOL)twoChar {
-    if (mask) *mask=0;
+- (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)longMask compoundWords:(uint64_t *)compMask {
+    if (longMask) *longMask=0;
+    if (compMask) *compMask=0;
     char key[MaxInput+1] = {0};
     int rawEnd[MaxInput+1] = {0};
     uint64_t breaks = 0;
@@ -563,18 +609,23 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
     [self decode:&path key:key length:n breaks:breaks];
     if (!path.best[n]) return @[];
     uint64_t cuts = boundaries(&path, n);
-    uint64_t protectedStarts=0;
-    if (mask) {
+    uint64_t longStarts=0, compStarts=0;
+    if (longMask || compMask) {
         for (int end=n; end; end=path.prev[end]) {
             uint64_t inside=path.best[end]->breaks;
-            if (__builtin_popcountll(inside)>=2 || (twoChar && inside && path.best[end]->cost<=560))
-                protectedStarts|=(inside|1ULL)<<path.prev[end];
+            if (__builtin_popcountll(inside)>=2) {
+                longStarts|=(inside|1ULL)<<path.prev[end];
+                compStarts|=(inside|1ULL)<<path.prev[end];
+            } else if (inside && path.best[end]->cost<=640) {
+                compStarts|=(inside|1ULL)<<path.prev[end];
+            }
         }
     }
     NSMutableArray *parts = [NSMutableArray array];
     for (int i = 1, start = 0, from = 0; i <= n; ++i) {
         if (!(cuts & (1ULL << i))) continue;
-        if (mask && (protectedStarts & (1ULL<<from))) *mask|=1ULL<<parts.count;
+        if (longMask && (longStarts & (1ULL<<from))) *longMask|=1ULL<<parts.count;
+        if (compMask && (compStarts & (1ULL<<from))) *compMask|=1ULL<<parts.count;
         [parts addObject:[input substringWithRange:NSMakeRange(start,rawEnd[i]-start)]];
         start = rawEnd[i];
         from = i;

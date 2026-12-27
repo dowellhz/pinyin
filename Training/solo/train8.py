@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from safetensors.torch import save_file
 
 from .model import BOS, LM, MAX_CTX, POS, Z
+from .modern_model import ModernLM
 from .native import export
 from .recipe8 import stages
 from .training import dense, digest, fields, load_model, vocabulary
@@ -33,7 +34,7 @@ FORMAT = str.maketrans(",.?!:;", PUNCT[:-1])
 
 
 def save_weights(model, dest, vocab=VOCAB):
-    if model.size != "8m" or sum(t.numel() for t in model.parameters()) != 7_905_280:
+    if model.size != "8m" or sum(t.numel() for t in model.parameters()) not in (7_905_280, 7_914_240):
         raise ValueError("Only the QingPin 8M network is supported")
     if dest.exists():
         raise FileExistsError(dest)
@@ -104,7 +105,7 @@ def verify():
         export(FP32, path, root=SMART)
         validate_folder(path)
     name8.verify()
-    print("Verified training recipe, 7,905,280 FP32 parameters and byte-identical INT8 bundle")
+    print(f"Verified training recipe, {info['parameters']:,} FP32 parameters and byte-identical INT8 bundle")
 
 
 def phrases(path, ids):
@@ -212,7 +213,7 @@ def fine_tune(a):
     source = a.weights or FP32
     if not a.random_init and source.suffix != ".safetensors":
         raise ValueError("Expected a QingPin .safetensors file")
-    model = (LM("8m") if a.random_init else load_model(source, VOCAB)).to(device).train()
+    model = (ModernLM("8m") if a.random_init else load_model(source, VOCAB)).to(device).train()
     ids = vocabulary(VOCAB)
     corpus = batches(lambda:phrases(a.corpus, ids), a.batch, a.seed) if a.corpus else None
     rank = batches(lambda:alternatives(a.rank, ids), a.batch, a.seed + 1) if a.rank else None
