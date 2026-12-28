@@ -28,7 +28,7 @@ for lang in zh-Hans en; do
 done
 ranker=("$out/SmartRanker.o" -lc++ -framework Accelerate)
 python3 Tools/smart.py --output "$out" ${model_args[@]+"${model_args[@]}"}
-clang -Os -fobjc-arc -Wall -Wextra -Wno-unused-parameter -framework Cocoa -framework InputMethodKit -framework Security -framework Carbon -lsqlite3 \
+clang -O3 -fno-math-errno -fobjc-arc -Wall -Wextra -Wno-unused-parameter -framework Cocoa -framework InputMethodKit -framework Security -framework Carbon -lsqlite3 \
     Sources/*.m "${ranker[@]}" -o "$app/MacOS/QingPin"
 clang -Os -fobjc-arc -framework CoreGraphics -framework ImageIO -framework Foundation Tools/icon.m -o "$out/icon"
 mkdir -p "$out/QingPin.iconset"

@@ -3,7 +3,8 @@
 
 @implementation LearnedWords {
     sqlite3 *_db;
-    sqlite3_stmt *_read, *_write, *_associate, *_predict;
+    sqlite3_stmt *_read, *_write, *_associate, *_predict, *_frequent, *_prefStmts[4];
+    NSMutableSet<NSString *> *_knownCodes;
     NSUInteger _transactions;
 }
 
@@ -25,7 +26,7 @@
         return nil;
     if (sqlite3_exec(_db,
         "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=15; PRAGMA journal_size_limit=1048576;"
-        "PRAGMA cache_size=-256; PRAGMA secure_delete=ON; PRAGMA synchronous=NORMAL;"
+        "PRAGMA cache_size=-256; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA synchronous=NORMAL;"
         "CREATE TABLE IF NOT EXISTS words (code TEXT, word TEXT, uses INTEGER,"
         " UNIQUE(code,word));"
         "CREATE TABLE IF NOT EXISTS links(app TEXT,prev TEXT,code TEXT,word TEXT,uses INTEGER,"
@@ -59,7 +60,34 @@
         "INSERT OR REPLACE INTO words(code,word,uses) VALUES(?1,?2,"
         " MIN(64,1+COALESCE((SELECT uses FROM words WHERE code=?1 AND word=?2),0)))",
         -1, &_write, NULL) != SQLITE_OK) return nil;
+    if (sqlite3_prepare_v2(_db,
+        "SELECT word FROM words WHERE length(word)>1 GROUP BY word "
+        "HAVING SUM(uses)>1 ORDER BY SUM(uses) DESC, MAX(rowid) DESC LIMIT 24",
+        -1, &_frequent, NULL) != SQLITE_OK) return nil;
+    const char *prefSQL[4] = {
+        "DELETE FROM preferences WHERE code=?1 AND (word=?2 OR (?3=1 AND state=1))",
+        "INSERT INTO preferences SELECT ?1,?2,?3 WHERE ?3 IN (-1,1)",
+        "DELETE FROM words WHERE ?3=2 AND code=?1 AND word=?2",
+        "DELETE FROM links WHERE ?3=2 AND code=?1 AND word=?2"
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (sqlite3_prepare_v2(_db, prefSQL[i], -1, &_prefStmts[i], NULL) != SQLITE_OK) return nil;
+    }
+    _knownCodes = [NSMutableSet set];
+    [self reloadKnownCodes];
     return self;
+}
+
+- (void)reloadKnownCodes {
+    [_knownCodes removeAllObjects];
+    sqlite3_stmt *q = NULL;
+    if (sqlite3_prepare_v2(_db, "SELECT code FROM words UNION SELECT code FROM preferences", -1, &q, NULL) != SQLITE_OK)
+        return;
+    while (sqlite3_step(q) == SQLITE_ROW) {
+        const unsigned char *s = sqlite3_column_text(q, 0);
+        if (s && *s) [_knownCodes addObject:[NSString stringWithUTF8String:(const char *)s]];
+    }
+    sqlite3_finalize(q);
 }
 
 - (void)dealloc {
@@ -67,6 +95,8 @@
     sqlite3_finalize(_write);
     sqlite3_finalize(_associate);
     sqlite3_finalize(_predict);
+    sqlite3_finalize(_frequent);
+    for (int i = 0; i < 4; ++i) sqlite3_finalize(_prefStmts[i]);
     if (_db) sqlite3_close(_db);
 }
 
@@ -122,16 +152,27 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
         ok=sqlite3_step(_associate)==SQLITE_DONE;
         sqlite3_reset(_associate);
     }
+    BOOL pruned = NO;
     // Replacing a word gives it a new rowid. Drop oldest entries in small
     // batches, without storing timestamps or a per-keystroke event log.
     if ((_transactions++ % 32) == 0) {
+        pruned = YES;
         ok = ok && sqlite3_exec(_db,
            "DELETE FROM words WHERE rowid <= (SELECT rowid FROM words ORDER BY rowid DESC LIMIT 1 OFFSET 4000);"
            "DELETE FROM links WHERE rowid <= (SELECT rowid FROM links ORDER BY rowid DESC LIMIT 1 OFFSET 4096)",
            NULL,NULL,NULL) == SQLITE_OK;
     }
-    if (!ok || sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL) != SQLITE_OK)
+    if (!ok || sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL) != SQLITE_OK) {
         sqlite3_exec(_db,"ROLLBACK",NULL,NULL,NULL);
+        return;
+    }
+    if (pruned) {
+        [self reloadKnownCodes];
+    } else {
+        for (NSString *code in entries) {
+            if (valid(code, entries[code])) [_knownCodes addObject:code];
+        }
+    }
 }
 
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input {
@@ -145,7 +186,7 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
 
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input
                    application:(NSString *)app previous:(NSString *)previous strongContext:(BOOL)strong {
-    if (!input.length || _paused) return items;
+    if (!input.length || _paused || ![_knownCodes containsObject:input]) return items;
     bindText(_read,2,app);
     bindText(_read,3,previous);
     sqlite3_bind_text(_read,1,input.UTF8String,-1,SQLITE_TRANSIENT);
@@ -197,17 +238,13 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
 }
 
 - (NSArray<NSString *> *)frequentPhrases {
-    if (_paused) return @[];
-    sqlite3_stmt *query=NULL;
-    const char *sql="SELECT word FROM words WHERE length(word)>1 GROUP BY word "
-                    "HAVING SUM(uses)>1 ORDER BY SUM(uses) DESC, MAX(rowid) DESC LIMIT 24";
-    if (sqlite3_prepare_v2(_db,sql,-1,&query,NULL)!=SQLITE_OK) return @[];
+    if (_paused || !_frequent) return @[];
     NSMutableArray *list=[NSMutableArray array];
-    while (sqlite3_step(query)==SQLITE_ROW) {
-        const unsigned char *value=sqlite3_column_text(query,0);
+    while (sqlite3_step(_frequent)==SQLITE_ROW) {
+        const unsigned char *value=sqlite3_column_text(_frequent,0);
         if (value) [list addObject:[NSString stringWithUTF8String:(const char *)value]];
     }
-    sqlite3_finalize(query);
+    sqlite3_reset(_frequent);
     return list;
 }
 
@@ -227,26 +264,21 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
 - (BOOL)setPreference:(WordPreference)action code:(NSString *)code word:(NSString *)word {
     if (_paused || !valid(code,word) || action<WordLower || action>WordForget) return NO;
     if (sqlite3_exec(_db,"BEGIN IMMEDIATE",NULL,NULL,NULL)!=SQLITE_OK) return NO;
-    const char *statements[]={
-        "DELETE FROM preferences WHERE code=?1 AND (word=?2 OR (?3=1 AND state=1))",
-        "INSERT INTO preferences SELECT ?1,?2,?3 WHERE ?3 IN (-1,1)",
-        "DELETE FROM words WHERE ?3=2 AND code=?1 AND word=?2",
-        "DELETE FROM links WHERE ?3=2 AND code=?1 AND word=?2",
-        NULL
-    };
     BOOL ok=YES;
-    for (int i=0; statements[i] && ok; ++i) {
-        sqlite3_stmt *q=NULL;
-        ok=sqlite3_prepare_v2(_db,statements[i],-1,&q,NULL)==SQLITE_OK;
-        if (ok) {
-            bindText(q,1,code);
-            bindText(q,2,word);
-            sqlite3_bind_int(q,3,(int)action);
-            ok=sqlite3_step(q)==SQLITE_DONE;
-        }
-        sqlite3_finalize(q);
+    for (int i=0; i<4 && ok; ++i) {
+        sqlite3_stmt *q=_prefStmts[i];
+        bindText(q,1,code);
+        bindText(q,2,word);
+        sqlite3_bind_int(q,3,(int)action);
+        ok=sqlite3_step(q)==SQLITE_DONE;
+        sqlite3_reset(q);
     }
-    if (ok && sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK) { ++_generation; return YES; }
+    if (ok && sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK) {
+        if (action == WordPin || action == WordLower) [_knownCodes addObject:code];
+        else [self reloadKnownCodes];
+        ++_generation;
+        return YES;
+    }
     sqlite3_exec(_db,"ROLLBACK",NULL,NULL,NULL);
     return NO;
 }
@@ -257,6 +289,7 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
         sqlite3_exec(_db,"ROLLBACK",NULL,NULL,NULL);
         return NO;
     }
+    [_knownCodes removeAllObjects];
     sqlite3_wal_checkpoint_v2(_db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
     ++_generation;
     return YES;

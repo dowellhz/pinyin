@@ -24,6 +24,8 @@ static NSRange selection(id<IMKTextInput> client) {
         BOOL learn = self.learning && !self.learning.paused && !secure;
         BOOL smart = self.ranker.enabled && !secure;
         NSUInteger location = NSNotFound;
+        NSRange preCursor = current;
+        BOOL queriedCursor = NO;
         if (learn || (smart && !self.terminal)) {
             @try {
                 if (wasMarked) {
@@ -32,8 +34,9 @@ static NSRange selection(id<IMKTextInput> client) {
                 }
                 if (location==NSNotFound && smart && !self.terminal && commit.length==1 &&
                     [@" ，。？！：；、" containsString:commit]) {
-                    NSRange cursor=client.selectedRange;
-                    if (!cursor.length) location=cursor.location;
+                    preCursor = client.selectedRange;
+                    queriedCursor = YES;
+                    if (!preCursor.length) location = preCursor.location;
                 }
             } @catch (NSException *exception) {
                 // Some editors cannot report their marked range.
@@ -45,7 +48,8 @@ static NSRange selection(id<IMKTextInput> client) {
         else if (self.terminal || location==NSNotFound) {
             // A terminal may count display cells, always return zero, or omit
             // ranges. Compare its own post-insertion position on the next key.
-            NSRange cursor=selection(client);
+            NSRange cursor = (queriedCursor && preCursor.location == NSNotFound && !self.terminal)
+                           ? preCursor : selection(client);
             if (cursor.length) [self resetContext];
             else if (self.terminal) [self recordOutput:commit endingAt:cursor.location client:client];
             // Editors without markedRange can still provide a real UTF-16

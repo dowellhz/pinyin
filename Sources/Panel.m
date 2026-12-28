@@ -6,7 +6,37 @@ static NSColor *inkColor(unsigned rgb) {
                                blue:(rgb & 255)/255.0 alpha:1];
 }
 
-static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
+static NSFont *wordFont(void) {
+    static NSFont *f;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ f = [NSFont systemFontOfSize:16]; });
+    return f;
+}
+
+static NSFont *syllableFont(void) {
+    static NSFont *f;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ f = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium]; });
+    return f;
+}
+
+static NSFont *digitFont(void) {
+    static NSFont *f;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ f = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular]; });
+    return f;
+}
+
+static NSParagraphStyle *truncatingParagraphStyle(void) {
+    static NSParagraphStyle *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableParagraphStyle *m = [NSMutableParagraphStyle new];
+        m.lineBreakMode = NSLineBreakByTruncatingTail;
+        s = [m copy];
+    });
+    return s;
+}
 
 @interface CandidateStrip ()
 @property(nonatomic, copy) NSArray<NSString *> *labels;
@@ -19,31 +49,72 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
     // NSView owns -layout. Do not synthesize a structure-returning getter for it.
     CandidateLayout _geometry;
     BOOL _predicting;
+    NSRect _lastVisible;
+    NSRect _lastCaret;
+    NSInteger _lastTotal;
+    NSInteger _lastStart;
+    BOOL _lastExpanded;
 }
-- (NSRect)prepare:(id<CandidateSource>)session inFrame:(NSRect)visible near:(NSRect)caret {
+- (NSRect)prepare:(id<CandidateSource>)session inFrame:(NSRect)visible near:(NSRect)caret changed:(BOOL *)outChanged {
     self.candidateMenu=nil;
-    _predicting=[session respondsToSelector:@selector(predicting)] && session.predicting;
+    BOOL predicting = [session respondsToSelector:@selector(predicting)] && session.predicting;
     NSInteger start = session.pageStart;
     BOOL expanded = [session respondsToSelector:@selector(expanded)] && session.expanded;
-    NSInteger count = MIN(expanded ? GridSize : PageSize, (NSInteger)session.items.count - start);
-    NSMutableArray *labels = [NSMutableArray array];
-    CGFloat widths[GridSize] = {0};
-    NSDictionary *style = @{NSFontAttributeName:wordFont()};
+    NSInteger total = (NSInteger)session.items.count;
+    NSInteger count = MIN(expanded ? GridSize : PageSize, total - start);
+    NSString *syl = [session respondsToSelector:@selector(syllableLabel)] ? session.syllableLabel : nil;
+    NSInteger sel = session.selection - start;
+
+    NSMutableArray<NSString *> *labels = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(0, count)];
     for (NSInteger i = 0; i < count; ++i) {
-        NSString *label = [session.items[start+i].text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        NSString *rawText = session.items[start+i].text ?: @"";
+        NSString *label = [rawText rangeOfString:@"\n"].location != NSNotFound
+                        ? [rawText stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
+                        : rawText;
         [labels addObject:label];
-        widths[i] = [label sizeWithAttributes:style].width;
     }
-    self.syllableLabel = [session respondsToSelector:@selector(syllableLabel)] ? session.syllableLabel : nil;
+
+    if (_labels && _predicting == predicting && _selected == sel &&
+        _lastStart == start && _lastTotal == total && _lastExpanded == expanded &&
+        NSEqualRects(_lastVisible, visible) && NSEqualRects(_lastCaret, caret) &&
+        ((!_syllableLabel && !syl) || [_syllableLabel isEqualToString:syl]) &&
+        [_labels isEqualToArray:labels]) {
+        if (outChanged) *outChanged = NO;
+        return _geometry.frame;
+    }
+
+    _predicting = predicting;
+    _lastVisible = visible;
+    _lastCaret = caret;
+    _lastStart = start;
+    _lastTotal = total;
+    _lastExpanded = expanded;
+
+    static NSDictionary *wordMeasureStyle;
+    static NSDictionary *sylMeasureStyle;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        wordMeasureStyle = @{NSFontAttributeName: wordFont()};
+        sylMeasureStyle = @{NSFontAttributeName: syllableFont()};
+    });
+
+    CGFloat widths[GridSize] = {0};
+    for (NSInteger i = 0; i < count; ++i) {
+        widths[i] = [labels[(NSUInteger)i] sizeWithAttributes:wordMeasureStyle].width;
+    }
+    self.syllableLabel = syl;
     CGFloat leading = 0;
     if (_syllableLabel.length) {
-        NSFont *font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
-        leading = ceil([_syllableLabel sizeWithAttributes:@{NSFontAttributeName:font}].width)+23;
+        leading = ceil([_syllableLabel sizeWithAttributes:sylMeasureStyle].width)+23;
     }
-    _geometry = positionCandidates(visible, caret, widths, start, session.items.count, leading, expanded);
+    _geometry = positionCandidates(visible, caret, widths, start, total, leading, expanded);
     self.labels = labels;
-    self.selected = session.selection-start;
+    self.selected = sel;
+    if (outChanged) *outChanged = YES;
     return _geometry.frame;
+}
+- (NSRect)prepare:(id<CandidateSource>)session inFrame:(NSRect)visible near:(NSRect)caret {
+    return [self prepare:session inFrame:visible near:caret changed:NULL];
 }
 - (void)resetContents {
     self.labels=nil;
@@ -103,14 +174,19 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
     }
     if (_syllableLabel.length) {
         [_syllableLabel drawAtPoint:NSMakePoint(12,13) withAttributes:@{
-            NSFontAttributeName:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
+            NSFontAttributeName:syllableFont(),
             NSForegroundColorAttributeName:accent}];
         [edge setFill];
         [NSBezierPath fillRect:NSMakeRect(NSMinX(_geometry.choices[0])-6,11,1,18)];
     }
-    NSFont *digitFont = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
-    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
-    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    static NSString *const kDigits[9] = {@"1",@"2",@"3",@"4",@"5",@"6",@"7",@"8",@"9"};
+    NSFont *dFont = digitFont();
+    NSFont *wFont = wordFont();
+    NSParagraphStyle *style = truncatingParagraphStyle();
+    NSDictionary *activeDigitAttrs = @{NSFontAttributeName: dFont, NSForegroundColorAttributeName: accent};
+    NSDictionary *idleDigitAttrs = @{NSFontAttributeName: dFont, NSForegroundColorAttributeName: secondary};
+    NSDictionary *activeWordAttrs = @{NSFontAttributeName: wFont, NSForegroundColorAttributeName: accent, NSParagraphStyleAttributeName: style};
+    NSDictionary *idleWordAttrs = @{NSFontAttributeName: wFont, NSForegroundColorAttributeName: text, NSParagraphStyleAttributeName: style};
     for (NSInteger i = 0; i < _geometry.count; ++i) {
         BOOL active = i == _selected;
         NSRect box = _geometry.choices[i];
@@ -120,12 +196,13 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
             [shape fill];
             if (contrast) { [accent setStroke]; [shape stroke]; }
         }
-        NSString *number = _predicting ? @"⇥" : i/PageSize == _selected/PageSize ? [NSString stringWithFormat:@"%ld", (long)i%PageSize+1] : @"";
-        [number drawAtPoint:NSMakePoint(NSMinX(box)+8, NSMidY(box)-7) withAttributes:@{
-            NSFontAttributeName:digitFont, NSForegroundColorAttributeName:active ? accent : secondary}];
+        NSString *number = _predicting ? @"⇥" : (i/PageSize == _selected/PageSize ? kDigits[i % PageSize] : @"");
+        if (number.length) {
+            [number drawAtPoint:NSMakePoint(NSMinX(box)+8, NSMidY(box)-7)
+                 withAttributes:(active ? activeDigitAttrs : idleDigitAttrs)];
+        }
         NSRect line = NSMakeRect(NSMinX(box)+20, NSMidY(box)-11, MAX(0,NSWidth(box)-28), 22);
-        [_labels[i] drawInRect:line withAttributes:@{NSFontAttributeName:wordFont(),
-            NSForegroundColorAttributeName:active ? accent : text, NSParagraphStyleAttributeName:style}];
+        [_labels[i] drawInRect:line withAttributes:(active ? activeWordAttrs : idleWordAttrs)];
     }
 }
 @end
@@ -175,10 +252,17 @@ static NSFont *wordFont(void) { return [NSFont systemFontOfSize:16]; }
     }
     NSRect visible = NSInsetRect(screen.visibleFrame, 4, 4);
     CandidateStrip *strip = (CandidateStrip *)self.contentView;
-    NSRect frame = [strip prepare:session inFrame:visible near:caret];
+    BOOL changed = YES;
+    NSRect frame = [strip prepare:session inFrame:visible near:caret changed:&changed];
     strip.click = onClick;
-    [self setFrame:frame display:NO];
-    strip.needsDisplay = YES;
-    [self orderFrontRegardless];
+    if (!NSEqualRects(self.frame, frame)) {
+        [self setFrame:frame display:NO];
+    }
+    if (changed || !self.isVisible) {
+        strip.needsDisplay = YES;
+    }
+    if (!self.isVisible) {
+        [self orderFrontRegardless];
+    }
 }
 @end

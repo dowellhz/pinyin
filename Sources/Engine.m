@@ -94,6 +94,14 @@ static NSDictionary *smallJSON(NSString *path) {
 // Use the same no-context scores before and after the neural worker warms up.
 // The cache contains the competing readings, without a winner or target flag.
 static NSDictionary<NSString *,NSString *> *nameReadings(NSString *resources) {
+    if (!resources.length) return nil;
+    static NSMutableDictionary<NSString *, id> *sCache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ sCache = [NSMutableDictionary dictionary]; });
+    @synchronized(sCache) {
+        id cached = sCache[resources];
+        if (cached) return cached == NSNull.null ? nil : cached;
+    }
     NSDictionary *file=smallJSON([resources stringByAppendingPathComponent:@"name-scores.json"]);
     if (![file[@"format"] isEqual:@"qingpin-name-v1"]) return nil;
     NSDictionary *meta=smallJSON([resources stringByAppendingPathComponent:@"Smart/model.json"]);
@@ -125,7 +133,33 @@ static NSDictionary<NSString *,NSString *> *nameReadings(NSString *resources) {
         }
         if (winner && best-next>=.25) winners[key]=winner;
     }
-    return winners;
+    NSDictionary *frozen = [winners copy];
+    @synchronized(sCache) {
+        sCache[resources] = frozen ?: NSNull.null;
+    }
+    return frozen;
+}
+
+static inline const Row *rowAt(const uint8_t *bytes, size_t fileLen, const uint32_t *offsets, uint32_t index) {
+    size_t pos = offsets[index];
+    if (__builtin_expect(pos + sizeof(Row) > fileLen, 0)) return NULL;
+    const Row *r = (const Row *)(bytes + pos);
+    if (__builtin_expect(pos + sizeof(Row) + r->keySize + r->textSize > fileLen, 0)) return NULL;
+    return r;
+}
+
+// Narrow a sorted interval by one letter in pure inlined C (zero objc_msgSend in tight binary search).
+static inline uint32_t lowerAt(const uint8_t *bytes, size_t fileLen, const uint32_t *offsets,
+                               uint32_t lo, uint32_t hi, int depth, int ch) {
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        const Row *r = rowAt(bytes, fileLen, offsets, mid);
+        if (__builtin_expect(!r, 0)) return hi;
+        int c = depth < r->keySize ? (unsigned char)r->data[depth] : 0;
+        if (c < ch) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
 }
 
 @implementation Engine {
@@ -136,18 +170,47 @@ static NSDictionary<NSString *,NSString *> *nameReadings(NSString *resources) {
     NSData *_shortFile;
     ShortIndex _short;
     const uint8_t *_bytes;
+    size_t _fileLen;
     const uint32_t *_offsets;
     uint32_t _count;
+    uint32_t _alphaBounds[27];
+    uint32_t _alphaExactEnd[26];
+    uint32_t _digraphBounds[26][27];
+    uint32_t _abbrBounds[27];
 }
 
 - (instancetype)initWithPath:(NSString *)path {
     if (!(self = [super init])) return nil;
     _file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedAlways error:nil];
     _bytes = _file.bytes;
-    if (_file.length < 8 || memcmp(_bytes, "QPY1", 4)) return nil;
+    _fileLen = _file.length;
+    if (_fileLen < 8 || memcmp(_bytes, "QPY1", 4)) return nil;
     memcpy(&_count, _bytes + 4, 4);
-    if (!_count || _count > (_file.length-8)/4) return nil;
+    if (!_count || _count > (_fileLen-8)/4) return nil;
     _offsets = (const uint32_t *)(_bytes + 8);
+
+    // Precompute O(1) 1st-letter and 2nd-letter prefix buckets (~3 KiB total) to skip top binary search levels.
+    uint32_t a0 = lowerAt(_bytes, _fileLen, _offsets, 0, _count, 0, 'a');
+    _alphaBounds[0] = a0;
+    for (int c0 = 0; c0 < 26; ++c0) {
+        uint32_t hi0 = lowerAt(_bytes, _fileLen, _offsets, _alphaBounds[c0], _count, 0, 'a' + c0 + 1);
+        _alphaBounds[c0 + 1] = hi0;
+        uint32_t exactEnd = lowerAt(_bytes, _fileLen, _offsets, _alphaBounds[c0], hi0, 1, 1);
+        _alphaExactEnd[c0] = exactEnd;
+        uint32_t d0 = lowerAt(_bytes, _fileLen, _offsets, exactEnd, hi0, 1, 'a');
+        _digraphBounds[c0][0] = d0;
+        for (int c1 = 0; c1 < 26; ++c1) {
+            _digraphBounds[c0][c1 + 1] = lowerAt(_bytes, _fileLen, _offsets, _digraphBounds[c0][c1], hi0, 1, 'a' + c1 + 1);
+        }
+    }
+    uint32_t tildeLo = lowerAt(_bytes, _fileLen, _offsets, _alphaBounds[26], _count, 0, '~');
+    uint32_t tildeHi = lowerAt(_bytes, _fileLen, _offsets, tildeLo, _count, 0, '~' + 1);
+    uint32_t tildeAfterExact = lowerAt(_bytes, _fileLen, _offsets, tildeLo, tildeHi, 1, 'a');
+    _abbrBounds[0] = tildeAfterExact;
+    for (int c0 = 0; c0 < 26; ++c0) {
+        _abbrBounds[c0 + 1] = lowerAt(_bytes, _fileLen, _offsets, _abbrBounds[c0], tildeHi, 1, 'a' + c0 + 1);
+    }
+
     NSString *resources = path.stringByDeletingLastPathComponent;
     _nameReadings=nameReadings(resources);
     _shortFile = [NSData dataWithContentsOfFile:[resources stringByAppendingPathComponent:@"short.qps"]
@@ -157,25 +220,7 @@ static NSDictionary<NSString *,NSString *> *nameReadings(NSString *resources) {
 }
 
 - (const Row *)row:(uint32_t)index {
-    size_t pos = _offsets[index];
-    if (pos + sizeof(Row) > _file.length) return NULL;
-    const Row *r = (const Row *)(_bytes + pos);
-    if (pos + sizeof(Row) + r->keySize + r->textSize > _file.length) return NULL;
-    return r;
-}
-
-// Narrow a sorted interval by one letter. A shorter exact match sorts
-// before its continuations. No substrings are allocated during decoding.
-- (uint32_t)lower:(uint32_t)lo end:(uint32_t)hi at:(int)depth byte:(int)ch {
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        const Row *r = [self row:mid];
-        if (!r) return hi;
-        int c = depth < r->keySize ? r->data[depth] : 0;
-        if (c < ch) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo;
+    return rowAt(_bytes, _fileLen, _offsets, index);
 }
 
 static NSString *word(const Row *row) {
@@ -195,10 +240,27 @@ static Candidate *append(NSMutableArray<Candidate *> *list, NSString *text, NSUI
     return c;
 }
 
-- (void)collect:(Matches)range used:(int)used into:(NSMutableArray *)out limit:(NSUInteger)limit {
+- (void)collect:(Matches)range used:(int)used into:(NSMutableArray<Candidate *> *)out limit:(NSUInteger)limit {
+    if (range.start >= range.end || out.count >= limit) return;
+    if (range.end - range.start + out.count <= 16) {
+        for (uint32_t i = range.start; i < range.end && out.count < limit; i++) {
+            const Row *r = rowAt(_bytes, _fileLen, _offsets, i);
+            if (r && (r->breaks & range.required) == range.required) append(out, word(r), used);
+        }
+        return;
+    }
+    NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:MIN(limit, (NSUInteger)(out.count + (range.end - range.start)))];
+    for (Candidate *c in out) [seen addObject:c.text];
     for (uint32_t i = range.start; i < range.end && out.count < limit; i++) {
-        const Row *r = [self row:i];
-        if (r && (r->breaks & range.required) == range.required) append(out, word(r), used);
+        const Row *r = rowAt(_bytes, _fileLen, _offsets, i);
+        if (!r || (r->breaks & range.required) != range.required) continue;
+        NSString *t = word(r);
+        if (!t.length || [seen containsObject:t]) continue;
+        [seen addObject:t];
+        Candidate *c = [Candidate new];
+        c.text = t;
+        c.consumed = used;
+        [out addObject:c];
     }
 }
 
@@ -357,9 +419,12 @@ static BOOL keepShortcut(const Row *direct, NSString *first, const ShortList *li
 // also consume abbreviations. Full spellings always get the first pass.
 - (void)extend:(Path *)path from:(int)start key:(const char *)key length:(int)n
         breaks:(uint64_t)breaks abbreviated:(BOOL)shortKey {
+    const uint8_t *bytes = _bytes;
+    const size_t fileLen = _fileLen;
+    const uint32_t *offsets = _offsets;
     uint32_t lo = 0, hi = _count;
-    if (shortKey) lo = [self lower:0 end:hi at:0 byte:'~'];
     uint64_t required = 0;
+    int firstCh = (unsigned char)key[start];
     for (int end = start+1; end <= n && lo < hi; ++end) {
         int offset = end-start-1;
         int depth = offset + (shortKey ? 1 : 0);
@@ -368,16 +433,35 @@ static BOOL keepShortcut(const Row *direct, NSString *first, const ShortList *li
             if (shortKey) break;
             required |= 1ULL << offset;
         }
-        int ch = key[end-1];
-        lo = [self lower:lo end:hi at:depth byte:ch];
-        hi = [self lower:lo end:hi at:depth byte:ch+1];
-        uint32_t next = [self lower:lo end:hi at:depth+1 byte:1];
+        int ch = (unsigned char)key[end-1];
+        uint32_t next;
+        if (offset == 0 && ch >= 'a' && ch <= 'z') {
+            int c0 = ch - 'a';
+            if (shortKey) {
+                lo = _abbrBounds[c0];
+                hi = _abbrBounds[c0 + 1];
+                next = lowerAt(bytes, fileLen, offsets, lo, hi, 2, 1);
+            } else {
+                lo = _alphaBounds[c0];
+                hi = _alphaBounds[c0 + 1];
+                next = _alphaExactEnd[c0];
+            }
+        } else if (!shortKey && offset == 1 && firstCh >= 'a' && firstCh <= 'z' && ch >= 'a' && ch <= 'z') {
+            int c0 = firstCh - 'a', c1 = ch - 'a';
+            lo = _digraphBounds[c0][c1];
+            hi = _digraphBounds[c0][c1 + 1];
+            next = lowerAt(bytes, fileLen, offsets, lo, hi, 2, 1);
+        } else {
+            lo = lowerAt(bytes, fileLen, offsets, lo, hi, depth, ch);
+            hi = lowerAt(bytes, fileLen, offsets, lo, hi, depth, ch+1);
+            next = lowerAt(bytes, fileLen, offsets, lo, hi, depth+1, 1);
+        }
         Matches range = {lo, next, required};
         if (!start && !shortKey) path->heads[end] = range;
         // Single-letter predictions are only meaningful at the end.
         if (!shortKey || offset || end == n) {
             for (uint32_t i = lo; i < next; ++i) {
-                const Row *r = [self row:i];
+                const Row *r = rowAt(bytes, fileLen, offsets, i);
                 if (!r || (r->breaks & required) != required) continue;
                 int cost = path->costs[start] + r->cost;
                 if (shortKey) cost += offset ? 1300 : 2400;
@@ -587,7 +671,7 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
             int charLim = (size <= 4) ? 6 : 7;
             uint32_t scanEnd = MIN(range.end, range.start + (size <= 4 ? 22 : 36));
             for (uint32_t i=range.start; i<scanEnd && (foundWords<wordLim || foundChars<charLim); i++) {
-                const Row *r=[self row:i];
+                const Row *r=rowAt(_bytes, _fileLen, _offsets, i);
                 if (!r || !r->textSize || (r->textSize % 3) != 0) continue;
                 int wchars = r->textSize / 3;
                 if (wchars == 1 && foundChars >= charLim) continue;
@@ -921,23 +1005,47 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
 
 // Lower bound in the mapped table, shared by repair and name lookups.
 - (uint32_t)firstIndex:(const char *)key length:(int)n {
-    uint32_t lo=0, hi=_count;
-    while (lo<hi) {
-        uint32_t mid=lo+(hi-lo)/2;
-        const Row *r=[self row:mid];
-        if (!r) return _count;
-        int order=memcmp(r->data,key,MIN(n,r->keySize));
-        if (order<0 || (!order && r->keySize<n)) lo=mid+1;
-        else hi=mid;
+    const uint8_t *bytes = _bytes;
+    const size_t fileLen = _fileLen;
+    const uint32_t *offsets = _offsets;
+    uint32_t lo = 0, hi = _count;
+    int skip = 0;
+    if (n >= 1 && key[0] >= 'a' && key[0] <= 'z') {
+        int c0 = key[0] - 'a';
+        if (n == 1) return _alphaBounds[c0];
+        if (key[1] >= 'a' && key[1] <= 'z') {
+            int c1 = key[1] - 'a';
+            lo = _digraphBounds[c0][c1];
+            hi = _digraphBounds[c0][c1 + 1];
+            skip = 2;
+        } else {
+            lo = _alphaBounds[c0];
+            hi = _alphaBounds[c0 + 1];
+            skip = 1;
+        }
+    }
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        const Row *r = rowAt(bytes, fileLen, offsets, mid);
+        if (__builtin_expect(!r, 0)) return _count;
+        int cmpLen = MIN(n, (int)r->keySize) - skip;
+        int order = cmpLen > 0 ? memcmp(r->data + skip, key + skip, (size_t)cmpLen) : 0;
+        if (order < 0 || (!order && r->keySize < n)) lo = mid + 1;
+        else hi = mid;
     }
     return lo;
 }
 
 - (const Row *)frequentWord:(const char *)key length:(int)n {
-    uint32_t lo=[self firstIndex:key length:n];
-    if (lo>=_count) return NULL;
-    const Row *r=[self row:lo];
-    return r && r->keySize==n && r->breaks && r->cost<=850 && !memcmp(r->data,key,n) ? r : NULL;
+    if (n >= 2 && key[0] >= 'a' && key[0] <= 'z' && key[1] >= 'a' && key[1] <= 'z') {
+        uint32_t lo0 = _digraphBounds[key[0] - 'a'][key[1] - 'a'];
+        uint32_t hi0 = _digraphBounds[key[0] - 'a'][key[1] - 'a' + 1];
+        if (lo0 == hi0) return NULL;
+    }
+    uint32_t lo = [self firstIndex:key length:n];
+    if (lo >= _count) return NULL;
+    const Row *r = rowAt(_bytes, _fileLen, _offsets, lo);
+    return r && r->keySize == n && r->breaks && r->cost <= 850 && !memcmp(r->data, key, n) ? r : NULL;
 }
 
 - (void)typingCorrection:(NSMutableArray<Candidate *> *)out key:(const char *)key
