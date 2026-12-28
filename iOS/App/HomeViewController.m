@@ -1135,7 +1135,7 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     QPKeyboardTheme *baseTheme = [QPKeyboardTheme themeForDark:dark];
 
-    // 1. Header: [ 轻 ]  轻拼 / 离线拼音 · 8M 模型                  ● 已启用
+    // 1. Header: [ 字 ]  字在 / 字在输入法 · 8M 模型                  ● 已启用
     UIView *logoBox = [[UIView alloc] initWithFrame:CGRectZero];
     logoBox.backgroundColor = [self logoSurfaceColor];
     logoBox.layer.cornerRadius = round(11.5 * s);
@@ -1147,21 +1147,21 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
     [_container addSubview:logoBox];
 
     UILabel *logoGlyph = [[UILabel alloc] initWithFrame:CGRectZero];
-    logoGlyph.text = @"轻";
+    logoGlyph.text = @"字";
     logoGlyph.font = [UIFont systemFontOfSize:round(26.0 * s * 2.0) * 0.5 weight:UIFontWeightSemibold];
     logoGlyph.textColor = [self primaryTextColor];
     logoGlyph.translatesAutoresizingMaskIntoConstraints = NO;
     [logoBox addSubview:logoGlyph];
 
     UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    titleLbl.text = @"轻拼";
+    titleLbl.text = @"字在";
     titleLbl.font = [UIFont systemFontOfSize:round(24.0 * s * 2.0) * 0.5 weight:UIFontWeightBold];
     titleLbl.textColor = [self primaryTextColor];
     titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
     [_container addSubview:titleLbl];
 
     UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    subLbl.text = @"离线拼音 · 8M 模型";
+    subLbl.text = @"字在输入法 · 8M 模型";
     subLbl.font = [UIFont systemFontOfSize:round(14.0 * s * 2.0) * 0.5 weight:UIFontWeightRegular];
     subLbl.textColor = [self secondaryTextColor];
     subLbl.translatesAutoresizingMaskIntoConstraints = NO;

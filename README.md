@@ -1,10 +1,10 @@
-# 轻拼
+# 字在输入法
 
-原生 Apple Silicon macOS 简体拼音输入法。拼音匹配、8M 语言模型智能整句、错拼与简混拼纠错、个人词库学习全部在**本机离线完成**（中位按键响应 `0.81 ms`）。支持轻点 **Shift** 切换中英文、中英混输与自定义扩展词库。
+原生 Apple Silicon macOS 与 iOS 简体拼音输入法（简称「字在」）。拼音匹配、8M 语言模型智能整句、错拼与简混拼纠错、个人词库学习全部在**本机离线完成**（中位按键响应 `0.81 ms`）。支持轻点 **Shift** 切换中英文、中英混输与自定义扩展词库。
 
 > **系统要求**：Apple Silicon Mac，macOS 13.0 及以上（智能选词与模型纠错需 macOS 13.4 起） · [下载最新公证安装包](https://github.com/dowellhz/pinyin/releases/latest) · [版本更新记录](https://github.com/dowellhz/pinyin/releases)
 
-![轻拼候选栏预览（整句全拼、简混拼与分号快捷输入）](docs/preview.png)
+![字在输入法候选栏预览（整句全拼、简混拼与分号快捷输入）](docs/preview.png)
 
 [离线准确率](#一离线准确率对比) · [快速安装](#二快速安装) · [功能与快捷键](#三核心功能与操作速查) · [离线 8M 模型](#四离线-8m-语言模型) · [目录与源码构建](#五项目结构与源码构建) · [深色预览](docs/preview-dark.png)
 
@@ -12,9 +12,9 @@
 
 ## 一、离线准确率对比
 
-同一台 Apple Silicon Mac 无网络离线环境下，轻拼 `1.3.0` 与搜狗输入法、百度输入法在 20,352 道测试题上的**首选准确率**：
+同一台 Apple Silicon Mac 无网络离线环境下，字在输入法 `1.3.0` 与搜狗输入法、百度输入法在 20,352 道测试题上的**首选准确率**：
 
-| 题型 | 题数 | 搜狗 6.25.5 | 百度 6.0.3 | 轻拼 1.3.0 |
+| 题型 | 题数 | 搜狗 6.25.5 | 百度 6.0.3 | 字在 1.3.0 |
 |---|---:|---:|---:|---:|
 | 短词全拼（2–4 字） | 2,000 | 75.4% | 77.5% | 78.6% |
 | 长句全拼（5–16 字） | 3,000 | 46.4% | 52.0% | 64.5% |
@@ -39,12 +39,12 @@
 ## 二、快速安装
 
 1. 前往 [GitHub Releases 最新版](https://github.com/dowellhz/pinyin/releases/latest)，下载 `QingPin-Installer-*-arm64.zip` 并解压（已通过 Apple Developer ID 签名与公证）。
-2. 双击 **安装轻拼.app**，点击「安装」（已有旧版时自动提示「更新」并保留全部个人词库与学习记录）。
-3. 在系统菜单栏输入法列表中选择「轻拼」，输入 `nhsj` 按空格即可上屏「你好世界」。
+2. 双击 **安装字在.app**，点击「安装」（已有旧版时自动提示「更新」并保留全部个人词库与学习记录）。
+3. 在系统菜单栏输入法列表中选择「字在输入法」，输入 `nhsj` 按空格即可上屏「你好世界」。
 
-- **首次启用**：若菜单栏未出现「轻拼」，可在「系统设置 → 键盘 → 文字输入 → 编辑 → ＋ → 简体中文」中添加；升级后若列表未刷新，注销重新登录即可。
-- **源码本地安装**：克隆仓库后可双击 [Installer/安装轻拼.command](Installer/安装轻拼.command)（自动按 `--local` 构建本机扩充版并注册），或执行 `./build.sh && ./installer.sh`。
-- **卸载**：切换到其他输入法，在系统设置中移除「轻拼」，将 `~/Library/Input Methods/QingPin.app` 移入废纸篓并重新登录（个人词库位于 `~/Library/Application Support/QingPin/`，可按需保留或删除）。
+- **首次启用**：若菜单栏未出现「字在输入法」，可在「系统设置 → 键盘 → 文字输入 → 编辑 → ＋ → 简体中文」中添加；升级后若列表未刷新，注销重新登录即可。
+- **源码本地安装**：克隆仓库后可双击 [Installer/安装字在.command](Installer/安装字在.command)（自动按 `--local` 构建本机扩充版并注册），或执行 `./build.sh && ./installer.sh`。
+- **卸载**：切换到其他输入法，在系统设置中移除「字在输入法」，将 `~/Library/Input Methods/QingPin.app` 移入废纸篓并重新登录（个人词库位于 `~/Library/Application Support/QingPin/`，可按需保留或删除）。
 
 ---
 
@@ -110,8 +110,8 @@
 | [Resources/](Resources) | 应用配置与随包离线模型资源（`Smart/lm.qpc`、`Smart/variants.qpv`、`pairs.qpl`、`short.qps`、`name-scores.json`） |
 | [Data/](Data) | 公开中文词表源文件（MIT 宽松词表、THUOCL 专业词、口语与网络词、地名姓氏）及许可说明 |
 | [Tools/](Tools) | 离线词库编译器（[lexicon.py](Tools/lexicon.py)）、资源摘要校验（[smart.py](Tools/smart.py)）、图标生成与命令行查词工具 |
-| [Installer/](Installer) | 图形安装器 **安装轻拼.app** 源码、[安装轻拼.command](Installer/安装轻拼.command) 一键构建脚本与 `.pkg` 打包配置 |
-| [iOS/](iOS) | iPhone / iPad 原生风 26 键离线拼音键盘扩展与宿主应用（复用同一套查词与 8M 语言模型，详见 [iOS/README.md](iOS/README.md)） |
+| [Installer/](Installer) | 图形安装器 **安装字在.app** 源码、[安装字在.command](Installer/安装字在.command) 一键构建脚本与 `.pkg` 打包配置 |
+| [iOS/](iOS) | iPhone / iPad 原生风 26 键与九宫格离线拼音键盘扩展与宿主应用（复用同一套查词与 8M 语言模型，详见 [iOS/README.md](iOS/README.md)） |
 | [Tests/](Tests) | C11、Objective-C/C++、Swift 与 Python 自动化单元测试及逐键排序回归用例 |
 | [Training/](Training) | `ModernLM-8M` 训练、量化导出、索引生成与研究复现代码 |
 | [MobileBench/](MobileBench) | 逐键延迟回放探针（`replay.m` / `probe.m`）与独立键盘评测套件 |
@@ -125,7 +125,7 @@
 ./build.sh                            # 构建默认精简词库版 build/QingPin.app（11.7 万基础词，索引 9.03 MiB）
 ./build.sh --local                    # 构建本机扩充版（结合 macOS 系统简体词典，仅限本机自用，请勿分发）
 ./build.sh --local 自定义.tsv            # 追加自定义三列 TSV 词表（格式见 Data/phrases.tsv）
-./installer.sh                        # 生成图形安装器 build/安装轻拼.app
+./installer.sh                        # 生成图形安装器 build/安装字在.app
 ./Tests/run.sh                        # 运行全套单元测试与逐键排序回归
 build/QingPin.app/Contents/MacOS/QingPin --check
 ```

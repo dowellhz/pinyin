@@ -93,6 +93,16 @@ static void QPUpdateMarkedAnchorPending(QPMarkedAnchorState *st, NSString *pendi
     st->activeBeforeHash = QPFnv1aStepRange(st->beforeSuffixHashes[takeOrig], pending, NSMakeRange(m - mWin, mWin));
 }
 
+static NSUUID *QPProxyDocumentID(id<UITextDocumentProxy> proxy) {
+    if (!proxy || ![proxy respondsToSelector:@selector(documentIdentifier)]) return nil;
+    @try {
+        return proxy.documentIdentifier;
+    } @catch (NSException *e) {
+        (void)e;
+        return nil;
+    }
+}
+
 @interface KeyboardViewController () <QPKeyGridDelegate, QPCandidateBarDelegate, QPExpandedCandidatesDelegate>
 @end
 
@@ -152,53 +162,115 @@ static void QPUpdateMarkedAnchorPending(QPMarkedAnchorState *st, NSString *pendi
             UIWindow *win = vc ? (vc.view.window ?: vc.inputView.window) : nil;
             if (!vc || vc->_englishMode || vc->_isDisappearing || !win || !vc->_session.raw.length) return;
             if (vc->_candidateBar.hasActiveCandidateTouch || vc->_expandedView.hasActiveCandidateTouch ||
-                vc->_candidateMenuOverlay != nil || [vc isSecureProxy]) return;
+                vc->_candidateMenuOverlay != nil) return;
+            id<UITextDocumentProxy> proxy = vc.textDocumentProxy;
+            NSUUID *currentDoc = QPProxyDocumentID(proxy);
+            BOOL preSwitched = (vc->_lastDocumentID && currentDoc && ![vc->_lastDocumentID isEqual:currentDoc]);
+            vc->_hasCachedSecureProxy = NO;
+            BOOL nowSecure = [vc isSecureProxy];
+            if (preSwitched || nowSecure) {
+                if (preSwitched || (nowSecure && vc->_markedAnchor.valid)) {
+                    vc->_virtualCursor = 0;
+                    vc->_hasMarkedText = NO;
+                    vc->_needsUnmarkBeforeNextEdit = NO;
+                    vc->_lastDeliveredRaw = nil;
+                    vc->_lastDeliveredT9Filter = nil;
+                    vc->_lastSpaceTime = 0;
+                    if (currentDoc) vc->_lastDocumentID = currentDoc;
+                    [vc clearMarkedAnchors];
+                    [vc->_session clear];
+                    [vc->_session purgeIdleState];
+                    vc->_keyGrid.composing = NO;
+                    [vc collapseExpandedCandidates];
+                    if (nowSecure) [vc purgeTransientPrivacyState:YES];
+                    [vc updateThemeAndProxyTraits];
+                    [vc refreshCandidateUI];
+                }
+                return;
+            }
             const BOOL isT9 = vc->_session.t9Mode;
             NSArray<Candidate *> *prevItems = vc->_session.items;
             NSString *prevPreedit = isT9 ? ([vc formattedInlinePreedit] ?: @"") : @"";
             apply();
             if (isT9 && vc->_hasMarkedText && !vc->_needsUnmarkBeforeNextEdit) {
                 NSString *nextPreedit = [vc formattedInlinePreedit];
-                if (nextPreedit.length > 0 && ![nextPreedit isEqualToString:prevPreedit]) {
-                    id<UITextDocumentProxy> proxy = vc.textDocumentProxy;
-                    if (proxy) {
-                        NSUUID *beforeDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
-                        QPMarkedAnchorState savedAnchor = vc->_markedAnchor;
-                        BOOL savedReported = vc->_proxyReportedMarkedPresence;
-                        [vc markProxyEdited];
-                        QPUpdateMarkedAnchorPending(&vc->_markedAnchor, nextPreedit);
-                        @try {
-                            [proxy setMarkedText:nextPreedit selectedRange:NSMakeRange(nextPreedit.length, 0)];
-                            NSUUID *afterDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
-                            if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) {
-                                vc->_virtualCursor = 0;
-                                vc->_hasMarkedText = NO;
-                                vc->_needsUnmarkBeforeNextEdit = NO;
-                                vc->_lastDeliveredRaw = nil;
-                                vc->_lastDeliveredT9Filter = nil;
-                                vc->_lastSpaceTime = 0;
-                                vc->_lastDocumentID = afterDoc;
-                                [vc clearMarkedAnchors];
-                                [vc->_session clear];
-                                [vc->_session purgeIdleState];
-                                vc->_keyGrid.composing = NO;
-                                [vc collapseExpandedCandidates];
-                                [vc refreshCandidateUI];
-                                return;
+                if (nextPreedit.length > 0 && ![nextPreedit isEqualToString:prevPreedit] && proxy) {
+                    NSUUID *beforeDoc = currentDoc;
+                    QPMarkedAnchorState savedAnchor = vc->_markedAnchor;
+                    BOOL savedReported = vc->_proxyReportedMarkedPresence;
+                    QPMarkedAnchorState nextAnchor = savedAnchor;
+                    QPUpdateMarkedAnchorPending(&nextAnchor, nextPreedit);
+                    [vc markProxyEdited];
+                    BOOL setMarkedThrew = NO;
+                    @try {
+                        [proxy setMarkedText:nextPreedit selectedRange:NSMakeRange(nextPreedit.length, 0)];
+                    } @catch (NSException *e) {
+                        (void)e;
+                        setMarkedThrew = YES;
+                    }
+                    NSUUID *afterDoc = QPProxyDocumentID(proxy);
+                    vc->_hasCachedSecureProxy = NO;
+                    BOOL afterSecure = [vc isSecureProxy];
+                    BOOL switched = (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) ||
+                                    (afterSecure && savedAnchor.valid);
+                    if (switched) {
+                        vc->_virtualCursor = 0;
+                        vc->_hasMarkedText = NO;
+                        vc->_needsUnmarkBeforeNextEdit = NO;
+                        vc->_lastDeliveredRaw = nil;
+                        vc->_lastDeliveredT9Filter = nil;
+                        vc->_lastSpaceTime = 0;
+                        if (afterDoc) vc->_lastDocumentID = afterDoc;
+                        [vc clearMarkedAnchors];
+                        [vc->_session clear];
+                        [vc->_session purgeIdleState];
+                        vc->_keyGrid.composing = NO;
+                        [vc collapseExpandedCandidates];
+                        if (afterSecure) [vc purgeTransientPrivacyState:YES];
+                        [vc updateThemeAndProxyTraits];
+                        [vc refreshCandidateUI];
+                        return;
+                    }
+                    if (setMarkedThrew) {
+                        BOOL hostAcceptedNext = NO;
+                        if (!afterSecure && savedAnchor.valid &&
+                            (nextAnchor.activeBeforeLen != savedAnchor.activeBeforeLen ||
+                             nextAnchor.activeBeforeHash != savedAnchor.activeBeforeHash)) {
+                            @try {
+                                NSString *nowBefore = proxy.documentContextBeforeInput ?: @"";
+                                NSUInteger bLen = nowBefore.length;
+                                NSUInteger bWin = MIN(bLen, (NSUInteger)QPMarkedAnchorWindow);
+                                uint64_t bHash = QPFnv1aStepRange(14695981039346656037ULL, nowBefore, NSMakeRange(bLen - bWin, bWin));
+                                if (bWin == nextAnchor.activeBeforeLen && bHash == nextAnchor.activeBeforeHash) {
+                                    hostAcceptedNext = YES;
+                                }
+                            } @catch (NSException *e) {
+                                (void)e;
                             }
-                            vc->_lastDeliveredRaw = [vc->_session.raw copy];
-                            vc->_lastDeliveredT9Filter = [vc->_session.t9FilterSyllable copy];
-                            if (proxy.hasText || proxy.selectedText.length > 0) {
-                                vc->_proxyReportedMarkedPresence = YES;
+                        }
+                        if (!hostAcceptedNext) {
+                            QPMarkedAnchorState reconciledAnchor = savedAnchor;
+                            if (reconciledAnchor.valid) {
+                                reconciledAnchor.prevActiveBeforeLen = nextAnchor.activeBeforeLen;
+                                reconciledAnchor.prevActiveBeforeHash = nextAnchor.activeBeforeHash;
+                                reconciledAnchor.hasPrevActive = YES;
                             }
-                        } @catch (NSException *e) {
-                            (void)e;
-                            vc->_markedAnchor = savedAnchor;
+                            vc->_markedAnchor = reconciledAnchor;
                             vc->_proxyReportedMarkedPresence = savedReported;
                             [vc->_session restoreItems:prevItems];
                             [vc refreshCandidateUI];
                             return;
                         }
+                    }
+                    vc->_markedAnchor = nextAnchor;
+                    vc->_lastDeliveredRaw = [vc->_session.raw copy];
+                    vc->_lastDeliveredT9Filter = [vc->_session.t9FilterSyllable copy];
+                    @try {
+                        if (proxy.hasText || proxy.selectedText.length > 0) {
+                            vc->_proxyReportedMarkedPresence = YES;
+                        }
+                    } @catch (NSException *e) {
+                        (void)e;
                     }
                 }
             }
@@ -301,6 +373,8 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _needsUnmarkBeforeNextEdit = NO;
     _lastDeliveredRaw = nil;
     _lastDeliveredT9Filter = nil;
+    NSUUID *appearDoc = QPProxyDocumentID(self.textDocumentProxy);
+    if (appearDoc) _lastDocumentID = appearDoc;
     _contentView.hidden = NO;
     _heightConstraint.constant = [self preferredKeyboardHeight];
     [self syncPreferences];
@@ -457,7 +531,15 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 - (BOOL)isSecureProxy {
     if (_hasCachedSecureProxy) return _cachedSecureProxy;
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
-    BOOL sec = ([proxy respondsToSelector:@selector(isSecureTextEntry)] && proxy.secureTextEntry);
+    BOOL sec = NO;
+    if (proxy && [proxy respondsToSelector:@selector(isSecureTextEntry)]) {
+        @try {
+            sec = proxy.secureTextEntry;
+        } @catch (NSException *e) {
+            (void)e;
+            sec = NO;
+        }
+    }
     _cachedSecureProxy = sec;
     _hasCachedSecureProxy = YES;
     if (sec) {
@@ -825,7 +907,8 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 - (BOOL)deliverSessionToProxy {
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if (!proxy) return NO;
-    NSUUID *initialDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
+    NSUUID *initialDoc = QPProxyDocumentID(proxy);
+    if (!_hasMarkedText && initialDoc) _lastDocumentID = initialDoc;
     NSString *commit = _session.commit;
     NSString *pending = [self formattedInlinePreedit];
     BOOL secure = [self isSecureProxy];
@@ -910,6 +993,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         @try {
             [proxy setMarkedText:pending selectedRange:NSMakeRange(pending.length, 0)];
             _hasMarkedText = YES;
+            if (initialDoc) _lastDocumentID = initialDoc;
             _lastDeliveredRaw = [_session.raw copy];
             _lastDeliveredT9Filter = [_session.t9FilterSyllable copy];
             if (proxy.hasText || proxy.selectedText.length > 0) {
@@ -1638,7 +1722,7 @@ static UIImage *QPRenderMiniT9KeyboardPreview(NSString *identifier, BOOL dark) {
                 bp.lineWidth = 0.9;
                 [bp stroke];
             }
-            NSString *sample = @"轻拼输入法";
+            NSString *sample = @"字在输入法";
             NSDictionary *candAttrs = @{
                 NSFontAttributeName: [theme fontOfSize:20.5 weight:UIFontWeightSemibold],
                 NSForegroundColorAttributeName: theme.candidatePrimaryTextColor
@@ -1686,7 +1770,7 @@ static UIImage *QPRenderMiniT9KeyboardPreview(NSString *identifier, BOOL dark) {
 }
 
 // Generates a crisp @3x scaled-down full-keyboard miniature preview (393x306 -> 92x71.5pt = 276x215px)
-// matching the 4x2 card image aspect ratio so Q..P, '轻拼输入法', and '确认' show 100% intact with zero edge crop.
+// matching the 4x2 card image aspect ratio so Q..P, '字在输入法', and '确认' show 100% intact with zero edge crop.
 static UIImage *QPRenderMiniFullKeyboardPreview(NSString *identifier, BOOL dark) {
     @autoreleasepool {
         const CGFloat refW = 393.0;
@@ -1731,7 +1815,7 @@ static UIImage *QPRenderMiniFullKeyboardPreview(NSString *identifier, BOOL dark)
                 bp.lineWidth = 0.9;
                 [bp stroke];
             }
-            NSString *sample = @"轻拼输入法";
+            NSString *sample = @"字在输入法";
             NSDictionary *candAttrs = @{
                 NSFontAttributeName: [theme fontOfSize:20.5 weight:UIFontWeightSemibold],
                 NSForegroundColorAttributeName: theme.candidatePrimaryTextColor

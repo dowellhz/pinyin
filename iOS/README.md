@@ -1,10 +1,10 @@
-# 轻拼 iOS 版（iPhone / iPad 原生 26 键离线拼音输入法）
+# 字在输入法 iOS 版（iPhone / iPad 原生 26 键与九宫格离线拼音输入法）
 
-本目录为轻拼的 iOS 宿主应用（`QingPin.app`）与系统键盘扩展（`QingPinKeyboard.appex`），与 macOS 版直接共享 [Sources/](../Sources) 核心词库引擎、输入会话状态机（`Session`）与 `8.08 MB` `ModernLM-8M`（`QPCAUS06` INT8）原生语言模型。
+本目录为字在输入法的 iOS 宿主应用（`QingPin.app`，显示名称「字在」）与系统键盘扩展（`QingPinKeyboard.appex`，显示名称「字在输入法」），与 macOS 版直接共享 [Sources/](../Sources) 核心词库引擎、输入会话状态机（`Session`）与 `8.08 MB` `ModernLM-8M`（`QPCAUS06` INT8）原生语言模型。
 
 | 浅色外观（简拼整句与候选栏） | 深色外观 |
 |---|---|
-| ![轻拼 iOS 浅色键盘](../docs/ios-light.png) | ![轻拼 iOS 深色键盘](../docs/ios-dark.png) |
+| ![字在 iOS 浅色键盘](../docs/ios-light.png) | ![字在 iOS 深色键盘](../docs/ios-dark.png) |
 
 ---
 
@@ -45,4 +45,4 @@
    ```
 2. 在 Xcode 左侧选中 `QingPinIOS` 工程，在 **Signing & Capabilities** 中为 `QingPin` 和 `QingPinKeyboard` 选择你的 Apple ID / Developer Team（若个人免费签名提示 Bundle ID 已被占用，将前缀 `local.inputmethod.QingPin.ios` 改为你自己的反向域名即可，保持键盘扩展以 `.keyboard` 结尾）。
 3. 用数据线或无线连接 iPhone，顶部设备选择你的 iPhone，按 **`⌘R`** 运行安装。
-4. 在 iPhone 上打开 **「设置 → 通用 → 键盘 → 键盘 → 添加新键盘…」**，选择 **「轻拼」**，在任意输入框点地球键 🌐 即可使用。
+4. 在 iPhone 上打开 **「设置 → 通用 → 键盘 → 键盘 → 添加新键盘…」**，选择 **「字在」**，在任意输入框点地球键 🌐 切换到「字在输入法」即可使用。

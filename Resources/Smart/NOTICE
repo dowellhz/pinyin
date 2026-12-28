@@ -1,7 +1,7 @@
-轻拼 8M 中文候选排序模型
+字在 8M 中文候选排序模型
 
-轻拼从随机权重训练字级因果模型。公开的 FP32 参数与 macOS INT8 推理模型来自同一训练结果。
-词表由轻拼公开词库和训练文本中的单字生成。模型的训练方法和评测范围见 Training/MODEL.md。
+字在输入法从随机权重训练字级因果模型。公开的 FP32 参数与 macOS INT8 推理模型来自同一训练结果。
+词表由字在公开词库和训练文本中的单字生成。模型的训练方法和评测范围见 Training/MODEL.md。
 https://github.com/dowellhz/pinyin
 
 对话语料使用 LCCC-base 和 LCCC-large 的去重片段，来源为 Wang 等人的 CDial-GPT 项目。
@@ -14,7 +14,7 @@ https://huggingface.co/datasets/HuggingFaceFW/fineweb-2
 Contains information from FineWeb-2, which is made available under the ODC Attribution License 1.0.
 https://opendatacommons.org/licenses/by/1-0/
 
-候选由轻拼公开词库生成。词库来源、修改说明和许可见 Data/NOTICE.md、Data/THUOCL-LICENSE、Data/jieba-LICENSE、Data/pypinyin-LICENSE 和 Data/phrase-pinyin-data-LICENSE。
+候选由字在公开词库生成。词库来源、修改说明和许可见 Data/NOTICE.md、Data/THUOCL-LICENSE、Data/jieba-LICENSE、Data/pypinyin-LICENSE 和 Data/phrase-pinyin-data-LICENSE。
 上游数据各自适用的许可见以上链接。仓库不分发原始语料、个人输入记录或第三方模型权重。
 
 拼音纠错与简写搜索复用上述 8M 中文模型。汉字读音索引来自 pypinyin 0.55.0，许可见上级目录的 pypinyin-LICENSE。

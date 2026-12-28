@@ -16,7 +16,7 @@ clang -ISources -O2 -fobjc-arc -Wall -Wextra -Werror -framework Foundation -fram
     Sources/Engine.m Sources/English.m Sources/Learning.m -lsqlite3 build/SmartRanker.o MobileBench/probe.m -o "$out/probe"
 for mode in base smart; do
     "$out/probe" "$app/Contents" MobileBench/cases.tsv "$mode" "$delay" > "$out/$mode.jsonl"
-    node MobileBench/bench.js score "$out/$mode.jsonl" "轻拼 · $mode" "$out/$mode.json" "$delay"
+    node MobileBench/bench.js score "$out/$mode.jsonl" "字在 · $mode" "$out/$mode.json" "$delay"
 done
 node MobileBench/bench.js compare "$out/base.json" "$out/smart.json"
 node MobileBench/bench.js build "$out/base.json" "$out/smart.json"

@@ -1782,9 +1782,10 @@ static void checkController(Engine *engine) {
 
             // (xi) Audit M2-2: Same proxy switches from A ("dan" at {2,3}) to B ("shi" at {2,3}) when
             // attributedSubstringFromRange: is unsupported, returns nil, throws, or returns "shi":
-            // A must NEVER commit "但"/"dan" or retract B's "shi"!
+            // A must NEVER commit "但"/"dan" or clear/replace B's "shi" across system callbacks, Shift,
+            // LeftArrow, Space, Esc, Backspace, Letter, or sequential combinations!
             for (int subMode = 0; subMode < 4; ++subMode) {
-                for (int op = 0; op < 5; ++op) {
+                for (int op = 0; op < 9; ++op) {
                     Document *backing = [Document new];
                     backing.text = @"A:";
                     NoSubstringClientProxy *noSubProxy = [NoSubstringClientProxy new];
@@ -1824,11 +1825,35 @@ static void checkController(Engine *engine) {
                         [pCtl handleEvent:flagsEvent(kVK_Shift, 0, gSimEventClock + 0.06) client:clientObj];
                     } else if (op == 3) {
                         [pCtl handleEvent:keyDownEvent(kVK_LeftArrow, @"", 0, gSimEventClock + 0.03) client:clientObj];
-                    } else {
+                    } else if (op == 4) {
                         [pCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.03) client:clientObj];
+                    } else if (op == 5) {
+                        assert(![pCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.03) client:clientObj]);
+                    } else if (op == 6) {
+                        assert(![pCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.03) client:clientObj]);
+                    } else if (op == 7) {
+                        assert(![pCtl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.03) client:clientObj]);
+                    } else {
+                        // Sequential Space -> Esc -> Backspace -> Letters while B owns "shi"
+                        [pCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:clientObj];
+                        assert(![pCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.04) client:clientObj]);
+                        assert(![pCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.06) client:clientObj]);
+                        assert(![pCtl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.08) client:clientObj]);
+                        assert(![pCtl handleEvent:keyDownEvent(0, @"y", 0, gSimEventClock + 0.10) client:clientObj]);
                     }
                     assert([backing.text isEqual:@"B:"] && [backing.marked isEqual:@"shi"]);
                     assert(backing.setMarkedCalls == setBefore && backing.insertCalls == insBefore);
+                    if (op == 8) {
+                        // Once B finishes its own mark, normal typing in B resumes cleanly!
+                        backing.marked = @"";
+                        backing.nilAttributedSubstringCount = 0;
+                        backing.throwAttributedSubstringCount = 0;
+                        for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                            backing.turnMutations = 0;
+                            assert([pCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:clientObj]);
+                        }
+                        assert([backing.text isEqual:@"B:你好"] && !backing.marked.length);
+                    }
                 }
             }
 
@@ -1903,6 +1928,237 @@ static void checkController(Engine *engine) {
                 }
                 controllerType(m4Ctl, m4DocB, @" ");
                 assert([m4DocB.text isEqual:@"B:世界"] && !m4DocB.marked.length);
+            }
+
+            // (xiv) Audit M1 Continuous Multi-Key Unconfirmed Focus × Range Matrix:
+            // Independently schedule focus confirmation (`focusStage`: 0 = 2nd key 'h', 1 = mid-word 4th key 'j',
+            // 2 = before selection, 3 = never) and markedRange availability (`rangeStage`: 0 = 2nd key, 1 = mid-word,
+            // 2 = before selection, 3 = never), across ranker OFF (LLDB case) & ON, and Space / Digit 1 / Mouse click.
+            // Verify host mark, session raw, candidates, and document text on EVERY keystroke: continuous typing in B
+            // must NEVER overwrite previous letters ("shijie" -> "e"), never write to A, and recover or cancel cleanly!
+            NSString *shijieWord = @"shijie";
+            for (int rkOn = 0; rkOn <= 1; ++rkOn) {
+                for (int focusStage = 0; focusStage < 4; ++focusStage) {
+                    for (int rangeStage = 0; rangeStage < 4; ++rangeStage) {
+                        for (int selKind = 0; selKind < 3; ++selKind) {
+                            Document *cDocA = [Document new];
+                            cDocA.text = @"A:";
+                            Document *cDocB = [Document new];
+                            cDocB.text = @"B:";
+                            cDocB.omitMarkedRange = YES;
+                            StubRanker *cRanker = [StubRanker new];
+                            cRanker.enabled = (rkOn != 0);
+                            QingInputController *cCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                       ranker:(SmartRanker *)cRanker
+                                                                                                     learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                        modes:nil
+                                                                                                       client:(id<IMKTextInput>)cDocA];
+                            [cCtl activateServer:cDocA];
+                            [cCtl setSimulatedFocusedClient:nil];
+
+                            for (NSUInteger idx = 0; idx < shijieWord.length; ++idx) {
+                                if ((idx == 1 && focusStage == 0) || (idx == 3 && focusStage == 1)) {
+                                    [cCtl setSimulatedFocusedClient:(id<IMKTextInput>)cDocB];
+                                }
+                                if ((idx == 1 && rangeStage == 0) || (idx == 3 && rangeStage == 1)) {
+                                    cDocB.omitMarkedRange = NO;
+                                }
+                                if (idx == 2 && focusStage != 0) {
+                                    // Interleaved stale keys from displaced A must never affect A or B!
+                                    assert(![cCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.01) client:cDocA]);
+                                    assert(![cCtl handleEvent:keyDownEvent(0, @"z", 0, gSimEventClock + 0.02) client:cDocA]);
+                                    assert([cDocA.text isEqual:@"A:"] && !cDocA.marked.length && cDocA.insertCalls == 0);
+                                }
+                                NSString *letter = [shijieWord substringWithRange:NSMakeRange(idx, 1)];
+                                NSString *expectPrefix = [shijieWord substringToIndex:idx + 1];
+                                cDocB.turnMutations = 0;
+                                gSimEventClock += 0.02;
+                                assert([cCtl handleEvent:keyDownEvent(0, letter, 0, gSimEventClock) client:cDocB]);
+                                assert([cDocB.marked isEqual:expectPrefix]);
+                                assert([cCtl.session.raw isEqual:expectPrefix]);
+                                assert(cCtl.session.items.count > 0 && cCtl.candidatesVisible);
+                                assert([cDocB.text isEqual:@"B:"] && cDocB.insertCalls == 0);
+                            }
+                            assert(cDocB.setMarkedCalls == 6);
+                            assert([cCtl.session.items.firstObject.text isEqual:@"世界"]);
+
+                            if (focusStage == 2) [cCtl setSimulatedFocusedClient:(id<IMKTextInput>)cDocB];
+                            if (rangeStage == 2) cDocB.omitMarkedRange = NO;
+
+                            cDocB.turnMutations = 0;
+                            gSimEventClock += 0.03;
+                            if (selKind == 0) {
+                                assert([cCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock) client:cDocB]);
+                            } else if (selKind == 1) {
+                                assert([cCtl handleEvent:keyDownEvent(0, @"1", 0, gSimEventClock) client:cDocB]);
+                            } else {
+                                assert(cCtl.candidateClickHandler != nil);
+                                cCtl.candidateClickHandler(0);
+                            }
+
+                            if (focusStage < 3 || rangeStage < 3) {
+                                assert([cDocB.text isEqual:@"B:世界"] && !cDocB.marked.length && cDocB.insertCalls == 1);
+                                assert(!cCtl.session.raw.length && [cDocA.text isEqual:@"A:"] && cDocA.insertCalls == 0);
+                                controllerType(cCtl, cDocB, @"nihao ");
+                                assert([cDocB.text isEqual:@"B:世界你好"] && !cDocB.marked.length);
+                            } else {
+                                // Both focus and markedRange stayed unavailable: intact "shijie" (NOT "e"), 0 blind commits!
+                                assert([cDocB.text isEqual:@"B:"] && cDocB.insertCalls == 0);
+                                assert([cDocB.marked isEqual:@"shijie"] && [cCtl.session.raw isEqual:@"shijie"]);
+                                assert([cDocA.text isEqual:@"A:"] && cDocA.insertCalls == 0);
+
+                                if (selKind == 0) {
+                                    // Delayed recovery (range OR focus) continues the intact "shijie" and commits once!
+                                    if (rkOn == 0) cDocB.omitMarkedRange = NO;
+                                    else [cCtl setSimulatedFocusedClient:(id<IMKTextInput>)cDocB];
+                                    controllerType(cCtl, cDocB, @" ");
+                                    assert([cDocB.text isEqual:@"B:世界"] && !cDocB.marked.length && cDocB.insertCalls == 1);
+                                    controllerType(cCtl, cDocB, @"nihao ");
+                                    assert([cDocB.text isEqual:@"B:世界你好"] && !cDocB.marked.length);
+                                } else if (selKind == 1) {
+                                    // Explicit Esc cancel while still permanently unconfirmed, then type next word cleanly
+                                    cDocB.turnMutations = 0;
+                                    assert([cCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.02) client:cDocB]);
+                                    assert(!cDocB.marked.length && !cCtl.session.raw.length && [cDocB.text isEqual:@"B:"]);
+                                    controllerType(cCtl, cDocB, @"dandu");
+                                    assert([cDocB.marked isEqual:@"dandu"] && [cCtl.session.raw isEqual:@"dandu"]);
+                                    [cCtl setSimulatedFocusedClient:(id<IMKTextInput>)cDocB];
+                                    controllerType(cCtl, cDocB, @" ");
+                                    assert([cDocB.text isEqual:@"B:单独"] && !cDocB.marked.length);
+                                } else {
+                                    // Step-by-step Backspace edits "shijie" -> "shiji" -> ... -> "" cleanly while unconfirmed
+                                    for (NSInteger rem = 5; rem >= 0; --rem) {
+                                        cDocB.turnMutations = 0;
+                                        assert([cCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.02) client:cDocB]);
+                                        NSString *wantRem = [shijieWord substringToIndex:(NSUInteger)rem];
+                                        assert([cDocB.marked isEqual:wantRem] && [cCtl.session.raw isEqual:wantRem]);
+                                    }
+                                    cDocB.omitMarkedRange = NO;
+                                    controllerType(cCtl, cDocB, @"dandu ");
+                                    assert([cDocB.text isEqual:@"B:单独"] && !cDocB.marked.length);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // (xv) Audit M1 Transient Empty Range on Resume (`omitMarkedRangeCount = 1`) vs Exception
+            // (`throwMarkedRangeCount = 1`) vs Genuine Host Cancellation (`marked = @""`):
+            // Initial range was valid (`markedClientRangeSupported == YES`); single empty range on resume must NOT
+            // falsely clear local pinyin or leak a stray space alongside "dan"!
+            for (int cond = 0; cond < 3; ++cond) {
+                Document *tDoc = [Document new];
+                tDoc.text = @"A:";
+                LearnedWords *tLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                QingInputController *tCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                           ranker:(SmartRanker *)[StubRanker new]
+                                                                                         learning:tLearn
+                                                                                            modes:nil
+                                                                                           client:(id<IMKTextInput>)tDoc];
+                [tCtl activateServer:tDoc];
+                controllerType(tCtl, tDoc, @"dan");
+                assert(tCtl.session.markedClientRangeSupported && [tDoc.marked isEqual:@"dan"]);
+                NSString *wantDan = tCtl.session.items.firstObject.text;
+
+                [tCtl setSimulatedFocusedClient:nil];
+                assert(![tCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:tDoc]);
+                if (cond == 0) {
+                    tDoc.omitMarkedRangeCount = 1; // returns empty range ONCE on resume while retaining "dan"
+                } else if (cond == 1) {
+                    tDoc.throwMarkedRangeCount = 1; // throws ONCE on resume while retaining "dan"
+                } else {
+                    tDoc.marked = @""; // host genuinely cancelled mark
+                }
+                [tCtl setSimulatedFocusedClient:(id<IMKTextInput>)tDoc];
+                controllerType(tCtl, tDoc, @" ");
+                if (cond == 0) {
+                    assert([tDoc.text isEqual:[@"A:" stringByAppendingString:wantDan]] && !tDoc.marked.length && !tCtl.session.raw.length);
+                    controllerType(tCtl, tDoc, @"shijie ");
+                    assert([tDoc.text isEqual:[[@"A:" stringByAppendingString:wantDan] stringByAppendingString:@"世界"]]);
+                } else if (cond == 1) {
+                    assert([tDoc.text isEqual:@"A:"] && [tDoc.marked isEqual:@"dan"] && [tCtl.session.raw isEqual:@"dan"]);
+                    controllerType(tCtl, tDoc, @" ");
+                    assert([tDoc.text isEqual:[@"A:" stringByAppendingString:wantDan]] && !tDoc.marked.length && !tCtl.session.raw.length);
+                    controllerType(tCtl, tDoc, @"shijie ");
+                    assert([tDoc.text isEqual:[[@"A:" stringByAppendingString:wantDan] stringByAppendingString:@"世界"]]);
+                } else {
+                    assert([tDoc.text isEqual:@"A: "] && !tDoc.marked.length && !tCtl.session.raw.length);
+                    assert(![tLearn rank:@[] input:@"dan"].count);
+                    controllerType(tCtl, tDoc, @"shijie ");
+                    assert([tDoc.text isEqual:@"A: 世界"] && !tDoc.marked.length);
+                }
+            }
+
+            // (xvi) Audit M1 System Finish Under `Unknown` (`commitComposition:` / `deactivateServer:` / `changeLanguage:`)
+            // when host retains mark "dan": returning to original editor supports Backspace, Esc, and starting next word!
+            for (int sysOp = 0; sysOp < 3; ++sysOp) {
+                for (int brokenMode = 0; brokenMode < 3; ++brokenMode) {
+                    for (int recoverAct = 0; recoverAct < 3; ++recoverAct) {
+                        Document *uDoc = [Document new];
+                        uDoc.text = @"A:";
+                        if (brokenMode == 2) uDoc.omitMarkedRange = YES; // host never reports markedRange
+                        InputModes *uModes = [[InputModes alloc] initWithDefaults:nil];
+                        QingInputController *uCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                   ranker:(SmartRanker *)[StubRanker new]
+                                                                                                 learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                    modes:uModes
+                                                                                                   client:(id<IMKTextInput>)uDoc];
+                        [uCtl activateServer:uDoc];
+                        controllerType(uCtl, uDoc, @"dan");
+                        assert([uDoc.marked isEqual:@"dan"]);
+
+                        [uCtl setSimulatedFocusedClient:nil];
+                        if (brokenMode == 0) uDoc.throwMarkedRangeCount = 1;
+                        else if (brokenMode == 1) uDoc.throwMarkedRangeCount = 99;
+
+                        uDoc.turnMutations = 0;
+                        if (sysOp == 0) {
+                            [uCtl commitComposition:uDoc];
+                        } else if (sysOp == 1) {
+                            [uCtl deactivateServer:uDoc];
+                        } else {
+                            [uCtl performSelector:@selector(changeLanguageForClient:) withObject:uDoc];
+                            assert(uModes.useEnglish);
+                        }
+                        // finishIn: saw Unknown and neither committed nor cleared; host retained "dan"!
+                        assert([uDoc.text isEqual:@"A:"] && [uDoc.marked isEqual:@"dan"] && !uCtl.session.raw.length);
+
+                        // User returns to original editor uDoc
+                        if (sysOp == 1) [uCtl activateServer:uDoc];
+                        else [uCtl setSimulatedFocusedClient:(id<IMKTextInput>)uDoc];
+
+                        if (recoverAct == 0) {
+                            // Backspace erases lingering "dan" (even right after changeLanguage:!)
+                            uDoc.turnMutations = 0;
+                            assert([uCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.03) client:uDoc]);
+                            assert(!uDoc.marked.length && [uDoc.text isEqual:@"A:"]);
+                            if (uModes.useEnglish) uModes.useEnglish = NO;
+                            controllerType(uCtl, uDoc, @"shijie ");
+                            assert([uDoc.text isEqual:@"A:世界"] && !uDoc.marked.length);
+                        } else if (recoverAct == 1) {
+                            // Esc cancels lingering "dan"
+                            uDoc.turnMutations = 0;
+                            assert([uCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.03) client:uDoc]);
+                            assert(!uDoc.marked.length && [uDoc.text isEqual:@"A:"]);
+                            if (uModes.useEnglish) uModes.useEnglish = NO;
+                            controllerType(uCtl, uDoc, @"shijie ");
+                            assert([uDoc.text isEqual:@"A:世界"] && !uDoc.marked.length);
+                        } else {
+                            // Directly start next word (in Chinese mode, or English key right after changeLanguage:)
+                            if (uModes.useEnglish) {
+                                controllerType(uCtl, uDoc, @"ok");
+                                assert([uDoc.text isEqual:@"A:ok"] && !uDoc.marked.length);
+                                uModes.useEnglish = NO;
+                                controllerType(uCtl, uDoc, @"shijie ");
+                                assert([uDoc.text isEqual:@"A:ok世界"] && !uDoc.marked.length);
+                            } else {
+                                controllerType(uCtl, uDoc, @"shijie ");
+                                assert([uDoc.text isEqual:@"A:世界"] && !uDoc.marked.length);
+                            }
+                        }
+                    }
+                }
             }
         }
         docA.text = @"A:你好单独";

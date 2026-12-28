@@ -42,7 +42,7 @@ int main(int argc, const char **argv) {
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGContextRef c = CGBitmapContextCreate(NULL, 1024, 1024, 8, 0, space,
                                                (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
-        // Clean monochrome warm-paper keycap icon (#FEFEFE surface, #181818 '轻' glyph)
+        // Clean monochrome warm-paper keycap icon (#FEFEFE surface, #181818 '字' glyph)
         CGContextSetRGBFillColor(c, 0xFC / 255.0, 0xFC / 255.0, 0xFA / 255.0, 1.0);
         CGContextFillRect(c, CGRectMake(0, 0, 1024, 1024));
 
@@ -54,7 +54,7 @@ int main(int argc, const char **argv) {
             (__bridge NSString *)kCTFontAttributeName: (__bridge id)font,
             (__bridge NSString *)kCTForegroundColorAttributeName: (__bridge id)fg
         };
-        NSAttributedString *attrStr = [[NSAttributedString alloc] initWithString:@"轻" attributes:attrs];
+        NSAttributedString *attrStr = [[NSAttributedString alloc] initWithString:@"字" attributes:attrs];
         CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attrStr);
         CGRect bounds = CTLineGetBoundsWithOptions(line, kCTLineBoundsUseGlyphPathBounds);
         CGFloat x = (1024.0 - CGRectGetWidth(bounds)) * 0.5 - CGRectGetMinX(bounds);

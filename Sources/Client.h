@@ -12,6 +12,15 @@ typedef NS_ENUM(NSUInteger, QPMarkReconcileState) {
 @interface Session (Client)
 - (BOOL)clearIfSecure:(BOOL)secure inClient:(id<IMKTextInput>)client;
 - (QPMarkReconcileState)reconcileDeferredMarkInClient:(id<IMKTextInput>)client hasOrphanHostMark:(BOOL *)outOrphanMark;
+- (QPMarkReconcileState)reconcileDeferredMarkInClient:(id<IMKTextInput>)client
+                                    hasOrphanHostMark:(BOOL *)outOrphanMark
+                                   hasForeignHostMark:(BOOL *)outForeignMark
+                                hasUnverifiedHostMark:(BOOL *)outUnverifiedMark;
+- (QPMarkReconcileState)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client
+                                      hasOrphanHostMark:(BOOL *)outOrphanMark
+                                     hasForeignHostMark:(BOOL *)outForeignMark
+                                  hasUnverifiedHostMark:(BOOL *)outUnverifiedMark;
+- (BOOL)clientHasActiveHostMark:(id<IMKTextInput>)client;
 - (void)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;

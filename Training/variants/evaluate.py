@@ -106,7 +106,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("cases", type=Path, help="group, keys, target TSV with header")
     p.add_argument("--app", type=Path, default=Path.home() / "Library/Input Methods/QingPin.app")
-    p.add_argument("--bench", type=Path, default=ROOT / "build/轻拼准确率.app")
+    p.add_argument("--bench", type=Path, default=ROOT / "build/字在准确率.app")
     p.add_argument("--pool", type=Path, default=ROOT / "build/variant-pool")
     p.add_argument("--model", type=Path, default=ROOT / "build/ime-lab/variant-model")
     p.add_argument("--out", type=Path, required=True)

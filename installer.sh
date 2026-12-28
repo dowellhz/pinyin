@@ -4,10 +4,10 @@ cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 app=build/QingPin.app
 if [[ ! -d "$app" ]] || ! python3 Tools/smart.py --check-bundle "$app"; then ./build.sh; fi
-installer=build/安装轻拼.app
+installer=build/安装字在.app
 work=$(mktemp -d "$PWD/build/installer.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-bundle="$work/安装轻拼.app"
+bundle="$work/安装字在.app"
 contents="$bundle/Contents"
 mkdir -p "$contents"/{Helpers,MacOS,Resources}
 ditto "$app" "$contents/Helpers/QingPin.app"

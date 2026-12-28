@@ -46,7 +46,7 @@ function evaluate(tasks,records,name,delay){
 function run([dir,delay,local,external,...flags]){
   const work=path.join(dir,"work"),probe=path.join(work,"probe");
   let split="dev",mac=[];
-  const engines=[["轻拼·智能",probe,"smart"],["轻拼·基础",probe,"base"]];
+  const engines=[["字在·智能",probe,"smart"],["字在·基础",probe,"base"]];
   for(let i=0;i<flags.length&&flags[i];i+=2){
     const value=flags[i+1];
     if(flags[i]==="--adapter"){

@@ -38,7 +38,7 @@ prepare(root, root / "ranker.o", offline=True)
 PY
 if ((local_dict)); then
     db="$HOME/Library/Input Methods/QingPin.app/Contents/Resources/words.bin"
-    [[ -r "$db" ]] || { echo '找不到本机轻拼词库' >&2; exit 1; }
+    [[ -r "$db" ]] || { echo '找不到本机字在词库' >&2; exit 1; }
     ln -s "$db" "$work/Resources/words.bin"
 else
     python3 Tools/lexicon.py "$work/Resources/words.bin"

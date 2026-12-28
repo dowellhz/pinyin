@@ -1,7 +1,7 @@
 基础表 base.tsv 与二层常用词表 common.tsv 由宽松开源词典与公开训练语料离线构建：
 - 单字读音来自 pypinyin 0.55.0（底层字音表源于 mozillazg/pinyin-data，MIT 许可，见 pypinyin-LICENSE）。
 - 多字词词条源于结巴中文分词 0.42.1 的 jieba/dict.txt（作者 Sun Junyi，MIT 许可，见 jieba-LICENSE）及 LCCC-base 训练区段高频分词，多音字词组读音使用 mozillazg/phrase-pinyin-data 0.20.1 与 pypinyin 0.55.0 标注（MIT 许可，见 phrase-pinyin-data-LICENSE 与 pypinyin-LICENSE）。
-- 单字与多字词排序权重根据轻拼 8M 预训练分片（LCCC 对话 MIT + FineWeb-2 中文切片 ODC-By 1.0）和结巴分词频次联合标定。
+- 单字与多字词排序权重根据字在 8M 预训练分片（LCCC 对话 MIT + FineWeb-2 中文切片 ODC-By 1.0）和结巴分词频次联合标定。
 本项目构建时添加简拼、混拼并按拼音与排序代价编制只读索引，整体按 MIT 许可提供。
 
 使用 --local 本机扩充构建时还会读取 macOS 系统自带简体词表及用户显式指定的本地词表文件。这些本机数据不随源码或发布包提供，
@@ -16,8 +16,8 @@ phrases.tsv 是项目整理的日常、办公与开发高频词表，读音经 p
 
 common.tsv 收录 base.tsv 之外的常见二至三字词，编译主词库时降权并保留原始分音，不加入主词库的简拼区。
 
-short.qps 是轻拼的二至四字词只读索引。基础词条与读音来自上述 base.tsv、common.tsv、phrases.tsv、places.tsv、spoken.tsv、domains.tsv，
-词频统计使用轻拼 8M 预训练分片和 LCCC-base 的训练区段，补充词条来自该训练区段中高频的分词和短句（语料署名和许可见 Smart/NOTICE 和 Smart/LCCC-LICENSE）。
+short.qps 是字在输入法的二至四字词只读索引。基础词条与读音来自上述 base.tsv、common.tsv、phrases.tsv、places.tsv、spoken.tsv、domains.tsv，
+词频统计使用字在 8M 预训练分片和 LCCC-base 的训练区段，补充词条来自该训练区段中高频的分词和短句（语料署名和许可见 Smart/NOTICE 和 Smart/LCCC-LICENSE）。
 补充词条缺少读音时用 pypinyin 0.55.0 标音，两字词全拼排序结合 jieba 0.42.1 的 dict.txt 词频与离线语言模型同音校准。
 https://pypi.org/project/pypinyin/0.55.0/
 https://pypi.org/project/jieba/0.42.1/

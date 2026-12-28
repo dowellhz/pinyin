@@ -107,7 +107,7 @@ BOOL StopRunningApps(NSString *identifier, NSTimeInterval timeout) {
 BOOL CopyQingPin(NSURL *source, NSURL *folder, BOOL replace, NSURL **backup, NSError **error) {
     if (backup) *backup = nil;
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (!isQingPin(source)) return fail(error, @"找不到完整的轻拼应用，请重新下载。");
+    if (!isQingPin(source)) return fail(error, @"找不到完整的字在输入法应用，请重新下载。");
     if (![fm createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:error]) return NO;
     NSURL *dest = [folder URLByAppendingPathComponent:@"QingPin.app" isDirectory:YES];
     NSURL *work = [fm URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask
@@ -116,7 +116,7 @@ BOOL CopyQingPin(NSURL *source, NSURL *folder, BOOL replace, NSURL **backup, NSE
     NSURL *staged = [work URLByAppendingPathComponent:@"QingPin.app" isDirectory:YES];
     @try {
         if (![fm copyItemAtURL:source toURL:staged error:error]) return NO;
-        if (!validCopy(staged)) return fail(error, @"应用签名验证失败，原安装未更改。请重新下载轻拼。");
+        if (!validCopy(staged)) return fail(error, @"应用签名验证失败，原安装未更改。请重新下载字在输入法。");
         // macOS runs a quarantined app from a temporary path. There QingPin starts
         // its installer instead of the input method, so typing stops working.
         if (getxattr(staged.fileSystemRepresentation, quarantine, NULL, 0, 0, XATTR_NOFOLLOW) >= 0 &&
@@ -158,16 +158,16 @@ int RunQingPinInstaller(NSURL *source) {
     NSURL *dest = [folder URLByAppendingPathComponent:@"QingPin.app" isDirectory:YES];
     BOOL update = [fm fileExistsAtPath:dest.path];
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-    NSString *title = [NSString stringWithFormat:@"%@轻拼 %@？", update ? @"更新" : @"安装", version];
+    NSString *title = [NSString stringWithFormat:@"%@字在输入法 %@？", update ? @"更新" : @"安装", version];
     NSString *message = update ?
-        @"将替换已安装的轻拼及其内置词库。旧版会移至废纸篓，个人学习记录会保留。当前输入法不会切换。" :
-        @"将轻拼安装到当前用户的「资源库 → Input Methods」，并请求添加到菜单栏的输入法列表。当前输入法不会切换。";
+        @"将替换已安装的字在输入法及其内置词库。旧版会移至废纸篓，个人学习记录会保留。当前输入法不会切换。" :
+        @"将字在输入法安装到当前用户的「资源库 → Input Methods」，并请求添加到菜单栏的输入法列表。当前输入法不会切换。";
     if (prompt(title, message, update ? @"更新" : @"安装", YES) != NSAlertFirstButtonReturn) return 0;
 
     NSError *error = nil;
     NSURL *backup = nil;
     if (!CopyQingPin(source, folder, update, &backup, &error)) {
-        prompt(@"未能安装轻拼", error.localizedDescription, @"好", NO);
+        prompt(@"未能安装字在输入法", error.localizedDescription, @"好", NO);
         return 1;
     }
     BOOL keptBackup = backup && ![fm trashItemAtURL:backup resultingItemURL:nil error:nil];
@@ -179,12 +179,12 @@ int RunQingPinInstaller(NSURL *source) {
         [dest URLByAppendingPathComponent:@"Contents/Info.plist"] error:nil];
     NSString *installed = plist[@"CFBundleShortVersionString"] ?: version;
     NSString *details = enabled ?
-        @"从菜单栏的输入法列表选择「轻拼」，输入 nhsj 并按空格即可试用。" :
-        @"请打开「系统设置 → 键盘 → 文字输入 → 编辑」，点 ＋，在简体中文中添加「轻拼」。若未显示，请注销后重新登录。";
+        @"从菜单栏的输入法列表选择「字在输入法」，输入 nhsj 并按空格即可试用。" :
+        @"请打开「系统设置 → 键盘 → 文字输入 → 编辑」，点 ＋，在简体中文中添加「字在输入法」。若未显示，请注销后重新登录。";
     if (!stopped)
         details = [details stringByAppendingString:@"\n\n旧版仍在运行，请注销后重新登录以使用新版。"];
     if (keptBackup)
         details = [details stringByAppendingFormat:@"\n\n旧版备份保留在 %@。", backup.path];
-    prompt([NSString stringWithFormat:enabled ? @"轻拼 %@ 已安装并启用" : @"轻拼 %@ 已安装，还需添加输入法", installed], details, @"完成", NO);
+    prompt([NSString stringWithFormat:enabled ? @"字在输入法 %@ 已安装并启用" : @"字在输入法 %@ 已安装，还需添加输入法", installed], details, @"完成", NO);
     return 0;
 }

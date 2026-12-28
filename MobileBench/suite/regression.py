@@ -15,7 +15,7 @@ from .text_rank import compare, load_tasks, rank, read_outputs
 
 DEV = Path("MobileBench/suite/dev.tsv")
 DEFAULT = Path("build/regression/dev")
-ENGINES = {"baseline": "轻拼旧版", "baidu": "百度", "sogou": "搜狗"}
+ENGINES = {"baseline": "字在旧版", "baidu": "百度", "sogou": "搜狗"}
 SOURCES = ["Sources/Engine.m", "Sources/English.m", "Sources/Learning.m"]
 
 
@@ -86,13 +86,13 @@ def run(folder, bank, timed):
                         "-framework", "Foundation", "-framework", "Accelerate", "-lc++", "-lsqlite3", *SOURCES, obj,
                         "MobileBench/probe.m", "-o", work / "probe"], check=True)
         requests = folder / "input.tsv"
-        engines["轻拼新版"], _ = replay(work, requests, "settled")
+        engines["字在新版"], _ = replay(work, requests, "settled")
         timing = {}
         if timed:
-            engines["轻拼连续按键"], timing = replay(work, requests, "smart")
+            engines["字在连续按键"], timing = replay(work, requests, "smart")
         scores = compare(tasks, engines)
         ranks = [[rank(t["target"], engines[name][t["id"]]) for t in tasks]
-                 for name in ("轻拼旧版", "轻拼新版")]
+                 for name in ("字在旧版", "字在新版")]
         index = words.with_name("short.qps")
         new_words = lexicon(words, {t["target"] for t in tasks}) - set(map(tuple, ref["indexed"]))
         change = delta(tasks, *ranks, new_words)
@@ -108,11 +108,11 @@ def run(folder, bank, timed):
     print("离线候选文本命中     首选  前三  前八  样本")
     for name, score in scores.items():
         print(name, *(score[k] for k in ("top1", "top3", "top8", "n")), sep="\t")
-    print("轻拼首选新增", change["gains"], "退步", change["losses"], "新增整条索引命中", change["new_exact_index"])
+    print("字在首选新增", change["gains"], "退步", change["losses"], "新增整条索引命中", change["new_exact_index"])
     if timing:
         print("逐键压力测试", timing)
     print(folder / "report.json", flush=True)
-    return change["pp"] < 0 or scores["轻拼新版"]["top8"] < scores["轻拼旧版"]["top8"]
+    return change["pp"] < 0 or scores["字在新版"]["top8"] < scores["字在旧版"]["top8"]
 
 
 def main():

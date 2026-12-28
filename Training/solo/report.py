@@ -9,8 +9,8 @@ from .measure import ROOT, FINAL, describe, read, sha, paths
 from .keystrokes import verify
 from .verdict import verdict
 
-LABELS={"ms":"水杉 8M","eight":"轻拼 8M · INT8","sixteen":"轻拼 16M · INT8",
-        "four":"轻拼 16M · INT4","tiny":"轻拼 8M · INT4","hybrid":"水杉 + 辅助模型"}
+LABELS={"ms":"水杉 8M","eight":"字在 8M · INT8","sixteen":"字在 16M · INT8",
+        "four":"字在 16M · INT4","tiny":"字在 8M · INT4","hybrid":"水杉 + 辅助模型"}
 ORDER=["ms","hybrid","tiny","eight","four","sixteen"]
 PANELS={"general":"通用","strict":"未见完整拼音","hom":"同音双字词"}
 STYLE="""
@@ -77,8 +77,8 @@ def render(result,sets,typing,metadata,comparison=None,segments=None):
     decision="通过" if result["passed"] else "未通过"
     out=['<!doctype html><html lang="zh-CN"><meta charset="utf-8">',
          '<meta name="viewport" content="width=device-width,initial-scale=1">',
-         '<title>轻拼 · 本机模型评测</title><style>'+STYLE+'</style><main>',
-         '<header><small>轻拼　/　Apple Silicon　/　离线候选排序</small>',
+         '<title>字在 · 本机模型评测</title><style>'+STYLE+'</style><main>',
+         '<header><small>字在　/　Apple Silicon　/　离线候选排序</small>',
          '<h1>8M 与 16M 的准确率、延迟和内存</h1>',
          f'<p>预先选定的主模型 <b>{LABELS[primary]}</b> {decision}通用集的准确率和延迟标准。'
          f'对照为水杉 8M。测试使用同一台 Mac、同一份词库和同一批候选。</p></header>']

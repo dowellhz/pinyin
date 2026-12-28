@@ -1,6 +1,6 @@
 # 新一代 8M 模型架构与训练方法（ModernLM-8M / QPCAUS06）
 
-本文档说明轻拼新一代 8M 纯离线单模型（`ModernLM-8M`，原生二进制格式 `QPCAUS06`，共 **7,914,240 个参数**，INT8 量化体积 **8,079,392 字节 / 8.08 MB**）的网络结构、多域从零预训练、候选树 `<eos>` 完整性对比精调、难例偏好与成对间隔量化感知精调、全长度拼写残差融合，以及 12 组 `(d, H, H_kv, L) × Token` 缩放律（Scaling Law）对照实验。
+本文档说明字在新一代 8M 纯离线单模型（`ModernLM-8M`，原生二进制格式 `QPCAUS06`，共 **7,914,240 个参数**，INT8 量化体积 **8,079,392 字节 / 8.08 MB**）的网络结构、多域从零预训练、候选树 `<eos>` 完整性对比精调、难例偏好与成对间隔量化感知精调、全长度拼写残差融合，以及 12 组 `(d, H, H_kv, L) × Token` 缩放律（Scaling Law）对照实验。
 
 [通俗演进全记录](MODEL_HISTORY.md) · [模型定义与 QPCAUS06 导出](solo/modern_model.py) · [多域从零预训练](solo/pretrain_modern8.py) · [候选树 `<eos>` 对比排序](solo/fit_modern8.py) · [难例偏好与间隔量化精调](solo/preference_qat8.py) · [拼写残差融合](solo/variant_mlp8.py) · [12 组超参数缩放律分析](solo/scaling_dhl8.py) · [单元测试](solo/test_modern8.py)
 

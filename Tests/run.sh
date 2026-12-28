@@ -37,8 +37,8 @@ done
 flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon)
 ./installer.sh
 clang "${flags[@]}" -framework Security Sources/{Install,Registration}.m Tests/InstallTests.m -o build/install-tests
-codesign --verify --deep --strict build/安装轻拼.app
-build/install-tests build/安装轻拼.app/Contents/Helpers/QingPin.app
+codesign --verify --deep --strict build/安装字在.app
+build/install-tests build/安装字在.app/Contents/Helpers/QingPin.app
 flags+=(-lsqlite3 Sources/Learning.m Sources/English.m Sources/QuickText.m)
 clang "${flags[@]}" Sources/Engine.m Sources/Session.m Tests/SessionTests.m -o build/session-tests
 clang "${flags[@]}" Sources/Engine.m Tools/query.m -o build/query

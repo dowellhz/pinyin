@@ -53,7 +53,7 @@ func test() -> Int32 {
     app.finishLaunching()
     let frame = NSRect(x: screen.visibleFrame.midX - 160, y: screen.visibleFrame.midY, width: 320, height: 62)
     let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-    window.title = "轻拼 · 输入检查"
+    window.title = "字在 · 输入检查"
     window.isReleasedWhenClosed = false
     let text = NSTextView(frame: NSRect(origin: .zero, size: frame.size))
     text.font = NSFont.systemFont(ofSize: 18)

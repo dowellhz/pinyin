@@ -4,7 +4,7 @@
 
 ## 无桌面的引擎回放
 
-从仓库根目录运行。需要 Apple Silicon Mac、Xcode 命令行工具、Python 3、Node.js 18 及以上。脚本自动校验 `Resources/Smart` 中的轻拼 8M 权重，使用系统 Accelerate 框架。默认回放全程离线，不启动任何输入法、客户端或服务，不读取剪贴板和个人学习库。
+从仓库根目录运行。需要 Apple Silicon Mac、Xcode 命令行工具、Python 3、Node.js 18 及以上。脚本自动校验 `Resources/Smart` 中的字在 8M 权重，使用系统 Accelerate 框架。默认回放全程离线，不启动任何输入法、客户端或服务，不读取剪贴板和个人学习库。
 
 ```sh
 ./MobileBench/headless.sh
@@ -12,7 +12,7 @@
 ./MobileBench/headless.sh --external build/external.tsv
 ```
 
-默认使用当前源码重新编译轻拼，生成公开词库，启用和关闭智能排序各运行一次。每道题新建 Session，回放按键，记录候选和空格提交。用 `--local` 可只读使用本机已安装轻拼的 words.bin，仍然运行当前源码和固定模型。默认间隔为每个字母前额外等待 5 ms，0 为压力测试。按键 P95 仅覆盖程序处理字母的耗时。
+默认使用当前源码重新编译字在，生成公开词库，启用和关闭智能排序各运行一次。每道题新建 Session，回放按键，记录候选和空格提交。用 `--local` 可只读使用本机已安装字在的 words.bin，仍然运行当前源码和固定模型。默认间隔为每个字母前额外等待 5 ms，0 为压力测试。按键 P95 仅覆盖程序处理字母的耗时。
 
 开发集 800 题中 720 道无上文题参与比较。历史验证集另有 180 道无上文题，已用于过往评估。预填文字不能复现不同输入法先前的提交历史，故两组都排除有上文的题。学习题只计初次输入。可用独立 TSV 追加测试，使用五列文件头 `id`、`group`、`context`、`keys`、`target`，制表符分隔，格式见 [外部数据准备](suite/AUDIT.md)。每次指定外部文件时只跑该文件。结论仅限本批输入，不代表用户体验总分。
 
@@ -48,7 +48,7 @@
 ./MobileBench/headless.sh --isolated-mac qingpin,sogou,baidu --delay 35
 ```
 
-程序从 macOS 已启用且可选的输入源中按 ID 查找。搜狗使用 `com.sogou.inputmethod.sogou.pinyin`，百度使用 `com.baidu.inputmethod.BaiduIM`，轻拼使用 `local.inputmethod.QingPin.pinyin`。这些标识来自所检查的版本，其他版本可能变化。仅下载解压不等于已注册。所有目标都可用时才开始回放，程序不会代为安装。
+程序从 macOS 已启用且可选的输入源中按 ID 查找。搜狗使用 `com.sogou.inputmethod.sogou.pinyin`，百度使用 `com.baidu.inputmethod.BaiduIM`，字在使用 `local.inputmethod.QingPin.pinyin`。这些标识来自所检查的版本，其他版本可能变化。仅下载解压不等于已注册。所有目标都可用时才开始回放，程序不会代为安装。
 
 [MacReplay.swift](MacReplay.swift) 将事件直接交给透明测试窗口的 NSTextInputContext，不全局发送按键。开始前用 ni 检查组字、Esc 取消。未组字、焦点改变或输入源错误时中止。正常退出时尝试恢复原输入源和应用。只读取私有文本框的提交结果和剩余组字，不读取其他窗口。macOS 一般不会通过该接口交出候选列表，故桌面模式只比较一次空格上屏。应比较报告中的各个 macOS 行，避免把不同环境、不同词库或 SDK 的结果当作同一产品实测。
 
@@ -62,10 +62,10 @@ node MobileBench/suite/test_headless.js
 
 ## 只有候选接口时怎样横评
 
-拿不到实际空格上屏结果时，另用文本命中评估。每个引擎输出 JSONL，包含题号 `id` 和有序字符串数组 `texts`，或与轻拼探针相同的 `candidates` 数组。使用完全相同的无上文题，严格按题号对齐。空数组计未命中，缺题和重复题将停止评分。只做 Unicode NFC 归一化，不忽略大小写、标点或空格。此项无法验证拼音是否全部消费，不能替代空格上屏率。
+拿不到实际空格上屏结果时，另用文本命中评估。每个引擎输出 JSONL，包含题号 `id` 和有序字符串数组 `texts`，或与字在探针相同的 `candidates` 数组。使用完全相同的无上文题，严格按题号对齐。空数组计未命中，缺题和重复题将停止评分。只做 Unicode NFC 归一化，不忽略大小写、标点或空格。此项无法验证拼音是否全部消费，不能替代空格上屏率。
 
 ```sh
-python3 MobileBench/suite/text_rank.py 题库.tsv 轻拼=qingpin.jsonl 引擎乙=other.jsonl
+python3 MobileBench/suite/text_rank.py 题库.tsv 字在=qingpin.jsonl 引擎乙=other.jsonl
 python3 -m unittest MobileBench.suite.test_text_rank
 ```
 

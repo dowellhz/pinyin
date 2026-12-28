@@ -63,6 +63,11 @@ static double footprintMiB(void) {
 @property(nonatomic, copy) NSUUID *documentIdentifier;
 @property(nonatomic) NSUInteger contextReadCount;
 @property(nonatomic) BOOL failNextSetMarked;
+@property(nonatomic) BOOL failAfterMutatingSetMarked;
+@property(nonatomic) BOOL includeMarkedInContextBefore;
+@property(nonatomic) BOOL failNextHasText;
+@property(nonatomic) BOOL switchDocOnNextSetMarked;
+@property(nonatomic) BOOL switchToSecureOnNextSetMarked;
 @property(nonatomic) BOOL failNextUnmark;
 @property(nonatomic) BOOL failNextUnmarkBeforeEffect;
 @property(nonatomic) NSUInteger failUnmarkBeforeEffectCount;
@@ -90,11 +95,17 @@ static double footprintMiB(void) {
     _markedRange = NSMakeRange(NSNotFound, 0);
 }
 
-- (BOOL)hasText { return _storage.length > 0; }
+- (BOOL)hasText {
+    if (_failNextHasText) {
+        _failNextHasText = NO;
+        [NSException raise:@"SimulatedProxyError" format:@"hasText failed"];
+    }
+    return _storage.length > 0;
+}
 
 - (NSString *)documentContextBeforeInput {
     _contextReadCount++;
-    NSUInteger pos = (_markedRange.location != NSNotFound) ? _markedRange.location : _cursor;
+    NSUInteger pos = (!_includeMarkedInContextBefore && _markedRange.location != NSNotFound) ? _markedRange.location : _cursor;
     NSString *full = pos ? [_storage substringToIndex:pos] : @"";
     if (_maxContextWindow > 0 && full.length > _maxContextWindow) {
         return [full substringFromIndex:full.length - _maxContextWindow];
@@ -141,6 +152,22 @@ static double footprintMiB(void) {
         [_storage insertString:s atIndex:_cursor];
         _markedRange = NSMakeRange(_cursor, s.length);
         _cursor = NSMaxRange(_markedRange);
+    }
+    if (_switchDocOnNextSetMarked) {
+        _switchDocOnNextSetMarked = NO;
+        _documentIdentifier = [NSUUID UUID];
+        [_storage setString:@"B:"];
+        _cursor = _storage.length;
+        _markedRange = NSMakeRange(NSNotFound, 0);
+        if (_switchToSecureOnNextSetMarked) {
+            _switchToSecureOnNextSetMarked = NO;
+            _secureTextEntry = YES;
+        }
+        [NSException raise:@"SimulatedProxyError" format:@"setMarkedText switched document and threw"];
+    }
+    if (_failAfterMutatingSetMarked) {
+        _failAfterMutatingSetMarked = NO;
+        [NSException raise:@"SimulatedProxyError" format:@"setMarkedText threw after mutating host"];
     }
 }
 
@@ -1582,6 +1609,138 @@ int main(int argc, char *argv[]) {
                             assert([proxy.markedSubstring isEqualToString:t9Sess.preedit]);
                             [t9Sess clear];
                         }
+                    }
+                }
+
+                // (b2) Audit T9 Late-Ranking Pre-Callback Field Switch (normal B & secure B BEFORE textDidChange:),
+                // plus Pre-Effect Throw vs Post-Effect Throw (WebKit-style & UIKit-style context + post-write hasText throw)
+                // vs Mid-Exception Field Switch, verifying BOTH Return and Backspace on every mode!
+                for (int secureB = 0; secureB <= 1; ++secureB) {
+                    [t9Sess clear];
+                    [proxy reset];
+                    proxy.secureTextEntry = NO;
+                    [proxy insertText:switchCtx];
+                    [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
+                    for (NSUInteger i = 0; i < 6; ++i) {
+                        NSString *d = [@"4826543" substringWithRange:NSMakeRange(i, 1)];
+                        tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                    }
+                    pumpRunLoop(0.03);
+                    dispatch_async(rankQueue, ^{ usleep(16000); });
+                    tapGridKey(grid, @"key_t9_3");
+                    // Switch proxy to field B BEFORE lateRanking fires and WITHOUT delivering textWillChange:/textDidChange:!
+                    proxy.documentIdentifier = [NSUUID UUID];
+                    [proxy.storage setString:@"B:"];
+                    proxy.cursor = 2;
+                    proxy.markedRange = NSMakeRange(NSNotFound, 0);
+                    proxy.secureTextEntry = (secureB != 0);
+                    proxy.contextReadCount = 0;
+                    pumpRunLoop(0.045);
+                    // Field B MUST NEVER receive A's pinyin, and secure B must have 0 context reads and scrubbed titles!
+                    assert([proxy.storage isEqualToString:@"B:"] && proxy.markedRange.location == NSNotFound);
+                    assert(t9Sess.raw.length == 0 && !grid.composing && findByID(bar, @"cand_0") == nil);
+                    if (secureB) {
+                        assert(proxy.contextReadCount == 0);
+                        for (UIButton *b in [bar valueForKey:@"_candidateButtonPool"]) {
+                            assert([b titleForState:UIControlStateNormal].length == 0);
+                        }
+                    }
+                    proxy.secureTextEntry = NO;
+                    [vc textDidChange:nil];
+                }
+
+                // Fault modes:
+                // 0 = pre-effect throw (`failNextSetMarked`)
+                // 1 = post-effect throw with WebKit-style context (`includeMarkedInContextBefore + failAfterMutatingSetMarked`)
+                // 2 = post-effect throw with UIKit-style context (`failAfterMutatingSetMarked`)
+                // 3 = post-write property query throw (`failNextHasText` after setMarkedText: succeeded)
+                // 4 = mid-exception switch to field B (`switchDocOnNextSetMarked`)
+                // 5 = mid-exception switch to secure field B (`switchDocOnNextSetMarked + switchToSecureOnNextSetMarked`)
+                for (int faultMode = 0; faultMode < 6; ++faultMode) {
+                    for (int followKey = 0; followKey <= 1; ++followKey) { // 0 = Return, 1 = Backspace
+                        [t9Sess clear];
+                        [proxy reset];
+                        proxy.secureTextEntry = NO;
+                        proxy.includeMarkedInContextBefore = (faultMode == 1);
+                        [proxy insertText:switchCtx];
+                        [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
+                        for (NSUInteger i = 0; i < 6; ++i) {
+                            NSString *d = [@"4826543" substringWithRange:NSMakeRange(i, 1)];
+                            tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                        }
+                        pumpRunLoop(0.03);
+                        dispatch_async(rankQueue, ^{ usleep(16000); });
+                        tapGridKey(grid, @"key_t9_3");
+                        NSString *syncWord = [t9Sess.items.firstObject.text copy];
+                        NSString *syncMarked = [proxy.markedSubstring copy];
+                        assert([syncWord isEqualToString:lexTopWord] && [syncMarked isEqualToString:lexTopPy]);
+
+                        if (faultMode == 0) {
+                            proxy.failNextSetMarked = YES;
+                        } else if (faultMode == 1 || faultMode == 2) {
+                            proxy.failAfterMutatingSetMarked = YES;
+                        } else if (faultMode == 3) {
+                            proxy.failNextHasText = YES;
+                        } else if (faultMode == 4) {
+                            proxy.switchDocOnNextSetMarked = YES;
+                        } else {
+                            proxy.switchDocOnNextSetMarked = YES;
+                            proxy.switchToSecureOnNextSetMarked = YES;
+                        }
+                        pumpRunLoop(0.045);
+
+                        if (faultMode == 1 || faultMode == 3) {
+                            // Host accepted new reading and candidate bar stayed synchronized on new reading!
+                            NSString *lateWord = [t9Sess.items.firstObject.text copy];
+                            NSString *latePreedit = [t9Sess.preedit copy];
+                            assert(![lateWord isEqualToString:syncWord] && ![latePreedit isEqualToString:syncMarked]);
+                            assert([proxy.markedSubstring isEqualToString:latePreedit]);
+                            assert([[(UIButton *)findByID(bar, @"cand_0") titleForState:UIControlStateNormal] isEqualToString:lateWord]);
+                            if (followKey == 0) {
+                                tapGridKey(grid, @"key_return");
+                                NSString *expectRaw = [latePreedit stringByReplacingOccurrencesOfString:@" " withString:@""];
+                                assert([proxy.storage isEqualToString:[switchCtx stringByAppendingString:expectRaw]]);
+                                assert(proxy.markedRange.location == NSNotFound);
+                            } else {
+                                tapGridKey(grid, @"key_backspace");
+                                assert([t9Sess.raw isEqualToString:@"482654"]);
+                                assert([proxy.markedSubstring isEqualToString:t9Sess.preedit]);
+                            }
+                        } else if (faultMode == 0 || faultMode == 2) {
+                            if (faultMode == 0) {
+                                assert([proxy.markedSubstring isEqualToString:syncMarked]);
+                            } else {
+                                // Even if an XPC echo textDidChange: fires right after ambiguous post-effect throw,
+                                // reconciled anchor preserves the active composition!
+                                [vc textDidChange:nil];
+                                assert([t9Sess.raw isEqualToString:@"4826543"]);
+                            }
+                            assert([t9Sess.items.firstObject.text isEqualToString:syncWord]);
+                            if (followKey == 0) {
+                                tapGridKey(grid, @"key_return");
+                                NSString *expectRaw = [syncMarked stringByReplacingOccurrencesOfString:@" " withString:@""];
+                                assert([proxy.storage isEqualToString:[switchCtx stringByAppendingString:expectRaw]]);
+                                assert(proxy.markedRange.location == NSNotFound && !t9Sess.raw.length);
+                            } else {
+                                tapGridKey(grid, @"key_backspace");
+                                assert([t9Sess.raw isEqualToString:@"482654"]);
+                                assert([proxy.markedSubstring isEqualToString:t9Sess.preedit]);
+                            }
+                        } else {
+                            // Mid-exception switch to B (normal or secure): A's session cleared, Return & Backspace act cleanly on B!
+                            assert([proxy.storage isEqualToString:@"B:"] && proxy.markedRange.location == NSNotFound);
+                            assert(t9Sess.raw.length == 0 && !grid.composing && findByID(bar, @"cand_0") == nil);
+                            if (followKey == 0) {
+                                tapGridKey(grid, @"key_return");
+                                assert([proxy.storage isEqualToString:@"B:\n"] && proxy.markedRange.location == NSNotFound);
+                            } else {
+                                tapGridKey(grid, @"key_backspace");
+                                assert([proxy.storage isEqualToString:@"B"] && proxy.markedRange.location == NSNotFound);
+                            }
+                            proxy.secureTextEntry = NO;
+                            [vc textDidChange:nil];
+                        }
+                        proxy.includeMarkedInContextBefore = NO;
                     }
                 }
 

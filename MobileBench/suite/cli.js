@@ -37,7 +37,7 @@ function main([cmd,...args]){
     const [dir=root,delay="5"]=args,data=bank("dev");
     const versions=cmd==="versions";
     const files=versions?["before","after"]:["base","smart"];
-    const names=versions?["轻拼 · 优化前","轻拼 · 优化后"]:["轻拼 · 智能排序关闭","轻拼 · 智能排序开启"];
+    const names=versions?["字在 · 优化前","字在 · 优化后"]:["字在 · 智能排序关闭","字在 · 智能排序开启"];
     const results=files.map((key,i)=>{
       const records=read(path.join(dir,key+".jsonl")).trim().split(/\r?\n/).map(JSON.parse);
       return engine(data,records,names[i],Number(delay));

@@ -29,7 +29,7 @@ jobs:
           ./installer.sh
           python3 Tools/smart.py --check-bundle build/QingPin.app
           codesign --verify --strict build/QingPin.app
-          codesign --verify --deep --strict build/安装轻拼.app
+          codesign --verify --deep --strict build/安装字在.app
 
       - name: C11 short-word index & edit-distance tests
         run: |

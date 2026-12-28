@@ -85,6 +85,19 @@ enum { MaxInlinePrefix = 128 };
 - (BOOL)isRetiredClient:(id)client;
 - (void)recordMarkOwner:(id)client;
 - (BOOL)ownsMarkInClient:(id)client;
+@property(nonatomic, copy, readonly) NSString *unresolvedMarkText;
+@property(nonatomic, readonly) NSUInteger unresolvedMarkLocation;
+@property(nonatomic, readonly) NSUInteger unresolvedMarkFallbackCursor;
+@property(nonatomic, readonly) NSUInteger unresolvedMarkFallbackLen;
+@property(nonatomic, readonly) BOOL unresolvedMarkRangeSupported;
+- (void)recordUnresolvedMarkForClient:(id)client
+                                 text:(NSString *)text
+                             location:(NSUInteger)location
+                       fallbackCursor:(NSUInteger)fallbackCursor
+                          fallbackLen:(NSUInteger)fallbackLen
+                       rangeSupported:(BOOL)rangeSupported;
+- (BOOL)hasUnresolvedMarkForClient:(id)client;
+- (void)clearUnresolvedMark;
 - (void)invalidateClientSession;
 - (void)resetClientState;
 @property(nonatomic,readonly) BOOL predicting;

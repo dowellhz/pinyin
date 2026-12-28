@@ -67,6 +67,7 @@ enum { SessionRetiredClients = 8 };
     const void *_terminalClient; // Identity only. Never retain or message a client.
     const void *_boundClient;    // Identity only. Single source of active client ownership.
     const void *_markedClient;   // Identity only. Client currently holding active markedText.
+    const void *_unresolvedMarkClient; // Identity only. Client whose finishIn: ended in Unknown.
     const void *_retiredClients[SessionRetiredClients]; // Identity only. Superseded clients.
     NSUInteger _retiredWriteIndex;
     NSUInteger _contextEnd, _contextGeneration;
@@ -96,6 +97,8 @@ enum { SessionRetiredClients = 8 };
         _markedClientFallbackCursor = NSNotFound;
         _markedClientFallbackLen = 0;
         _markedClientRangeSupported = NO;
+        _unresolvedMarkLocation = NSNotFound;
+        _unresolvedMarkFallbackCursor = NSNotFound;
         [self clear];
     }
     return self;
@@ -153,6 +156,34 @@ enum { SessionRetiredClients = 8 };
 - (BOOL)ownsMarkInClient:(id)client {
     return client && _clientMarked && _markedClient != NULL && _markedClient == (__bridge const void *)client;
 }
+- (void)recordUnresolvedMarkForClient:(id)client
+                                 text:(NSString *)text
+                             location:(NSUInteger)location
+                       fallbackCursor:(NSUInteger)fallbackCursor
+                          fallbackLen:(NSUInteger)fallbackLen
+                       rangeSupported:(BOOL)rangeSupported {
+    const void *ptr = (__bridge const void *)client;
+    if (!ptr || !text.length) return;
+    _unresolvedMarkClient = ptr;
+    _unresolvedMarkText = [text copy];
+    _unresolvedMarkLocation = location;
+    _unresolvedMarkFallbackCursor = fallbackCursor;
+    _unresolvedMarkFallbackLen = fallbackLen;
+    _unresolvedMarkRangeSupported = rangeSupported;
+    if (!_contextTimer) [self scheduleContextExpiry];
+}
+- (BOOL)hasUnresolvedMarkForClient:(id)client {
+    return client && _unresolvedMarkClient != NULL &&
+           _unresolvedMarkClient == (__bridge const void *)client && _unresolvedMarkText.length > 0;
+}
+- (void)clearUnresolvedMark {
+    _unresolvedMarkClient = NULL;
+    _unresolvedMarkText = nil;
+    _unresolvedMarkLocation = NSNotFound;
+    _unresolvedMarkFallbackCursor = NSNotFound;
+    _unresolvedMarkFallbackLen = 0;
+    _unresolvedMarkRangeSupported = NO;
+}
 - (void)invalidateClientSession {
     if (_boundClient) [self rememberRetiredPointer:_boundClient];
     _clientActive = NO;
@@ -194,7 +225,10 @@ enum { SessionRetiredClients = 8 };
     __weak Session *weakSelf = self;
     dispatch_source_set_event_handler(timer, ^{
         Session *s = weakSelf;
-        if (s && s->_contextStamp == stamp) [s purgeIdleState];
+        if (s && s->_contextStamp == stamp) {
+            [s clearUnresolvedMark];
+            [s purgeIdleState];
+        }
     });
     dispatch_resume(timer);
 }
@@ -635,7 +669,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         if (!values.count) {
             _tip=YES;
             NSString *tip=name ? @"请输入姓名全拼" : @"继续输入缩写，回车保留原文";
-            if ([code isEqual:@"jt"]) tip=_quickText.historyEnabled ? @"暂无剪贴板记录" : @"请在轻拼菜单开启剪贴板历史";
+            if ([code isEqual:@"jt"]) tip=_quickText.historyEnabled ? @"暂无剪贴板记录" : @"请在字在菜单开启剪贴板历史";
             values=@[tip];
         }
         NSMutableArray *items=[NSMutableArray array];

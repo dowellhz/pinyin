@@ -118,7 +118,7 @@ def standalone_files(folder):
 
 def native_notice(source):
     """Append model attribution to the common dictionary credits."""
-    return (source.rstrip() + "\n\n智能选词使用轻拼独立模型和 macOS Accelerate。"
+    return (source.rstrip() + "\n\n智能选词使用字在独立模型和 macOS Accelerate。"
             "模型与语料署名见 Smart/NOTICE，对话语料许可见 Smart/LCCC-LICENSE。\n")
 
 

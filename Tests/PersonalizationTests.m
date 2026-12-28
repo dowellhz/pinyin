@@ -143,19 +143,19 @@ static void revision(Engine *engine) {
 static void vocabulary(Engine *engine,NSString *path) {
     NSURL *file=[NSURL fileURLWithPath:path];
     NSError *error=nil;
-    NSString *contents=@"# terms\n轻拼助手\tqing pin zhu shou\t30\n轻拼驻守\tqing pin zhu shou\t1\n";
+    NSString *contents=@"# terms\n字在助手\tzi zai zhu shou\t30\n字在驻守\tzi zai zhu shou\t1\n";
     assert([contents writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     assert([engine loadVocabulary:file error:&error] && engine.vocabularyCount==2);
-    assert([[engine lookup:@"qpzs"].firstObject.text isEqual:@"轻拼助手"]);
-    assert([[engine lookup:@"qingpinzhushou"].firstObject.text isEqual:@"轻拼助手"]);
-    assert([engine lookup:@"qingpinzhushou"].firstObject.customWord);
+    assert([[engine lookup:@"zzzs"].firstObject.text isEqual:@"字在助手"]);
+    assert([[engine lookup:@"zizaizhushou"].firstObject.text isEqual:@"字在助手"]);
+    assert([engine lookup:@"zizaizhushou"].firstObject.customWord);
     assert(![engine lookup:@"nihao"].firstObject.customWord);
     assert([@"错误\tcuo\n" writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     assert(![engine loadVocabulary:file error:&error] && error && engine.vocabularyCount==2);
-    assert([[engine lookup:@"qpzs"].firstObject.text isEqual:@"轻拼助手"]);
+    assert([[engine lookup:@"zzzs"].firstObject.text isEqual:@"字在助手"]);
     assert([@"" writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     assert([engine loadVocabulary:file error:nil] && !engine.vocabularyCount);
-    assert(![[engine lookup:@"qpzs"].firstObject.text isEqual:@"轻拼助手"]);
+    assert(![[engine lookup:@"zzzs"].firstObject.text isEqual:@"字在助手"]);
 }
 
 int main(int argc,char **argv) {

@@ -25,8 +25,8 @@ echo "已安装到 $dest"
 # macOS keeps the old process across an update and starts the new one on next use.
 pkill -U "$UID" -x QingPin || true
 if build/register "$dest" && build/register --check; then
-    echo "已启用。请从菜单栏的输入法列表选择「轻拼」。"
+    echo "已启用。请从菜单栏的输入法列表选择「字在输入法」。"
 else
-    echo "请到「系统设置 → 键盘 → 文本输入 → 编辑 → ＋ → 简体中文」添加「轻拼」。"
-    echo "若列表里还没有轻拼，请注销后重新登录。"
+    echo "请到「系统设置 → 键盘 → 文本输入 → 编辑 → ＋ → 简体中文」添加「字在输入法」。"
+    echo "若列表里还没有字在输入法，请注销后重新登录。"
 fi
