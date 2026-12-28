@@ -96,6 +96,7 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
     [self discardPendingChoices];
     [self clear];
     [self resetClientState];
+    [self purgeIdleState];
     if (clearHostMark) {
         self.deliveringClient = YES;
         @try {
@@ -106,6 +107,71 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
         }
     }
     return YES;
+}
+
+- (BOOL)reconcileDeferredMarkInClient:(id<IMKTextInput>)client hasOrphanHostMark:(BOOL *)outOrphanMark {
+    if (outOrphanMark) *outOrphanMark = NO;
+    if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) return NO;
+    if (!self.hasActiveComposition || self.terminal) return YES;
+    const NSUInteger gen = self.clientGeneration;
+    const BOOL hadMarkOnClient = [self ownsMarkInClient:client];
+    const NSUInteger expectedLoc = self.markedClientLocation;
+    const NSUInteger expectedLen = self.markedClientText.length;
+    self.deliveringClient = YES;
+    NSRange nowMarked = current;
+    BOOL threw = NO;
+    @try {
+        @try {
+            nowMarked = client.markedRange;
+        } @catch (NSException *exception) {
+            threw = YES;
+            nowMarked = current;
+        }
+        if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
+            cleanAfterAbort(self, client);
+            return NO;
+        }
+        if (isSecureInputActive()) {
+            [self discardPendingChoices];
+            [self clear];
+            [self resetClientState];
+            [self purgeIdleState];
+            if (hadMarkOnClient) retractClientMark(client);
+            return NO;
+        }
+    } @finally {
+        self.deliveringClient = NO;
+    }
+    if (expectedLoc == NSNotFound) {
+        if (threw) {
+            [self discardPendingChoices];
+            [self clear];
+            [self resetClientState];
+            [self purgeIdleState];
+        }
+        return YES;
+    }
+    BOOL intact = (!threw && nowMarked.location == expectedLoc && nowMarked.length == expectedLen);
+    if (!intact) {
+        if (outOrphanMark && !threw && nowMarked.location != NSNotFound && nowMarked.length > 0) {
+            *outOrphanMark = YES;
+        }
+        [self discardPendingChoices];
+        [self clear];
+        [self resetClientState];
+        [self purgeIdleState];
+    }
+    return YES;
+}
+
+- (void)retractOrphanMarkInClient:(id<IMKTextInput>)client {
+    if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) return;
+    self.deliveringClient = YES;
+    @try {
+        retractClientMark(client);
+    } @finally {
+        self.deliveringClient = NO;
+    }
 }
 
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client {
@@ -221,6 +287,27 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
             [self recordMarkOwner:client];
             self.markedClientText = fullMarked;
             self.markedClientSelection = fullSel;
+            if (!wasMarked && !self.terminal) {
+                NSRange mr = current;
+                @try {
+                    mr = client.markedRange;
+                } @catch (NSException *exception) {
+                    mr = current;
+                }
+                if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
+                    cleanAfterAbort(self, client);
+                    return NO;
+                }
+                if (isSecureInputActive()) {
+                    [self discardPendingChoices];
+                    [self clear];
+                    [self resetClientState];
+                    [self purgeIdleState];
+                    retractClientMark(client);
+                    return NO;
+                }
+                self.markedClientLocation = (mr.length > 0) ? mr.location : NSNotFound;
+            }
             return YES;
         }
 
@@ -331,6 +418,27 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
             [self recordMarkOwner:client];
             self.markedClientText = fullMarked;
             self.markedClientSelection = fullSel;
+            if (!wasMarked && !self.terminal) {
+                NSRange mr = current;
+                @try {
+                    mr = client.markedRange;
+                } @catch (NSException *exception) {
+                    mr = current;
+                }
+                if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
+                    cleanAfterAbort(self, client);
+                    return NO;
+                }
+                if (isSecureInputActive()) {
+                    [self discardPendingChoices];
+                    [self clear];
+                    [self resetClientState];
+                    [self purgeIdleState];
+                    retractClientMark(client);
+                    return NO;
+                }
+                self.markedClientLocation = (mr.length > 0) ? mr.location : NSNotFound;
+            }
         } else if (wasMarked) {
             @try {
                 [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:current];

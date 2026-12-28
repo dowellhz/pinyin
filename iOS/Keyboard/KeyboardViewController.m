@@ -110,6 +110,7 @@ static void QPUpdateMarkedAnchorPending(QPMarkedAnchorState *st, NSString *pendi
     BOOL _englishMode;
     BOOL _hasMarkedText;
     BOOL _needsUnmarkBeforeNextEdit;
+    NSString *_lastDeliveredRaw;
     BOOL _proxyReportedMarkedPresence;
     QPMarkedAnchorState _markedAnchor;
     NSTimeInterval _lastProxyEditTime;
@@ -248,6 +249,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _hasCachedSecureProxy = NO;
     _lastSpaceTime = 0;
     _needsUnmarkBeforeNextEdit = NO;
+    _lastDeliveredRaw = nil;
     _contentView.hidden = NO;
     _heightConstraint.constant = [self preferredKeyboardHeight];
     [self syncPreferences];
@@ -264,6 +266,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [self clearMarkedAnchors];
     _virtualCursor = 0;
     _lastSpaceTime = 0;
+    _lastDeliveredRaw = nil;
     [_session discardPendingChoices];
     [_session purgeIdleState];
     if (scrubCandidateButtons) {
@@ -277,6 +280,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _isDisappearing = YES;
     _hasCachedSecureProxy = NO;
     _needsUnmarkBeforeNextEdit = NO;
+    _lastDeliveredRaw = nil;
     [_keyGrid cancelActiveInteractions];
     [self dismissCandidateActionMenu];
     [self collapseThemePicker];
@@ -558,6 +562,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _virtualCursor = 0;
     _lastSpaceTime = 0;
     _needsUnmarkBeforeNextEdit = NO;
+    _lastDeliveredRaw = nil;
     [self clearMarkedAnchors];
     if (_hasMarkedText) {
         if (!docChanged) {
@@ -615,26 +620,73 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     return pre;
 }
 
-- (void)reconcilePendingUnmarkInProxy:(nullable id<UITextDocumentProxy>)proxy closeOrphanMark:(BOOL)closeOrphanMark {
-    if (!proxy) return;
+- (BOOL)reconcilePendingUnmarkInProxy:(nullable id<UITextDocumentProxy>)proxy closeOrphanMark:(BOOL)closeOrphanMark {
+    if (!proxy) return NO;
+    NSUUID *beforeDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
     if (_needsUnmarkBeforeNextEdit) {
-        _needsUnmarkBeforeNextEdit = NO;
+        BOOL retryFailed = NO;
         @try {
             [self markProxyEdited];
             [proxy unmarkText];
-        } @catch (NSException *e) { (void)e; }
+            _needsUnmarkBeforeNextEdit = NO;
+        } @catch (NSException *e) {
+            (void)e;
+            retryFailed = YES;
+        }
+        NSUUID *afterDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
+        BOOL switched = (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]);
+        if (switched || retryFailed) {
+            _virtualCursor = 0;
+            _lastDeliveredRaw = nil;
+            if (switched) {
+                _hasMarkedText = NO;
+                _needsUnmarkBeforeNextEdit = NO;
+                _lastSpaceTime = 0;
+                if (afterDoc) _lastDocumentID = afterDoc;
+            }
+            [self clearMarkedAnchors];
+            [_session clear];
+            [_session purgeIdleState];
+            _keyGrid.composing = NO;
+            [self collapseExpandedCandidates];
+            [self refreshCandidateUI];
+            return NO;
+        }
     }
     if (closeOrphanMark && _hasMarkedText && !_session.raw.length) {
+        BOOL orphanUnmarkFailed = NO;
         @try {
             [self markProxyEdited];
             [proxy unmarkText];
             _hasMarkedText = NO;
+            _lastDeliveredRaw = nil;
         } @catch (NSException *e) {
             (void)e;
             _hasMarkedText = NO;
+            _needsUnmarkBeforeNextEdit = YES;
+            _lastDeliveredRaw = nil;
+            orphanUnmarkFailed = YES;
         }
         [self clearMarkedAnchors];
+        NSUUID *afterDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
+        BOOL switched = (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]);
+        if (switched || orphanUnmarkFailed) {
+            _virtualCursor = 0;
+            if (switched) {
+                _hasMarkedText = NO;
+                _needsUnmarkBeforeNextEdit = NO;
+                _lastSpaceTime = 0;
+                if (afterDoc) _lastDocumentID = afterDoc;
+            }
+            [_session clear];
+            [_session purgeIdleState];
+            _keyGrid.composing = NO;
+            [self collapseExpandedCandidates];
+            [self refreshCandidateUI];
+            return NO;
+        }
     }
+    return YES;
 }
 
 - (BOOL)commitTextToProxy:(NSString *)text {
@@ -643,7 +695,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (!proxy) return NO;
     NSUUID *beforeDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
     [self markProxyEdited];
-    [self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:NO];
+    if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:NO]) return NO;
     if (_hasMarkedText) {
         // Confirm active IME composition via setMarkedText + unmarkText (W3C/WebKit confirmComposition / compositionend).
         // Separate the two RPCs so an exception from unmarkText NEVER triggers a duplicate insertText: fallback,
@@ -656,9 +708,11 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             NSUUID *errDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
             if (beforeDoc && errDoc && ![beforeDoc isEqual:errDoc]) {
                 _hasMarkedText = NO;
+                _lastDeliveredRaw = nil;
             }
             return NO;
         }
+        _lastDeliveredRaw = nil;
         [self clearMarkedAnchors];
         @try {
             [proxy unmarkText];
@@ -685,6 +739,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) {
         _hasMarkedText = NO;
         _needsUnmarkBeforeNextEdit = NO;
+        _lastDeliveredRaw = nil;
         return NO;
     }
     return YES;
@@ -699,7 +754,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     BOOL secure = [self isSecureProxy];
 
     [self markProxyEdited];
-    [self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:NO];
+    if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:NO]) return NO;
     if (commit.length) {
         BOOL committed = [self commitTextToProxy:commit];
         secure = secure || [self isSecureProxy];
@@ -707,6 +762,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         BOOL switchedDuringCommit = (initialDoc && afterCommitDoc && ![initialDoc isEqual:afterCommitDoc]);
         if (!committed || switchedDuringCommit) {
             _virtualCursor = 0;
+            _lastDeliveredRaw = nil;
             if (switchedDuringCommit) {
                 _hasMarkedText = NO;
                 _needsUnmarkBeforeNextEdit = NO;
@@ -721,6 +777,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             [self refreshCandidateUI];
             return NO;
         }
+        _lastDeliveredRaw = nil;
         NSUInteger startLoc = _virtualCursor;
         _virtualCursor += commit.length;
         if (!secure && gSharedRanker.enabled) {
@@ -742,6 +799,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         _virtualCursor = 0;
         _hasMarkedText = NO;
         _needsUnmarkBeforeNextEdit = NO;
+        _lastDeliveredRaw = nil;
         _lastSpaceTime = 0;
         _lastDocumentID = nowDoc;
         [self clearMarkedAnchors];
@@ -754,6 +812,8 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     }
 
     if (pending.length) {
+        QPMarkedAnchorState savedAnchor = _markedAnchor;
+        BOOL savedReported = _proxyReportedMarkedPresence;
         if (!secure) {
             if (!_hasMarkedText) {
                 @autoreleasepool {
@@ -770,12 +830,39 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         @try {
             [proxy setMarkedText:pending selectedRange:NSMakeRange(pending.length, 0)];
             _hasMarkedText = YES;
+            _lastDeliveredRaw = [_session.raw copy];
             if (proxy.hasText || proxy.selectedText.length > 0) {
                 _proxyReportedMarkedPresence = YES;
             }
         } @catch (NSException *e) {
             (void)e;
-            [self clearMarkedAnchors];
+            NSUUID *errDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
+            if (initialDoc && errDoc && ![initialDoc isEqual:errDoc]) {
+                _virtualCursor = 0;
+                _hasMarkedText = NO;
+                _needsUnmarkBeforeNextEdit = NO;
+                _lastDeliveredRaw = nil;
+                _lastSpaceTime = 0;
+                _lastDocumentID = errDoc;
+                [self clearMarkedAnchors];
+                [_session clear];
+                [_session purgeIdleState];
+                _keyGrid.composing = NO;
+                [self collapseExpandedCandidates];
+                [self refreshCandidateUI];
+                return NO;
+            }
+            if (_hasMarkedText) {
+                _markedAnchor = savedAnchor;
+                _proxyReportedMarkedPresence = savedReported;
+            } else {
+                [self clearMarkedAnchors];
+            }
+            NSString *delivered = (_hasMarkedText && _lastDeliveredRaw.length) ? _lastDeliveredRaw : @"";
+            [_session restoreRaw:delivered];
+            _keyGrid.composing = (_session.raw.length > 0);
+            if (!_session.raw.length) [self collapseExpandedCandidates];
+            [self refreshCandidateUI];
             return NO;
         }
     } else if (_hasMarkedText) {
@@ -788,7 +875,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             _hasMarkedText = NO;
             _needsUnmarkBeforeNextEdit = YES;
         }
+        _lastDeliveredRaw = nil;
         [self clearMarkedAnchors];
+    } else {
+        _lastDeliveredRaw = nil;
     }
 
     _keyGrid.composing = (_session.raw.length > 0);
@@ -826,6 +916,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         }
         [_session purgeIdleState];
     }
+    _lastDeliveredRaw = nil;
     NSUUID *afterDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
     if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) {
         _hasMarkedText = NO;
@@ -916,15 +1007,13 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (_session.raw.length || !_session.context.length) return;
     if ([self isSecureProxy]) {
         _virtualCursor = 0;
-        [_session resetContext];
-        [_session breakPhrase];
+        [_session purgeIdleState];
         return;
     }
     NSString *before = self.textDocumentProxy.documentContextBeforeInput;
     if (!before.length) {
         _virtualCursor = 0;
-        [_session resetContext];
-        [_session breakPhrase];
+        [_session purgeIdleState];
         return;
     }
     NSString *ctx = _session.context;
@@ -932,8 +1021,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     NSString *tail = [before substringFromIndex:before.length - checkLen];
     if (![ctx hasSuffix:tail]) {
         _virtualCursor = 0;
-        [_session resetContext];
-        [_session breakPhrase];
+        [_session purgeIdleState];
     }
 }
 
@@ -955,7 +1043,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             return;
         }
     }
-    [self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES];
+    if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES]) return;
     if ([text isEqualToString:@"“”"]) {
         [self markProxyEdited];
         @try {
@@ -966,9 +1054,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             return;
         }
         _virtualCursor = 0;
-        [_session resetContext];
-        [_session breakPhrase];
-        [_session dismissPrediction];
+        [_session purgeIdleState];
         [self refreshCandidateUI];
         return;
     }
@@ -982,10 +1068,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (![self isSecureProxy] && text.length == 1 && [@"，。？！：；、" containsString:text]) {
         _virtualCursor += text.length;
         [_session recordOutput:text endingAt:_virtualCursor client:nil];
+        [_session scheduleIdleCleanupIfNeeded];
     } else {
         _virtualCursor = 0;
-        [_session resetContext];
-        [_session breakPhrase];
+        [_session purgeIdleState];
     }
     [_session dismissPrediction];
     [self refreshCandidateUI];
@@ -1023,13 +1109,12 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         NSUUID *afterDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
         if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) return;
     }
-    [self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES];
+    if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES]) return;
     if (_session.predicting) {
         [_session dismissPrediction];
         [self refreshCandidateUI];
     }
-    [_session resetContext];
-    [_session breakPhrase];
+    [_session purgeIdleState];
     [self markProxyEdited];
     // In IM boxes where Return == Send (e.g. WeChat without independent send button), '\r' inserts
     // a multi-line break in UITextView without matching shouldChangeText's [text isEqualToString:@"\n"] Send hook!
@@ -1082,12 +1167,12 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         [_session dismissPrediction];
         [self refreshCandidateUI];
     }
-    [_session resetContext];
-    [_session breakPhrase];
-    [self reconcilePendingUnmarkInProxy:self.textDocumentProxy closeOrphanMark:YES];
+    [_session purgeIdleState];
+    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES]) return;
     [self markProxyEdited];
-    [self.textDocumentProxy deleteBackward];
-    if (accelerated) [self.textDocumentProxy deleteBackward];
+    [proxy deleteBackward];
+    if (accelerated) [proxy deleteBackward];
 }
 
 - (void)keyGridDidTapSpace:(QPKeyGridView *)grid {
@@ -1106,7 +1191,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if (!proxy) return;
-    [self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES];
+    if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES]) return;
     BOOL secure = [self isSecureProxy];
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (!secure && QPSharedConfig.doubleSpacePeriodEnabled && (now - _lastSpaceTime) < 0.32) {
@@ -1118,6 +1203,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                 [self markProxyEdited];
                 [proxy deleteBackward];
                 [proxy insertText:_englishMode ? @". " : @"。"];
+                [_session purgeIdleState];
                 return;
             }
         }
@@ -1125,8 +1211,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _lastSpaceTime = secure ? 0 : now;
     [self markProxyEdited];
     [proxy insertText:@" "];
-    [_session resetContext];
-    [_session breakPhrase];
+    [_session purgeIdleState];
 }
 
 - (void)keyGridDidTapReturn:(QPKeyGridView *)grid {
@@ -1140,11 +1225,11 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         [_session dismissPrediction];
         [self refreshCandidateUI];
     }
-    [_session resetContext];
-    [_session breakPhrase];
-    [self reconcilePendingUnmarkInProxy:self.textDocumentProxy closeOrphanMark:YES];
+    [_session purgeIdleState];
+    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES]) return;
     [self markProxyEdited];
-    [self.textDocumentProxy insertText:@"\n"];
+    [proxy insertText:@"\n"];
 }
 
 - (void)keyGridDidToggleLanguage:(QPKeyGridView *)grid {
@@ -1165,6 +1250,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 - (void)keyGrid:(QPKeyGridView *)grid moveCursorBy:(NSInteger)offset {
     (void)grid;
     if (_session.raw.length) return;
+    if (![self reconcilePendingUnmarkInProxy:self.textDocumentProxy closeOrphanMark:YES]) return;
     [self markProxyEdited];
     [self.textDocumentProxy adjustTextPositionByCharacterOffset:offset];
     if (QPSharedConfig.hapticsEnabled) {

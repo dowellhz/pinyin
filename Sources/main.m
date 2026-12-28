@@ -88,9 +88,11 @@ enum { NilFocusDisplacedCap = 8 };
     Session *_session;
     ShiftTap *_shift;
     const void *_boundClientPtr;
+    __weak id<IMKTextInput> _weakBoundClient;
     const void *_nilFocusDisplaced[NilFocusDisplacedCap];
     NSUInteger _nilFocusDisplacedCount;
     BOOL _boundClientHadFocus;
+    BOOL _deferredUnderNilFocus;
     NSRect _caret;
     BOOL _hasCaret;
     BOOL _handlingEvent;
@@ -152,14 +154,35 @@ enum { NilFocusDisplacedCap = 8 };
     return NO;
 }
 
+- (void)forgetNilFocusDisplaced:(const void *)ptr {
+    if (!ptr) return;
+    NSUInteger dst = 0;
+    for (NSUInteger i = 0; i < _nilFocusDisplacedCount; ++i) {
+        if (_nilFocusDisplaced[i] != ptr) {
+            _nilFocusDisplaced[dst++] = _nilFocusDisplaced[i];
+        }
+    }
+    _nilFocusDisplacedCount = dst;
+}
+
+- (id<IMKTextInput>)effectiveBoundClient {
+    id<IMKTextInput> current = [self currentClient];
+    if (!current && !_boundClientHadFocus) {
+        current = _weakBoundClient;
+    }
+    return current;
+}
+
 - (void)configureSessionWithEngine:(Engine *)eng
                             ranker:(SmartRanker *)rk
                           learning:(LearnedWords *)lrn
                             client:(id)client {
     _session = [[Session alloc] initWithEngine:eng];
     _boundClientPtr = (__bridge const void *)client;
+    _weakBoundClient = client;
     [self clearNilFocusDisplaced];
     _boundClientHadFocus = (client != nil && [self currentClient] == client);
+    _deferredUnderNilFocus = NO;
     [_session activateForClient:client];
     if (!self.isHeadlessTest) {
         _session.onLimitReached = ^{ NSBeep(); };
@@ -172,9 +195,9 @@ enum { NilFocusDisplacedCap = 8 };
         if (!controller || controller != owner) return;
         Session *s = controller->_session;
         if (!s.clientActive || !s.raw.length) return;
-        id<IMKTextInput> current = [controller currentClient];
+        id<IMKTextInput> current = [controller effectiveBoundClient];
         if (!current || ![s isBoundToClient:current]) {
-            if (current) [controller hidePalettes];
+            if ([controller currentClient]) [controller hidePalettes];
             return;
         }
         BOOL visible = panel.isVisible;
@@ -234,8 +257,10 @@ enum { NilFocusDisplacedCap = 8 };
 #endif
     _hasCaret = NO;
     _boundClientPtr = (__bridge const void *)sender;
+    _weakBoundClient = sender;
     [self clearNilFocusDisplaced];
     _boundClientHadFocus = (sender != nil && [self currentClient] == sender);
+    _deferredUnderNilFocus = NO;
     if (owner == self) [self hidePalettes];
     [_session activateForClient:sender];
     [_shift cancel];
@@ -415,7 +440,7 @@ enum { NilFocusDisplacedCap = 8 };
 }
 - (void)manageWord:(NSMenuItem *)sender {
     if (owner!=self || controllerSecureInputActive()) return;
-    id<IMKTextInput> current = [self currentClient];
+    id<IMKTextInput> current = [self effectiveBoundClient];
     if (!current || ![_session isBoundToClient:current]) { [self hidePalettes]; return; }
     NSUInteger index=[_session.items indexOfObjectIdenticalTo:sender.representedObject];
     if (index==NSNotFound || ![_session manage:index action:sender.tag]) { NSBeep(); return; }
@@ -424,7 +449,7 @@ enum { NilFocusDisplacedCap = 8 };
 
 - (NSMenu *)wordMenu:(NSInteger)index {
     [_session cancelRanking];
-    id<IMKTextInput> current = [self currentClient];
+    id<IMKTextInput> current = [self effectiveBoundClient];
     if (owner!=self || controllerSecureInputActive() || !current ||
         ![_session isBoundToClient:current] || ![_session canManage:index]) return nil;
     NSMenu *menu=[NSMenu new];
@@ -484,13 +509,14 @@ enum { NilFocusDisplacedCap = 8 };
         if (!controller || owner != controller) return;
         Session *s = controller->_session;
         if (!s.clientActive) { [controller hidePalettes]; return; }
-        id<IMKTextInput> clickClient = [controller currentClient];
+        id<IMKTextInput> clickClient = [controller effectiveBoundClient];
         if (controllerSecureInputActive()) {
-            [controller purgeForSecureInput:clickClient];
+            [controller purgeForSecureInput:[controller currentClient]];
             return;
         }
-        // Require a live focused client matching the bound session so clicking a floating
-        // panel after real window blur (`currentClient == nil`) never writes into a background editor.
+        // When `currentClient` is unavailable after focus was previously confirmed (`_boundClientHadFocus`),
+        // defer panel selection just like keyboard Space/digit; when newly bound under transient nil focus
+        // (`!_boundClientHadFocus`), `effectiveBoundClient` keeps mouse and keyboard behavior identical.
         if (!clickClient || ![s isBoundToClient:clickClient]) {
             if (!s.clientActive) {
                 [s discardPendingChoices];
@@ -565,15 +591,29 @@ enum { NilFocusDisplacedCap = 8 };
         // so it cannot commit residual candidates, learn, or flip language mode.
         return NO;
     }
+    BOOL needDeferredReconcile = NO;
     if ([_session isBoundToClient:sender]) {
         if (focused) {
             _boundClientHadFocus = YES;
-            [self clearNilFocusDisplaced];
+            if (_deferredUnderNilFocus) {
+                _deferredUnderNilFocus = NO;
+                needDeferredReconcile = _session.hasActiveComposition;
+            }
         } else if (_boundClientHadFocus) {
-            // Bound client previously reported live focus (`focused == sender`) and `currentClient`
-            // has now dropped to `nil`: this is a real window/editor blur, not a newly entered client
-            // under transient nil focus. Match candidate panel mouse click behavior: hide palettes
-            // and refuse background candidate commits, learning, or mode flips until focus returns.
+            // Client reference is currently unavailable (`currentClient == nil`) after having reported
+            // focus earlier: defer key handling while unavailable so keys do not commit into an
+            // unfocused editor, and immediately purge local state if Secure Event Input turned on.
+            if (controllerSecureInputActive()) {
+                [_shift cancel];
+                [_session discardPendingChoices];
+                [_session clear];
+                [_session resetClientState];
+                [_session purgeIdleState];
+                _deferredUnderNilFocus = NO;
+                [self clearNilFocusDisplaced];
+            } else {
+                _deferredUnderNilFocus = YES;
+            }
             [self hidePalettes];
             return NO;
         }
@@ -589,16 +629,14 @@ enum { NilFocusDisplacedCap = 8 };
     }
     _handlingEvent = YES;
     if (![_session isBoundToClient:sender]) {
-        if (!focused) {
-            if (_boundClientPtr && _boundClientPtr != senderPtr) {
-                [self recordNilFocusDisplaced:_boundClientPtr];
-            }
-            _boundClientHadFocus = NO;
-        } else {
-            [self clearNilFocusDisplaced];
-            _boundClientHadFocus = YES;
+        if (_boundClientPtr && _boundClientPtr != senderPtr) {
+            [self recordNilFocusDisplaced:_boundClientPtr];
         }
+        [self forgetNilFocusDisplaced:senderPtr];
+        _boundClientHadFocus = (focused != nil);
+        _deferredUnderNilFocus = NO;
         _boundClientPtr = senderPtr;
+        _weakBoundClient = sender;
         [_session activateForClient:sender];
 #ifdef QINGPIN_TESTING
         if (_headlessTest && !_manualFocusOverride) _testClient = sender;
@@ -613,18 +651,37 @@ enum { NilFocusDisplacedCap = 8 };
             [self purgeForSecureInput:sender];
             return NO;
         }
+        BOOL orphanHostMark = NO;
+        if (needDeferredReconcile) {
+            if (![_session reconcileDeferredMarkInClient:sender hasOrphanHostMark:&orphanHostMark] ||
+                !_session.clientActive || _session.clientGeneration != eventGen ||
+                ![_session isBoundToClient:sender]) {
+                if (!_session.clientActive || [_session matchesBoundClient:sender]) {
+                    [_session clear];
+                    [_session resetClientState];
+                }
+                [self hidePalettes];
+                return NO;
+            }
+            if (!_session.hasActiveComposition) [self clearNilFocusDisplaced];
+        }
         InputModes *activeModes = self.activeModes;
         if (event.type==NSEventTypeFlagsChanged) {
+            if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
             if (activeModes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
                 !_session.raw.length && !_session.inlinePrefix.length) [self changeLanguageForClient:sender];
             return NO;
         }
         [_shift cancel];
-        if (event.type != NSEventTypeKeyDown) return NO;
+        if (event.type != NSEventTypeKeyDown) {
+            if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
+            return NO;
+        }
         NSUInteger key = event.keyCode;
         NSEventModifierFlags flags = event.modifierFlags;
         if (activeModes.useEnglish) {
-            if (_session.raw.length || _session.inlinePrefix.length) [self commitComposition:sender];
+            if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
+            else if (_session.raw.length || _session.inlinePrefix.length) [self commitComposition:sender];
             return NO;
         }
         BOOL hadPrediction=_session.predicting;
@@ -640,6 +697,7 @@ enum { NilFocusDisplacedCap = 8 };
             return NO;
         }
         if (![_session key:key characters:event.characters flags:flags]) {
+            if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
             if (hadPrediction) [self hidePalettes];
             [_session resetContext];
             return NO;
@@ -683,7 +741,9 @@ enum { NilFocusDisplacedCap = 8 };
 #endif
     [_shift cancel];
     _boundClientPtr = NULL;
+    _weakBoundClient = nil;
     _boundClientHadFocus = NO;
+    _deferredUnderNilFocus = NO;
     [self clearNilFocusDisplaced];
     [_session invalidateClientSession];
     if (!_session.deliveringClient && !_handlingEvent) {
@@ -709,7 +769,9 @@ enum { NilFocusDisplacedCap = 8 };
     }
 #endif
     _boundClientPtr = NULL;
+    _weakBoundClient = nil;
     _boundClientHadFocus = NO;
+    _deferredUnderNilFocus = NO;
     [self clearNilFocusDisplaced];
     [_shift cancel];
     [_session invalidateClientSession];

@@ -88,6 +88,7 @@ enum { SessionRetiredClients = 8 };
         _clientActive = YES;
         _clientGeneration = 1;
         _contextIdleTimeout = 15.0;
+        _markedClientLocation = NSNotFound;
         [self clear];
     }
     return self;
@@ -436,6 +437,25 @@ static BOOL containsChineseText(NSString *text) {
     _inlinePrefix = nil;
     _markedClientText = nil;
     _markedClientSelection = NSMakeRange(0, 0);
+    _markedClientLocation = NSNotFound;
+}
+
+- (void)restoreRaw:(NSString *)raw {
+    if (raw.length) {
+        [self update:[raw copy]];
+        return;
+    }
+    [self cancelRanking];
+    [self endCharacterMode];
+    _rankState = nil;
+    _shortcut = NO;
+    _afterDigit = NO;
+    _tip = NO;
+    _raw = @"";
+    _items = @[];
+    _commit = nil;
+    _expanded = NO;
+    _selection = 0;
 }
 
 - (void)clear {

@@ -4,6 +4,8 @@
 // The client owns its document. Only touch the current marked range.
 @interface Session (Client)
 - (BOOL)clearIfSecure:(BOOL)secure inClient:(id<IMKTextInput>)client;
+- (BOOL)reconcileDeferredMarkInClient:(id<IMKTextInput>)client hasOrphanHostMark:(BOOL *)outOrphanMark;
+- (void)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;
 - (BOOL)deliverTo:(id<IMKTextInput>)client;

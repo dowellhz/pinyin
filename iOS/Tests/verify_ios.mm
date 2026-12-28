@@ -58,6 +58,7 @@ static double footprintMiB(void) {
 @property(nonatomic) BOOL failNextSetMarked;
 @property(nonatomic) BOOL failNextUnmark;
 @property(nonatomic) BOOL failNextUnmarkBeforeEffect;
+@property(nonatomic) NSUInteger failUnmarkBeforeEffectCount;
 @property(nonatomic) BOOL switchDocOnNextUnmark;
 @property(nonatomic) NSUInteger maxContextWindow;
 - (void)reset;
@@ -138,6 +139,10 @@ static double footprintMiB(void) {
 
 // Authentic UIKit semantics: unmarkText KEEPS the marked text in storage and clears only the mark!
 - (void)unmarkText {
+    if (_failUnmarkBeforeEffectCount > 0) {
+        _failUnmarkBeforeEffectCount--;
+        [NSException raise:@"SimulatedProxyError" format:@"unmarkText threw before clearing mark (counted)"];
+    }
     if (_failNextUnmarkBeforeEffect) {
         _failNextUnmarkBeforeEffect = NO;
         [NSException raise:@"SimulatedProxyError" format:@"unmarkText threw before clearing mark"];
@@ -1084,6 +1089,78 @@ int main(int argc, char *argv[]) {
             [vc textDidChange:nil];
             assert(!vcSession.predicting && !vcSession.context.length && findByID(bar, @"cand_0") == nil);
             assert(!vcSession.commit.length && [[vcSession valueForKey:@"_recent"] count] == 0);
+
+            // P2 follow-up: Immediately pressing plain Space or Return right after committing (with NO textDidChange: callback)
+            // must ALSO release `_session.commit`, `_context`, and `_recent` so nothing lingers past 15s!
+            [proxy reset];
+            typeWord(@"shoudao");
+            tapGridKey(grid, @"key_space");
+            assert([vcSession.commit isEqualToString:@"收到"]);
+            tapGridKey(grid, @"key_space"); // plain space right after commit
+            assert([proxy.storage isEqualToString:@"收到 "] && !vcSession.commit.length &&
+                   !vcSession.context.length && [[vcSession valueForKey:@"_recent"] count] == 0);
+            typeWord(@"shoudao");
+            tapGridKey(grid, @"key_space");
+            assert([vcSession.commit isEqualToString:@"收到"]);
+            tapGridKey(grid, @"key_return"); // plain return right after commit
+            assert([proxy.storage isEqualToString:@"收到 收到\n"] && !vcSession.commit.length &&
+                   !vcSession.context.length && [[vcSession valueForKey:@"_recent"] count] == 0);
+
+            // I3 follow-up A: Two consecutive `unmarkText` failures before effect (`failUnmarkBeforeEffectCount = 2`),
+            // AND `documentIdentifier` switch during retry `unmarkText`:
+            // neither overwrites `"单独"` nor leaks `" "` into the switched field!
+            [proxy reset];
+            typeWord(@"dandu");
+            proxy.failUnmarkBeforeEffectCount = 2;
+            tapGridKey(grid, @"key_space"); // failure #1 during commit
+            assert([proxy.storage isEqualToString:@"单独"] && proxy.markedRange.location != NSNotFound);
+            tapGridKey(grid, @"key_s"); // failure #2 during retry -> must abort `'s'` so `"单独"` is NOT overwritten!
+            assert([proxy.storage isEqualToString:@"单独"] && proxy.markedRange.location != NSNotFound && !vcSession.raw.length);
+            // Retry #3 succeeds: `"单独"` stays intact and `"shijie "` appends `"世界"`!
+            typeWord(@"shijie");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"单独世界"] && proxy.markedRange.location == NSNotFound);
+
+            // Retry `unmarkText` switching `documentIdentifier` during plain Space must NOT write `" "` into `"新框"`!
+            [proxy reset];
+            typeWord(@"dandu");
+            proxy.failNextUnmarkBeforeEffect = YES;
+            tapGridKey(grid, @"key_space"); // arms `_needsUnmarkBeforeNextEdit`
+            assert([proxy.storage isEqualToString:@"单独"]);
+            proxy.switchDocOnNextUnmark = YES;
+            tapGridKey(grid, @"key_space"); // retry switches to `"新框"` -> must abort before `insertText:@" "`!
+            assert([proxy.storage isEqualToString:@"新框"] && proxy.markedRange.location == NSNotFound);
+
+            // I3 follow-up B: Normal letter `setMarkedText:` failure on FIRST letter AND MID-WORD letter:
+            // host text, candidate bar, and `_session.raw` must stay 1:1 synchronized across Space, Backspace, and next letter!
+            [proxy reset];
+            proxy.failNextSetMarked = YES;
+            tapGridKey(grid, @"key_s"); // first letter fails!
+            assert([proxy.storage isEqualToString:@""] && !vcSession.raw.length && !grid.composing && findByID(bar, @"cand_0") == nil);
+            tapGridKey(grid, @"key_space"); // must insert plain `" "`, NOT an invisible candidate!
+            assert([proxy.storage isEqualToString:@" "] && !vcSession.raw.length);
+            tapGridKey(grid, @"key_backspace");
+            assert([proxy.storage isEqualToString:@""]);
+            typeWord(@"nihao");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"你好"]);
+
+            // Mid-word letter fails (`"ni"` succeeds, `'h'` throws): rolls back cleanly to `"ni"`!
+            [proxy reset];
+            typeWord(@"ni");
+            assert([proxy.markedSubstring isEqualToString:@"ni"] && [vcSession.raw isEqualToString:@"ni"]);
+            NSString *niTopCand = [(UIButton *)findByID(bar, @"cand_0") titleForState:UIControlStateNormal];
+            assert(niTopCand.length > 0);
+            proxy.failNextSetMarked = YES;
+            tapGridKey(grid, @"key_h"); // `'h'` throws -> host still shows `"ni"`, session & candidate bar roll back to `"ni"`!
+            assert([proxy.markedSubstring isEqualToString:@"ni"] && [vcSession.raw isEqualToString:@"ni"]);
+            assert([[(UIButton *)findByID(bar, @"cand_0") titleForState:UIControlStateNormal] isEqualToString:niTopCand]);
+            // Verify Backspace from rolled-back `"ni"` -> `"n"`, then `"ihao "` -> `"你好"`!
+            tapGridKey(grid, @"key_backspace");
+            assert([proxy.markedSubstring isEqualToString:@"n"] && [vcSession.raw isEqualToString:@"n"]);
+            typeWord(@"ihao");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"你好"] && proxy.markedRange.location == NSNotFound);
 
             // I3: Exception thrown by unmarkText (both before and after clearing mark) WITHOUT resetting proxy —
             // immediately type next word, Space, and swipe-up digit: committed word must NOT be overwritten or duplicated,

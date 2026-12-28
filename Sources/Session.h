@@ -69,6 +69,7 @@ enum { MaxInlinePrefix = 128 };
 @property(nonatomic,copy) NSString *inlinePrefix;
 @property(nonatomic,copy) NSString *markedClientText;
 @property(nonatomic) NSRange markedClientSelection;
+@property(nonatomic) NSUInteger markedClientLocation;
 - (void)activateForClient:(id)client;
 - (BOOL)isBoundToClient:(id)client;
 - (BOOL)matchesBoundClient:(id)client;
@@ -99,5 +100,6 @@ enum { MaxInlinePrefix = 128 };
 - (BOOL)key:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags;
 - (BOOL)turnPage:(NSInteger)direction;
 - (BOOL)choose:(NSInteger)index;
+- (void)restoreRaw:(NSString *)raw;
 - (void)clear;
 @end

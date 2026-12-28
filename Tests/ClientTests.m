@@ -1173,7 +1173,110 @@ static void checkController(Engine *engine) {
                 assert([docA.text isEqual:@"A:单独"] && !docA.marked.length && ![blurLearn rank:@[] input:@"nihao"].count);
             }
         }
-        // Reset docA.text baseline for subsequent 3g assertion
+        // Reset docA.text baseline for subsequent 3e-extra & 3g assertions
+        // (iv) M1a & M1b follow-up audit cases:
+        //  - M1a host mark preserved vs host cancelled mark vs host moved cursor/inserted text while `currentClient == nil`:
+        //    never commits stale candidate to a new position after focus resumes!
+        //  - M1a secure input turning ON while `currentClient == nil` on previously focused A purges local state immediately
+        //    with zero writes to unavailable A!
+        //  - M1a keyboard vs mouse consistency when B started under `currentClient == nil` and never confirmed focus yet!
+        //  - M1b focus flicker `nil -> B -> nil` mid-composition (`"s"` -> `"sh"`): A's late `'x'` still cannot wipe B's `"sh"`!
+        {
+            // M1a-1: Host cancelled mark while `currentClient == nil` (e.g. web editor cancelled composition on Esc/blur),
+            // then focus returns to A and user presses Space -> must NOT commit stale "但" from old "dan"!
+            docA.text = @"A:";
+            docA.marked = @"";
+            [ctl activateServer:docA];
+            controllerType(ctl, docA, @"dan");
+            assert([docA.marked isEqual:@"dan"]);
+            [ctl setSimulatedFocusedClient:nil];
+            assert(![ctl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.03) client:docA]);
+            docA.marked = @""; // host itself cancelled the mark on unhandled Esc
+            [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docA];
+            controllerType(ctl, docA, @" "); // must insert plain space, NOT "但"!
+            assert([docA.text isEqual:@"A: "] && !docA.marked.length && !ctl.session.raw.length);
+            controllerType(ctl, docA, @"shijie ");
+            assert([docA.text isEqual:@"A: 世界"] && !docA.marked.length);
+
+            // M1a-2: Host handled unhandled keys (`controllerType`) shifting text/cursor while `currentClient == nil`,
+            // then focus returns to A and user presses Space -> must discard stale "dan" (and retract any shifted orphan mark)
+            // instead of committing old candidate at the new cursor position!
+            docA.text = @"A:";
+            docA.marked = @"";
+            [ctl activateServer:docA];
+            controllerType(ctl, docA, @"dan");
+            assert([docA.marked isEqual:@"dan"]);
+            [ctl setSimulatedFocusedClient:nil];
+            controllerType(ctl, docA, @"d"); // handleEvent returns NO; host appends 'd' (`docA.text == @"A:d"`, mark shifted 2 -> 3)
+            assert([docA.text isEqual:@"A:d"]);
+            [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docA];
+            controllerType(ctl, docA, @" "); // must NOT commit "但" into "A:d"!
+            assert([docA.text isEqual:@"A:d "] && !docA.marked.length && !ctl.session.raw.length);
+
+            // M1a-3: Secure input turns ON while previously focused A has `currentClient == nil`:
+            // immediately purges local raw/context/pendingChoices with ZERO writes to unavailable A!
+            docA.text = @"A:";
+            docA.marked = @"";
+            [ctl activateServer:docA];
+            controllerType(ctl, docA, @"shijie ");
+            assert([ctl.session.context isEqual:@"世界"]);
+            controllerType(ctl, docA, @"dan");
+            assert([ctl.session.raw isEqual:@"dan"]);
+            [ctl setSimulatedFocusedClient:nil];
+            simulatedSecureInput = YES;
+            docA.turnMutations = 0;
+            NSUInteger setMarkedBeforeSec = docA.setMarkedCalls;
+            assert(![ctl handleEvent:keyDownEvent(0, @"u", 0, gSimEventClock + 0.03) client:docA]);
+            assert(docA.turnMutations == 0 && docA.setMarkedCalls == setMarkedBeforeSec);
+            assert(!ctl.session.raw.length && !ctl.session.context.length && !ctl.candidatesVisible);
+            simulatedSecureInput = NO;
+
+            // M1a-4: Keyboard vs Mouse consistency when B starts under `currentClient == nil` and has NEVER confirmed focus yet:
+            // clicking candidate 0 with the mouse on B works consistently with keyboard Space/digit!
+            docA.text = @"A:";
+            docA.marked = @"";
+            docB.text = @"B:";
+            docB.marked = @"";
+            [ctl activateServer:docA];
+            [ctl setSimulatedFocusedClient:nil];
+            docB.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock + 0.05) client:docB]);
+            controllerType(ctl, docB, @"hijie");
+            assert([docB.marked isEqual:@"shijie"] && ctl.candidatesVisible);
+            docB.turnMutations = 0;
+            ctl.candidateClickHandler(0);
+            assert([docB.text isEqual:@"B:世界"] && !docB.marked.length && !ctl.session.raw.length);
+
+            // M1b: Focus flickers `nil -> B -> nil` while B is mid-composition (`"s"` -> `"sh"`):
+            // A's late letter `'x'` arriving during the second `nil` gap MUST NOT wipe B's `"sh"`,
+            // B finishes `"ijie "` -> `"世界"` once, and genuinely returning to A afterwards works on first key!
+            docA.text = @"A:";
+            docA.marked = @"";
+            docB.text = @"B:";
+            docB.marked = @"";
+            [ctl activateServer:docA];
+            controllerType(ctl, docA, @"ni");
+            [ctl setSimulatedFocusedClient:nil];
+            gSimEventClock += 0.05;
+            docB.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock) client:docB]);
+            assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"]);
+            [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
+            docB.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0, @"h", 0, gSimEventClock + 0.03) client:docB]);
+            assert([docB.marked isEqual:@"sh"] && [ctl.session.raw isEqual:@"sh"]);
+            // Focus transiently drops to nil again while B still has `"sh"`!
+            [ctl setSimulatedFocusedClient:nil];
+            assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.08) client:docA]);
+            assert([docB.marked isEqual:@"sh"] && [ctl.session.raw isEqual:@"sh"]);
+            [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
+            controllerType(ctl, docB, @"ijie ");
+            assert([docB.text isEqual:@"B:世界"] && !docB.marked.length);
+            // Genuinely returning to A works on the very first key!
+            [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docA];
+            controllerType(ctl, docA, @"dandu ");
+            assert([docA.text isEqual:@"A:单独"] && !docA.marked.length);
+        }
         docA.text = @"A:你好单独";
         docA.marked = @"";
 
