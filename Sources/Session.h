@@ -61,6 +61,12 @@ enum { MaxInlinePrefix = 128 };
 @property(nonatomic,copy) NSString *application;
 @property(nonatomic,readonly) BOOL terminal;
 @property(nonatomic) BOOL predictionsEnabled;
+#if TARGET_OS_IOS
+@property(nonatomic) BOOL t9Mode;
+@property(nonatomic, readonly) NSArray<NSString *> *t9Syllables;
+@property(nonatomic, copy, readonly) NSString *t9FilterSyllable;
+- (BOOL)selectT9Syllable:(NSString *)syllable;
+#endif
 @property(nonatomic) BOOL clientMarked;
 @property(nonatomic) BOOL deliveringClient;
 @property(nonatomic, readonly) BOOL clientActive;
@@ -70,6 +76,8 @@ enum { MaxInlinePrefix = 128 };
 @property(nonatomic,copy) NSString *markedClientText;
 @property(nonatomic) NSRange markedClientSelection;
 @property(nonatomic) NSUInteger markedClientLocation;
+@property(nonatomic) NSUInteger markedClientFallbackCursor;
+@property(nonatomic) NSUInteger markedClientFallbackLen;
 - (void)activateForClient:(id)client;
 - (BOOL)isBoundToClient:(id)client;
 - (BOOL)matchesBoundClient:(id)client;
@@ -101,5 +109,8 @@ enum { MaxInlinePrefix = 128 };
 - (BOOL)turnPage:(NSInteger)direction;
 - (BOOL)choose:(NSInteger)index;
 - (void)restoreRaw:(NSString *)raw;
+#if TARGET_OS_IOS
+- (void)restoreRaw:(NSString *)raw t9Filter:(NSString *)filter;
+#endif
 - (void)clear;
 @end

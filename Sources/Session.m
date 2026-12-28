@@ -81,6 +81,10 @@ enum { SessionRetiredClients = 8 };
     NSMutableString *_revision;
     NSUInteger _editing;
     NSTimeInterval _predictionTime;
+#if TARGET_OS_IOS
+    NSArray<NSString *> *_t9Syllables;
+    NSString *_t9FilterSyllable;
+#endif
 }
 - (instancetype)initWithEngine:(Engine *)engine {
     if ((self = [super init])) {
@@ -89,6 +93,8 @@ enum { SessionRetiredClients = 8 };
         _clientGeneration = 1;
         _contextIdleTimeout = 15.0;
         _markedClientLocation = NSNotFound;
+        _markedClientFallbackCursor = NSNotFound;
+        _markedClientFallbackLen = 0;
         [self clear];
     }
     return self;
@@ -438,10 +444,127 @@ static BOOL containsChineseText(NSString *text) {
     _markedClientText = nil;
     _markedClientSelection = NSMakeRange(0, 0);
     _markedClientLocation = NSNotFound;
+    _markedClientFallbackCursor = NSNotFound;
+    _markedClientFallbackLen = 0;
 }
+
+#if TARGET_OS_IOS
+- (void)setT9Mode:(BOOL)t9Mode {
+    if (_t9Mode == t9Mode) return;
+    if (_raw.length) [self clear];
+    _t9Mode = t9Mode;
+}
+
+- (BOOL)selectT9Syllable:(NSString *)syllable {
+    if (!_t9Mode || !_raw.length) return NO;
+    NSString *clean = syllable.length ? syllable.lowercaseString : nil;
+    if ((clean == nil && _t9FilterSyllable == nil) ||
+        (clean && [_t9FilterSyllable isEqualToString:clean])) {
+        return YES;
+    }
+    if (clean.length) {
+        if (clean.length > _raw.length) return NO;
+        if (![_t9Syllables containsObject:clean]) return NO;
+    }
+    _t9FilterSyllable = [clean copy];
+    [self update:_raw];
+    return YES;
+}
+
+- (NSString *)t9AsciiFallbackForRaw:(NSString *)raw {
+    if (!raw.length) return @"";
+    NSMutableString *out = [NSMutableString stringWithCapacity:raw.length];
+    for (NSUInteger i = 0; i < raw.length; ++i) {
+        unichar c = [raw characterAtIndex:i];
+        switch (c) {
+            case '2': [out appendString:@"a"]; break;
+            case '3': [out appendString:@"d"]; break;
+            case '4': [out appendString:@"g"]; break;
+            case '5': [out appendString:@"j"]; break;
+            case '6': [out appendString:@"m"]; break;
+            case '7': [out appendString:@"p"]; break;
+            case '8': [out appendString:@"t"]; break;
+            case '9': [out appendString:@"w"]; break;
+            default: [out appendFormat:@"%C", c]; break;
+        }
+    }
+    return out;
+}
+
+static Candidate *cloneCandidateWithConsumed(Candidate *src, NSUInteger consumed) {
+    Candidate *dst = [Candidate new];
+    dst.text = src.text;
+    dst.pinyin = src.pinyin;
+    dst.lexicalCost = src.lexicalCost;
+    dst.consumed = consumed;
+    dst.sentencePrefixLength = src.sentencePrefixLength;
+    dst.composedInitials = src.composedInitials;
+    dst.corrected = src.corrected;
+    dst.personalName = src.personalName;
+    dst.shortFullWord = src.shortFullWord;
+    dst.customWord = src.customWord;
+    dst.modelName = src.modelName;
+    dst.rawLetters = src.rawLetters;
+    return dst;
+}
+
+static NSArray<Candidate *> *mapT9SyntheticBreak(NSArray<Candidate *> *items, NSUInteger filterLen) {
+    if (!items.count) return items;
+    NSMutableArray<Candidate *> *mapped = [NSMutableArray arrayWithCapacity:items.count];
+    for (Candidate *c in items) {
+        NSUInteger adj = (c.consumed > filterLen) ? (c.consumed - 1) : c.consumed;
+        [mapped addObject:(adj != c.consumed) ? cloneCandidateWithConsumed(c, adj) : c];
+    }
+    return mapped;
+}
+
+static BOOL t9PinyinMatchesFilter(NSString *py, NSString *filter) {
+    if (!filter.length) return YES;
+    if (!py.length) return NO;
+    if ([py isEqualToString:filter]) return YES;
+    return py.length > filter.length && [py hasPrefix:filter] && [py characterAtIndex:filter.length] == ' ';
+}
+
+static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
+                                                          NSArray<Candidate *> *ranked,
+                                                          NSArray<Candidate *> *beforeLearn,
+                                                          NSString *raw,
+                                                          NSString *filter) {
+    if (!ranked.count || ranked == beforeLearn) return ranked;
+    NSMutableArray<Candidate *> *matched = [NSMutableArray arrayWithCapacity:ranked.count];
+    NSMutableSet<NSString *> *beforeTexts = filter.length ? [NSMutableSet setWithCapacity:beforeLearn.count] : nil;
+    if (filter.length) {
+        for (Candidate *bc in beforeLearn) {
+            if (bc.text.length) [beforeTexts addObject:bc.text];
+        }
+    }
+    for (Candidate *c in ranked) {
+        if (!c.pinyin.length && c.consumed > 0 && c.consumed <= raw.length) {
+            c.pinyin = [engine t9PinyinForWord:c.text raw:[raw substringToIndex:c.consumed]];
+        }
+        if (filter.length && ![beforeTexts containsObject:c.text] && !t9PinyinMatchesFilter(c.pinyin, filter)) {
+            continue;
+        }
+        [matched addObject:c];
+    }
+    return matched;
+}
+
+- (void)restoreRaw:(NSString *)raw t9Filter:(NSString *)filter {
+    if (raw.length) {
+        _t9FilterSyllable = [filter copy];
+        [self update:[raw copy]];
+        return;
+    }
+    [self restoreRaw:@""];
+}
+#endif
 
 - (void)restoreRaw:(NSString *)raw {
     if (raw.length) {
+#if TARGET_OS_IOS
+        _t9FilterSyllable = nil;
+#endif
         [self update:[raw copy]];
         return;
     }
@@ -451,6 +574,10 @@ static BOOL containsChineseText(NSString *text) {
     _shortcut = NO;
     _afterDigit = NO;
     _tip = NO;
+#if TARGET_OS_IOS
+    _t9FilterSyllable = nil;
+    _t9Syllables = @[];
+#endif
     _raw = @"";
     _items = @[];
     _commit = nil;
@@ -466,6 +593,10 @@ static BOOL containsChineseText(NSString *text) {
     [self breakPhrase];
     _afterDigit = NO;
     _tip = NO;
+#if TARGET_OS_IOS
+    _t9FilterSyllable = nil;
+    _t9Syllables = @[];
+#endif
     _raw = @"";
     _items = @[];
     _commit = nil;
@@ -511,7 +642,36 @@ static BOOL containsChineseText(NSString *text) {
         _items=items;
         return;
     }
-    _items = [_engine lookup:raw];
+    NSString *lookupKey = raw;
+#if TARGET_OS_IOS
+    BOOL syntheticBreak = NO;
+    NSUInteger filterLen = 0;
+    if (prefix.length || !raw.length) _t9FilterSyllable = nil;
+    if (_t9Mode && raw.length && ![raw hasPrefix:@";"]) {
+        _t9Syllables = [_engine t9Syllables:raw];
+        if (_t9FilterSyllable.length &&
+            (_t9FilterSyllable.length > raw.length || ![_t9Syllables containsObject:_t9FilterSyllable])) {
+            _t9FilterSyllable = nil;
+        }
+    } else {
+        _t9FilterSyllable = nil;
+        _t9Syllables = @[];
+    }
+    filterLen = _t9FilterSyllable.length;
+    if (_t9Mode && filterLen > 0 && filterLen <= raw.length) {
+        if (filterLen == raw.length) {
+            lookupKey = _t9FilterSyllable;
+        } else if ([raw characterAtIndex:filterLen] == '\'') {
+            lookupKey = [_t9FilterSyllable stringByAppendingString:[raw substringFromIndex:filterLen]];
+        } else {
+            lookupKey = [NSString stringWithFormat:@"%@'%@", _t9FilterSyllable, [raw substringFromIndex:filterLen]];
+            syntheticBreak = YES;
+        }
+    }
+    _items = _t9Mode ? [_engine lookupT9:lookupKey] : [_engine lookup:lookupKey];
+#else
+    _items = [_engine lookup:lookupKey];
+#endif
     NSString *previous=nil;
     if (_learning) {
         NSDictionary *lastStaged = _pendingChoices.lastObject;
@@ -544,10 +704,18 @@ static BOOL containsChineseText(NSString *text) {
             _rankGeneration=_ranker.generation;
         }
         _rankState.disableCorrections=_engine.disableCorrections;
-        if (_refreshCandidates && _ranker.supportsVariants) {
+#if TARGET_OS_IOS
+        BOOL allowLate = (_ranker.supportsVariants || _t9Mode);
+#else
+        BOOL allowLate = _ranker.supportsVariants;
+#endif
+        if (_refreshCandidates && allowLate) {
             __weak Session *weakSelf=self;
             __weak QPRankState *state=_rankState;
             NSUInteger generation=_learning.generation;
+#if TARGET_OS_IOS
+            NSString *expectedFilter = [_t9FilterSyllable copy];
+#endif
             _rankState.lateRanking=^(NSArray<Candidate *> *ranked,BOOL strong) {
                 Session *s=weakSelf;
                 if (!s || !state || state!=s->_rankState || !s->_refreshCandidates ||
@@ -555,21 +723,49 @@ static BOOL containsChineseText(NSString *text) {
                     generation!=s->_learning.generation || state.disableCorrections!=s->_engine.disableCorrections ||
                     s->_selection || s->_expanded || s->_parts || s->_predicting ||
                     ![s->_raw isEqual:raw]) return;
-                NSArray<Candidate *> *next=ranked;
-                if (s->_learning)
+#if TARGET_OS_IOS
+                if ((expectedFilter != s->_t9FilterSyllable) &&
+                    ![expectedFilter isEqualToString:s->_t9FilterSyllable]) return;
+                NSArray<Candidate *> *next = syntheticBreak ? mapT9SyntheticBreak(ranked, filterLen) : ranked;
+#else
+                NSArray<Candidate *> *next = ranked;
+#endif
+                if (s->_learning) {
+                    NSArray<Candidate *> *preLearn = next;
                     next=[s->_learning rank:next input:raw application:s->_application previous:previous
                               strongContext:strong];
+#if TARGET_OS_IOS
+                    if (s->_t9Mode) {
+                        next = reconcileT9LearnedCandidates(s->_engine, next, preLearn, raw, expectedFilter);
+                    }
+#else
+                    (void)preLearn;
+#endif
+                }
                 Candidate *first=next.firstObject,*old=s->_items.firstObject;
                 if (!first || ([first.text isEqual:old.text] && first.consumed==old.consumed)) return;
                 s->_refreshCandidates(^{ s->_items=QPCandidatesForDisplay(next,raw.length); });
             };
         }
-        _items=[_ranker rank:_items input:raw context:context state:_rankState];
+        _items=[_ranker rank:_items input:lookupKey context:context state:_rankState];
         _rankState.lateRanking=nil;
     }
+#if TARGET_OS_IOS
+    if (syntheticBreak) {
+        _items = mapT9SyntheticBreak(_items, filterLen);
+    }
+#endif
     if (_learning) {
+        NSArray<Candidate *> *preLearn = _items;
         _items=[_learning rank:_items input:raw application:_application previous:previous
                  strongContext:_rankState.strongContext];
+#if TARGET_OS_IOS
+        if (_t9Mode) {
+            _items = reconcileT9LearnedCandidates(_engine, _items, preLearn, raw, _t9FilterSyllable);
+        }
+#else
+        (void)preLearn;
+#endif
     }
     _items = QPCandidatesForDisplay(_items, raw.length);
 }
@@ -678,6 +874,21 @@ static BOOL containsChineseText(NSString *text) {
 
 - (NSString *)preedit {
     if (_revision) return _revision.copy;
+#if TARGET_OS_IOS
+    if (_t9Mode && _raw.length && ![_raw hasPrefix:@";"]) {
+        Candidate *first = _items.firstObject;
+        NSString *py = first.pinyin;
+        if (!py.length && first && first.consumed > 0 && first.consumed <= _raw.length) {
+            py = [_engine t9PinyinForWord:first.text raw:[_raw substringToIndex:first.consumed]];
+        }
+        if (py.length) {
+            if (first.consumed >= _raw.length) return py;
+            NSString *tail = [self t9AsciiFallbackForRaw:[_raw substringFromIndex:first.consumed]];
+            return [NSString stringWithFormat:@"%@ %@", py, tail];
+        }
+        return [self t9AsciiFallbackForRaw:_raw];
+    }
+#endif
     if (!_picks.count) return [_raw hasPrefix:@";xm"] && _raw.length>3 ? [_raw substringFromIndex:3] : _raw;
     Candidate *prefix = self.pickedPrefix;
     return [prefix.text stringByAppendingString:[_raw substringFromIndex:prefix.consumed]];
@@ -786,8 +997,13 @@ static BOOL containsChineseText(NSString *text) {
         }
         if (c=='\'' || (c>='A' && c<='Z')) return YES;
     }
+#if TARGET_OS_IOS
+    BOOL activeT9 = _t9Mode;
+#else
+    BOOL activeT9 = NO;
+#endif
     if (!_raw.length) {
-        if (c >= '0' && c <= '9') {
+        if (c >= '0' && c <= '9' && !(activeT9 && c >= '2' && c <= '9')) {
             [self breakPhrase];
             _afterDigit = YES;
             return NO;
@@ -801,7 +1017,10 @@ static BOOL containsChineseText(NSString *text) {
         return YES;
     }
     if (c == ';' && [_raw isEqual:@";"]) return [self choose:0];
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z' && _raw.length && !_engine.disableEnglish && ![_raw hasPrefix:@";"]) || (c == '\'' && _raw.length)) {
+    BOOL isCompositionInput = activeT9
+        ? ((c >= '2' && c <= '9' && ![_raw hasPrefix:@";"]) || (c >= 'a' && c <= 'z' && [_raw hasPrefix:@";"]) || (c == '\'' && _raw.length && ![_raw hasPrefix:@";"]))
+        : ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z' && _raw.length && !_engine.disableEnglish && ![_raw hasPrefix:@";"]) || (c == '\'' && _raw.length));
+    if (isCompositionInput) {
         NSString *rest=_raw;
         if (_picks.count) {
             if (_inlinePrefix.length >= MaxInlinePrefix) {
@@ -817,14 +1036,37 @@ static BOOL containsChineseText(NSString *text) {
         NSUInteger effPrefixLen = _inlinePrefix.length + _commit.length;
         if (rest.length == MaxInput) {
             Candidate *item = _items.firstObject;
+#if TARGET_OS_IOS
+            if (activeT9 && ![_raw hasPrefix:@";"] && item && item.consumed > 0 &&
+                item.consumed < _raw.length && containsChineseText(item.text)) {
+                if (effPrefixLen + item.text.length > MaxInlinePrefix) {
+                    if (_onLimitReached) _onLimitReached();
+                    return YES;
+                }
+                _commit = _commit.length ? [_commit stringByAppendingString:item.text] : item.text;
+                NSString *rem = [rest substringFromIndex:item.consumed];
+                NSString *nextRaw = (c == '\'' && (!rem.length || [rem hasSuffix:@"'"]))
+                                  ? rem
+                                  : [rem stringByAppendingString:characters];
+                [self update:nextRaw committing:_commit];
+                return YES;
+            }
+#endif
             BOOL fullPinyin = ![_raw hasPrefix:@";"] && item && item.consumed == _raw.length;
-            NSString *seg = [_raw hasPrefix:@";"] ? self.preedit : (fullPinyin ? item.text : _raw);
+            NSString *fallbackRaw = _raw;
+            NSString *tail = c == '\'' ? @"" : characters;
+#if TARGET_OS_IOS
+            if (activeT9 && ![_raw hasPrefix:@";"]) {
+                fallbackRaw = [self.preedit stringByReplacingOccurrencesOfString:@" " withString:@""];
+                tail = c == '\'' ? @"" : [self t9AsciiFallbackForRaw:characters];
+            }
+#endif
+            NSString *seg = [_raw hasPrefix:@";"] ? self.preedit : (fullPinyin ? item.text : fallbackRaw);
             BOOL chineseSeg = fullPinyin && containsChineseText(seg);
             if (effPrefixLen + seg.length > MaxInlinePrefix) {
                 if (!chineseSeg || c == '\'') {
                     // Flush raw/non-Chinese run (plus current key) in one insertText: with empty pending,
                     // preserving 100% of characters while keeping at most 1 host mutation per keystroke.
-                    NSString *tail = c == '\'' ? @"" : characters;
                     _commit = _commit.length ? [[_commit stringByAppendingString:seg] stringByAppendingString:tail]
                                              : [seg stringByAppendingString:tail];
                     [self update:@"" committing:_commit];
@@ -892,12 +1134,16 @@ static BOOL containsChineseText(NSString *text) {
             return YES;
         }
         if (key == kVK_Return || key == kVK_ANSI_KeypadEnter || (c == ' ' && !_items.count)) {
-            _commit = [_raw hasPrefix:@";xm"] ? [_raw substringFromIndex:3] : _raw;
+            if (activeT9 && ![_raw hasPrefix:@";"]) {
+                _commit = [self.preedit stringByReplacingOccurrencesOfString:@" " withString:@""];
+            } else {
+                _commit = [_raw hasPrefix:@";xm"] ? [_raw substringFromIndex:3] : _raw;
+            }
             [self update:@""];
             return YES;
         }
         if (c == ' ') return [self choose:_selection];
-        if (c >= '1' && c <= '0'+PageSize) {
+        if (!activeT9 && c >= '1' && c <= '0'+PageSize) {
             [self choose:_selection/PageSize*PageSize + c - '1'];
             return YES;
         }
@@ -936,7 +1182,10 @@ static BOOL containsChineseText(NSString *text) {
             return YES;
         }
         Candidate *selected = _items.count ? _items[_selection] : nil;
-        NSString *text = selected && selected.consumed == _raw.length ? selected.text : _raw;
+        NSString *fallback = (activeT9 && ![_raw hasPrefix:@";"])
+            ? [self.preedit stringByReplacingOccurrencesOfString:@" " withString:@""]
+            : _raw;
+        NSString *text = selected && selected.consumed == _raw.length ? selected.text : fallback;
         if (selected && selected.consumed == _raw.length) [self confirmChoice:selected];
         _commit = [text stringByAppendingString:mark];
         [self update:@""];

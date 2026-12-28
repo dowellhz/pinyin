@@ -1,3 +1,4 @@
+#include <TargetConditionals.h>
 #import "Learning.h"
 #import <sqlite3.h>
 
@@ -127,7 +128,11 @@ static BOOL valid(NSString *code, NSString *word) {
     if (!code.length || code.length > MaxInput) return NO;
     for (NSUInteger i=0; i < code.length; ++i) {
         unichar c = [code characterAtIndex:i];
+#if TARGET_OS_IOS
+        if (c != '\'' && (c < 'a' || c > 'z') && (c < '2' || c > '9')) return NO;
+#else
         if (c != '\'' && (c < 'a' || c > 'z')) return NO;
+#endif
     }
     return shortWord(word);
 }
@@ -257,10 +262,19 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
         int pref=sqlite3_column_int(_read,2);
         if (pref==WordLower) {
             // Keep a learned-only word reachable so the user can undo a demotion.
+            Candidate *prev = (existing != NSNotFound) ? ranked[existing] : nil;
             if (existing!=NSNotFound) [ranked removeObjectAtIndex:existing];
             Candidate *item=[Candidate new];
             item.text=word;
             item.consumed=input.length;
+#if TARGET_OS_IOS
+            if (prev && prev.consumed == input.length) {
+                item.pinyin = prev.pinyin;
+                item.lexicalCost = prev.lexicalCost;
+            }
+#else
+            (void)prev;
+#endif
             NSUInteger slot=0;
             while (slot<ranked.count && ranked[slot].consumed==input.length) ++slot;
             [ranked insertObject:item atIndex:slot];
@@ -277,11 +291,20 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
             position = MAX(1,position);
             continue;
         }
+        Candidate *prev = (existing != NSNotFound) ? ranked[existing] : nil;
         if (existing != NSNotFound) [ranked removeObjectAtIndex:existing];
         if (secondary && ranked.firstObject.consumed == input.length) position = MAX(1,position);
         Candidate *choice = [Candidate new];
         choice.text = word;
         choice.consumed = input.length;
+#if TARGET_OS_IOS
+        if (prev && prev.consumed == input.length) {
+            choice.pinyin = prev.pinyin;
+            choice.lexicalCost = prev.lexicalCost;
+        }
+#else
+        (void)prev;
+#endif
         position = MIN(position,ranked.count);
         [ranked insertObject:choice atIndex:position++];
     }

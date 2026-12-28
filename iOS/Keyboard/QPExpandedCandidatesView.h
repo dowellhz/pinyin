@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)expandedView:(QPExpandedCandidatesView *)view
   didSelectCandidate:(nullable Candidate *)candidate
              atIndex:(NSUInteger)index;
+- (void)expandedView:(QPExpandedCandidatesView *)view
+   didSelectSyllable:(nullable NSString *)syllable;
 - (void)expandedViewDidTapCollapse:(QPExpandedCandidatesView *)view;
 - (void)expandedViewDidTapBackspace:(QPExpandedCandidatesView *)view;
 - (void)expandedViewDidTapClear:(QPExpandedCandidatesView *)view;
@@ -20,6 +22,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) QPKeyboardTheme *theme;
 @property(nonatomic, readonly) BOOL hasActiveCandidateTouch;
 - (void)reloadWithCandidates:(NSArray<Candidate *> *)candidates;
+- (void)reloadWithCandidates:(NSArray<Candidate *> *)candidates
+                   syllables:(nullable NSArray<NSString *> *)syllables
+            selectedSyllable:(nullable NSString *)selectedSyllable;
 - (void)purgeSensitiveTitles;
 @end
 

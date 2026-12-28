@@ -206,6 +206,17 @@ enum { NilFocusDisplacedCap = 8 };
 #endif
         if (!visible || controller.activeModes.useEnglish ||
             controllerSecureInputActive() || (!controller.isHeadlessTest && NSEvent.pressedMouseButtons)) return;
+        if (![controller currentClient]) {
+            if (controller->_handlingEvent || s.deliveringClient) return;
+            const NSUInteger lateGen = s.clientGeneration;
+            if (![s reconcileDeferredMarkInClient:current hasOrphanHostMark:NULL] ||
+                !s.clientActive || s.clientGeneration != lateGen ||
+                ![s isBoundToClient:current] || !s.raw.length) {
+                if (!s.hasActiveComposition) [controller clearNilFocusDisplaced];
+                [controller hidePalettes];
+                return;
+            }
+        }
         apply();
         // Never query IMKTextInput attributesForCharacterIndex: out-of-band after handleEvent: returned;
         // reuse the cached inline caret so lateRanking cannot collide with an incoming client keystroke RPC.
@@ -280,8 +291,11 @@ enum { NilFocusDisplacedCap = 8 };
     NSRect savedCaret = _caret;
     BOOL hadCaret = _hasCaret;
     id<IMKTextInput> target = tipClient ?: [self currentClient];
-    if (_session.raw.length || _session.inlinePrefix.length)
-        [_session finishIn:target secure:controllerSecureInputActive()];
+    if (_session.raw.length || _session.inlinePrefix.length) {
+        BOOL verifyMark = _deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus;
+        _deferredUnderNilFocus = NO;
+        [_session finishIn:target secure:controllerSecureInputActive() verifyMark:verifyMark];
+    }
     [_session resetContext];
     [_session breakPhrase];
     [self hidePalettes];
@@ -442,6 +456,23 @@ enum { NilFocusDisplacedCap = 8 };
     if (owner!=self || controllerSecureInputActive()) return;
     id<IMKTextInput> current = [self effectiveBoundClient];
     if (!current || ![_session isBoundToClient:current]) { [self hidePalettes]; return; }
+    if (_deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus) {
+        const NSUInteger menuGen = _session.clientGeneration;
+        if ([self currentClient] == current) {
+            _boundClientHadFocus = YES;
+            _deferredUnderNilFocus = NO;
+        }
+        if (![_session reconcileDeferredMarkInClient:current hasOrphanHostMark:NULL] ||
+            !_session.clientActive || _session.clientGeneration != menuGen ||
+            ![_session isBoundToClient:current] || !_session.hasActiveComposition) {
+            if (!_session.hasActiveComposition) {
+                [self clearNilFocusDisplaced];
+                [self hidePalettes];
+            }
+            [self hidePalettes];
+            return;
+        }
+    }
     NSUInteger index=[_session.items indexOfObjectIdenticalTo:sender.representedObject];
     if (index==NSNotFound || ![_session manage:index action:sender.tag]) { NSBeep(); return; }
     [self showCandidates:current queryCaret:NO];
@@ -451,7 +482,25 @@ enum { NilFocusDisplacedCap = 8 };
     [_session cancelRanking];
     id<IMKTextInput> current = [self effectiveBoundClient];
     if (owner!=self || controllerSecureInputActive() || !current ||
-        ![_session isBoundToClient:current] || ![_session canManage:index]) return nil;
+        ![_session isBoundToClient:current]) return nil;
+    if (_deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus) {
+        const NSUInteger menuGen = _session.clientGeneration;
+        if ([self currentClient] == current) {
+            _boundClientHadFocus = YES;
+            _deferredUnderNilFocus = NO;
+        }
+        if (![_session reconcileDeferredMarkInClient:current hasOrphanHostMark:NULL] ||
+            !_session.clientActive || _session.clientGeneration != menuGen ||
+            ![_session isBoundToClient:current] || !_session.hasActiveComposition) {
+            if (!_session.hasActiveComposition) {
+                [self clearNilFocusDisplaced];
+                [self hidePalettes];
+            }
+            [self hidePalettes];
+            return nil;
+        }
+    }
+    if (![_session canManage:index]) return nil;
     NSMenu *menu=[NSMenu new];
     NSArray *titles=@[@"置顶", @"降低排序", @"恢复默认排序", @"删除这条学习记录"];
     WordPreference actions[]={WordPin,WordLower,WordDefault,WordForget};
@@ -511,13 +560,18 @@ enum { NilFocusDisplacedCap = 8 };
         if (!s.clientActive) { [controller hidePalettes]; return; }
         id<IMKTextInput> clickClient = [controller effectiveBoundClient];
         if (controllerSecureInputActive()) {
+            controller->_deferredUnderNilFocus = NO;
+            [controller clearNilFocusDisplaced];
             [controller purgeForSecureInput:[controller currentClient]];
             return;
         }
         // When `currentClient` is unavailable after focus was previously confirmed (`_boundClientHadFocus`),
-        // defer panel selection just like keyboard Space/digit; when newly bound under transient nil focus
-        // (`!_boundClientHadFocus`), `effectiveBoundClient` keeps mouse and keyboard behavior identical.
+        // defer panel selection AND arm `_deferredUnderNilFocus` just like keyboard Space/digit; when newly
+        // bound under transient nil focus (`!_boundClientHadFocus`), verify the mark is still owned before acting.
         if (!clickClient || ![s isBoundToClient:clickClient]) {
+            if (!clickClient && controller->_boundClientHadFocus && s.clientActive && s.hasActiveComposition) {
+                controller->_deferredUnderNilFocus = YES;
+            }
             if (!s.clientActive) {
                 [s discardPendingChoices];
                 [s clear];
@@ -527,6 +581,30 @@ enum { NilFocusDisplacedCap = 8 };
             return;
         }
         const NSUInteger clickGen = s.clientGeneration;
+        BOOL focusedNow = ([controller currentClient] == clickClient);
+        BOOL needClickReconcile = controller->_deferredUnderNilFocus || !focusedNow || !controller->_boundClientHadFocus;
+        if (focusedNow) {
+            controller->_boundClientHadFocus = YES;
+            controller->_deferredUnderNilFocus = NO;
+        }
+        if (needClickReconcile && s.hasActiveComposition) {
+            BOOL orphanHostMark = NO;
+            if (![s reconcileDeferredMarkInClient:clickClient hasOrphanHostMark:&orphanHostMark] ||
+                !s.clientActive || s.clientGeneration != clickGen || ![s isBoundToClient:clickClient]) {
+                if (!s.clientActive || [s matchesBoundClient:clickClient]) {
+                    [s clear];
+                    [s resetClientState];
+                }
+                [controller hidePalettes];
+                return;
+            }
+            if (!s.hasActiveComposition) {
+                if (orphanHostMark) [s retractOrphanMarkInClient:clickClient];
+                [controller clearNilFocusDisplaced];
+                [controller hidePalettes];
+                return;
+            }
+        }
         if (s.predicting) {
             [s prepareContextIn:clickClient];
             if (!s.clientActive || s.clientGeneration != clickGen ||
@@ -594,8 +672,9 @@ enum { NilFocusDisplacedCap = 8 };
     BOOL needDeferredReconcile = NO;
     if ([_session isBoundToClient:sender]) {
         if (focused) {
+            BOOL firstFocusConfirm = !_boundClientHadFocus;
             _boundClientHadFocus = YES;
-            if (_deferredUnderNilFocus) {
+            if (_deferredUnderNilFocus || firstFocusConfirm) {
                 _deferredUnderNilFocus = NO;
                 needDeferredReconcile = _session.hasActiveComposition;
             }
@@ -616,6 +695,8 @@ enum { NilFocusDisplacedCap = 8 };
             }
             [self hidePalettes];
             return NO;
+        } else {
+            needDeferredReconcile = _session.hasActiveComposition;
         }
     } else {
         if (event.type == NSEventTypeFlagsChanged) return NO;
@@ -663,7 +744,10 @@ enum { NilFocusDisplacedCap = 8 };
                 [self hidePalettes];
                 return NO;
             }
-            if (!_session.hasActiveComposition) [self clearNilFocusDisplaced];
+            if (!_session.hasActiveComposition) {
+                [self clearNilFocusDisplaced];
+                [self hidePalettes];
+            }
         }
         InputModes *activeModes = self.activeModes;
         if (event.type==NSEventTypeFlagsChanged) {
@@ -725,14 +809,18 @@ enum { NilFocusDisplacedCap = 8 };
     if (sender && !_session.clientActive && [_session isRetiredClient:sender]) return;
     id<IMKTextInput> target = sender ?: [self currentClient];
     if (target && ![_session matchesBoundClient:target]) return;
+    BOOL verifyMark = _deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus;
+    _deferredUnderNilFocus = NO;
+    [self clearNilFocusDisplaced];
     [self hidePalettes];
-    [_session finishIn:target secure:controllerSecureInputActive()];
+    [_session finishIn:target secure:controllerSecureInputActive() verifyMark:verifyMark];
 }
 - (void)deactivateServer:(id)sender {
     if (sender && _session.clientActive && ![_session matchesBoundClient:sender]) return;
     if (sender && !_session.clientActive) return;
     id<IMKTextInput> target = sender ?: [self currentClient];
     BOOL ownsTarget = target && [_session matchesBoundClient:target];
+    BOOL verifyMark = _deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus;
 #ifdef QINGPIN_TESTING
     if (_headlessTest) {
         _manualFocusOverride = NO;
@@ -749,7 +837,7 @@ enum { NilFocusDisplacedCap = 8 };
     if (!_session.deliveringClient && !_handlingEvent) {
         [self hidePalettes];
         if (ownsTarget) {
-            [_session finishIn:target secure:controllerSecureInputActive()];
+            [_session finishIn:target secure:controllerSecureInputActive() verifyMark:verifyMark];
         } else {
             [_session discardPendingChoices];
             [_session clear];

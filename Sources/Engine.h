@@ -1,3 +1,4 @@
+#include <TargetConditionals.h>
 #import <Foundation/Foundation.h>
 
 enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
@@ -5,6 +6,10 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 @interface Candidate : NSObject
 @property(nonatomic, copy) NSString *text;
 @property(nonatomic) NSUInteger consumed;
+#if TARGET_OS_IOS
+@property(nonatomic, copy) NSString *pinyin;
+@property(nonatomic) int lexicalCost;
+#endif
 // UTF-16 length of the decoded prefix shared by exact full-pinyin tail alternatives.
 @property(nonatomic) NSUInteger sentencePrefixLength;
 // A speculative abbreviation must not displace a literal full reading.
@@ -42,6 +47,11 @@ FOUNDATION_EXPORT NSArray<NSString *> *QPCompleteCandidates(Engine *engine, NSSt
 - (BOOL)loadVocabulary:(NSURL *)file error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger vocabularyCount;
 - (NSArray<Candidate *> *)lookup:(NSString *)input;
+#if TARGET_OS_IOS
+- (NSArray<Candidate *> *)lookupT9:(NSString *)input;
+- (NSArray<NSString *> *)t9Syllables:(NSString *)input;
+- (NSString *)t9PinyinForWord:(NSString *)word raw:(NSString *)input;
+#endif
 // Fast full-pinyin Viterbi path cost without allocating candidates. Returns INT_MAX if unparseable.
 - (int)fullPathCost:(const char *)key length:(int)length;
 // Populate exact 2-char whole-word lexical costs (combining words.bin & short.qps on the 100*ln scale) and return best fullPathCost.

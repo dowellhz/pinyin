@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL dark;
 @property(nonatomic, readonly) BOOL isTextured;
 @property(nonatomic, readonly) BOOL letterUsesAspectFit;
+@property(nonatomic, readonly) BOOL t9UsesSelectSurface;
 @property(nonatomic, readonly) BOOL usesSerifFont;
 @property(nonatomic, readonly) CGFloat keyLegendYOffset;
 
@@ -40,6 +41,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly, nullable) UIImage *functionKeyImage;
 @property(nonatomic, readonly, nullable) UIImage *selectKeyImage;
 @property(nonatomic, readonly, nullable) UIImage *confirmKeyImage;
+@property(nonatomic, readonly, nullable) UIImage *t9KeyImage;
 
 + (NSArray<NSString *> *)availableThemeIdentifiers;
 + (NSString *)displayNameForIdentifier:(NSString *)identifier;

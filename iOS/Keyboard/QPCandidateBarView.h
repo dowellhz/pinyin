@@ -18,6 +18,7 @@ didLongPressCandidate:(nullable Candidate *)candidate
 - (void)candidateBarDidToggleExpand:(QPCandidateBarView *)bar;
 @optional
 - (void)candidateBarDidToggleThemePicker:(QPCandidateBarView *)bar;
+- (void)candidateBarDidToggleLayoutMode:(QPCandidateBarView *)bar;
 @end
 
 @interface QPCandidateBarView : UIView
@@ -25,6 +26,7 @@ didLongPressCandidate:(nullable Candidate *)candidate
 @property(nonatomic, strong) QPKeyboardTheme *theme;
 @property(nonatomic) BOOL expanded;
 @property(nonatomic) BOOL englishMode;
+@property(nonatomic) BOOL t9Layout;
 @property(nonatomic) BOOL showsThemeButton;
 @property(nonatomic) BOOL themePickerOpen;
 @property(nonatomic, readonly) BOOL hasActiveCandidateTouch;

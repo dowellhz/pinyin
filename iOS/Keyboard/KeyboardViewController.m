@@ -111,6 +111,7 @@ static void QPUpdateMarkedAnchorPending(QPMarkedAnchorState *st, NSString *pendi
     BOOL _hasMarkedText;
     BOOL _needsUnmarkBeforeNextEdit;
     NSString *_lastDeliveredRaw;
+    NSString *_lastDeliveredT9Filter;
     BOOL _proxyReportedMarkedPresence;
     QPMarkedAnchorState _markedAnchor;
     NSTimeInterval _lastProxyEditTime;
@@ -189,7 +190,7 @@ static void QPUpdateMarkedAnchorPending(QPMarkedAnchorState *st, NSString *pendi
 
     _keyGrid = [[QPKeyGridView alloc] initWithFrame:CGRectZero];
     _keyGrid.delegate = self;
-    _keyGrid.showsGlobeKey = NO;
+    _keyGrid.showsGlobeKey = self.needsInputModeSwitchKey;
     [_contentView addSubview:_keyGrid];
 
     _expandedView = [[QPExpandedCandidatesView alloc] initWithFrame:CGRectZero];
@@ -239,6 +240,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)onThemeSettingChanged {
     if (_isDisappearing) return;
+    [self applyLayoutModePreference];
     [self updateThemeAndProxyTraits];
     [self refreshCandidateUI];
 }
@@ -250,6 +252,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _lastSpaceTime = 0;
     _needsUnmarkBeforeNextEdit = NO;
     _lastDeliveredRaw = nil;
+    _lastDeliveredT9Filter = nil;
     _contentView.hidden = NO;
     _heightConstraint.constant = [self preferredKeyboardHeight];
     [self syncPreferences];
@@ -267,6 +270,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _virtualCursor = 0;
     _lastSpaceTime = 0;
     _lastDeliveredRaw = nil;
+    _lastDeliveredT9Filter = nil;
     [_session discardPendingChoices];
     [_session purgeIdleState];
     if (scrubCandidateButtons) {
@@ -281,6 +285,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _hasCachedSecureProxy = NO;
     _needsUnmarkBeforeNextEdit = NO;
     _lastDeliveredRaw = nil;
+    _lastDeliveredT9Filter = nil;
     [_keyGrid cancelActiveInteractions];
     [self dismissCandidateActionMenu];
     [self collapseThemePicker];
@@ -376,6 +381,21 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 #pragma mark - Preferences & Proxy Inspection
 
+- (void)applyLayoutModePreference {
+    BOOL wantT9 = (QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key);
+    BOOL activeT9 = wantT9 && !_englishMode;
+    if (_session.t9Mode != activeT9) {
+        if (_session.raw.length) [self commitRawPreedit];
+        _session.t9Mode = activeT9;
+    }
+    if (_keyGrid) {
+        _keyGrid.t9Layout = wantT9;
+    }
+    if (_candidateBar) {
+        _candidateBar.t9Layout = wantT9;
+    }
+}
+
 - (void)syncPreferences {
     gSharedEngine.disableCorrections = !QPSharedConfig.correctionsEnabled;
     BOOL allowSmart = QPSharedConfig.smartRankingEnabled &&
@@ -383,6 +403,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     gSharedRanker.enabled = allowSmart;
     gSharedLearning.paused = QPSharedConfig.learningPaused;
     _session.predictionsEnabled = QPSharedConfig.predictionsEnabled;
+    [self applyLayoutModePreference];
 }
 
 - (BOOL)isSecureProxy {
@@ -414,7 +435,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (_themePickerView && !_themePickerView.hidden) {
         [self rebuildThemePickerCardsWithTheme:theme];
     }
-    _keyGrid.showsGlobeKey = NO;
+    _keyGrid.showsGlobeKey = self.needsInputModeSwitchKey;
 
     UIReturnKeyType rk = proxy.returnKeyType;
     NSString *rTitle = @"换行";
@@ -462,6 +483,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (_englishMode == english) return;
     if (_session.raw.length) [self commitRawPreedit];
     _englishMode = english;
+    _session.t9Mode = (!english && QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key);
     _keyGrid.englishMode = english;
     _candidateBar.englishMode = english;
     [self collapseThemePicker];
@@ -563,6 +585,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _lastSpaceTime = 0;
     _needsUnmarkBeforeNextEdit = NO;
     _lastDeliveredRaw = nil;
+    _lastDeliveredT9Filter = nil;
     [self clearMarkedAnchors];
     if (_hasMarkedText) {
         if (!docChanged) {
@@ -589,7 +612,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (NSString *)formattedInlinePreedit {
     if (!_session.raw.length) return @"";
-    if ([_session.raw hasPrefix:@";"]) return _session.preedit;
+    if (_session.t9Mode || [_session.raw hasPrefix:@";"]) return _session.preedit;
     NSString *pre = _session.preedit;
     // Separate already-picked Hanzi prefix from remaining pinyin syllables with clean spaces.
     NSUInteger hanEnd = 0;
@@ -638,6 +661,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         if (switched || retryFailed) {
             _virtualCursor = 0;
             _lastDeliveredRaw = nil;
+            _lastDeliveredT9Filter = nil;
             if (switched) {
                 _hasMarkedText = NO;
                 _needsUnmarkBeforeNextEdit = NO;
@@ -660,11 +684,13 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             [proxy unmarkText];
             _hasMarkedText = NO;
             _lastDeliveredRaw = nil;
+            _lastDeliveredT9Filter = nil;
         } @catch (NSException *e) {
             (void)e;
             _hasMarkedText = NO;
             _needsUnmarkBeforeNextEdit = YES;
             _lastDeliveredRaw = nil;
+            _lastDeliveredT9Filter = nil;
             orphanUnmarkFailed = YES;
         }
         [self clearMarkedAnchors];
@@ -709,10 +735,12 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             if (beforeDoc && errDoc && ![beforeDoc isEqual:errDoc]) {
                 _hasMarkedText = NO;
                 _lastDeliveredRaw = nil;
+                _lastDeliveredT9Filter = nil;
             }
             return NO;
         }
         _lastDeliveredRaw = nil;
+        _lastDeliveredT9Filter = nil;
         [self clearMarkedAnchors];
         @try {
             [proxy unmarkText];
@@ -740,6 +768,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         _hasMarkedText = NO;
         _needsUnmarkBeforeNextEdit = NO;
         _lastDeliveredRaw = nil;
+        _lastDeliveredT9Filter = nil;
         return NO;
     }
     return YES;
@@ -763,6 +792,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         if (!committed || switchedDuringCommit) {
             _virtualCursor = 0;
             _lastDeliveredRaw = nil;
+            _lastDeliveredT9Filter = nil;
             if (switchedDuringCommit) {
                 _hasMarkedText = NO;
                 _needsUnmarkBeforeNextEdit = NO;
@@ -778,6 +808,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             return NO;
         }
         _lastDeliveredRaw = nil;
+        _lastDeliveredT9Filter = nil;
         NSUInteger startLoc = _virtualCursor;
         _virtualCursor += commit.length;
         if (!secure && gSharedRanker.enabled) {
@@ -800,6 +831,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         _hasMarkedText = NO;
         _needsUnmarkBeforeNextEdit = NO;
         _lastDeliveredRaw = nil;
+        _lastDeliveredT9Filter = nil;
         _lastSpaceTime = 0;
         _lastDocumentID = nowDoc;
         [self clearMarkedAnchors];
@@ -831,6 +863,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             [proxy setMarkedText:pending selectedRange:NSMakeRange(pending.length, 0)];
             _hasMarkedText = YES;
             _lastDeliveredRaw = [_session.raw copy];
+            _lastDeliveredT9Filter = [_session.t9FilterSyllable copy];
             if (proxy.hasText || proxy.selectedText.length > 0) {
                 _proxyReportedMarkedPresence = YES;
             }
@@ -842,6 +875,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                 _hasMarkedText = NO;
                 _needsUnmarkBeforeNextEdit = NO;
                 _lastDeliveredRaw = nil;
+                _lastDeliveredT9Filter = nil;
                 _lastSpaceTime = 0;
                 _lastDocumentID = errDoc;
                 [self clearMarkedAnchors];
@@ -858,8 +892,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             } else {
                 [self clearMarkedAnchors];
             }
-            NSString *delivered = (_hasMarkedText && _lastDeliveredRaw.length) ? _lastDeliveredRaw : @"";
-            [_session restoreRaw:delivered];
+            BOOL canRestoreDelivered = (_hasMarkedText && _lastDeliveredRaw.length);
+            NSString *delivered = canRestoreDelivered ? _lastDeliveredRaw : @"";
+            NSString *deliveredFilter = canRestoreDelivered ? _lastDeliveredT9Filter : nil;
+            [_session restoreRaw:delivered t9Filter:deliveredFilter];
             _keyGrid.composing = (_session.raw.length > 0);
             if (!_session.raw.length) [self collapseExpandedCandidates];
             [self refreshCandidateUI];
@@ -876,9 +912,11 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             _needsUnmarkBeforeNextEdit = YES;
         }
         _lastDeliveredRaw = nil;
+        _lastDeliveredT9Filter = nil;
         [self clearMarkedAnchors];
     } else {
         _lastDeliveredRaw = nil;
+        _lastDeliveredT9Filter = nil;
     }
 
     _keyGrid.composing = (_session.raw.length > 0);
@@ -887,12 +925,21 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     return YES;
 }
 
+- (NSString *)fallbackLiteralForSession {
+    if (!_session.raw.length) return @"";
+    NSString *literal = (_session.t9Mode && ![_session.raw hasPrefix:@";"])
+                      ? [_session.preedit stringByReplacingOccurrencesOfString:@" " withString:@""]
+                      : ([_session.raw hasPrefix:@";xm"] ? [_session.raw substringFromIndex:3] : _session.raw);
+    if (!literal.length) literal = _session.preedit;
+    return literal ?: @"";
+}
+
 - (BOOL)commitRawPreedit {
     if (!_session.raw.length) return YES;
     if ([_session key:kVK_Return characters:@"\r" flags:0]) {
         return [self deliverSessionToProxy];
     }
-    NSString *raw = [_session.raw hasPrefix:@";xm"] ? [_session.raw substringFromIndex:3] : _session.raw;
+    NSString *raw = [self fallbackLiteralForSession];
     [_session clear];
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if (!proxy) return NO;
@@ -917,6 +964,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         [_session purgeIdleState];
     }
     _lastDeliveredRaw = nil;
+    _lastDeliveredT9Filter = nil;
     NSUUID *afterDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
     if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) {
         _hasMarkedText = NO;
@@ -935,8 +983,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (_englishMode) return @[];
     NSArray<Candidate *> *items = _session.items ?: @[];
     if (items.count || !_session.raw.length) return items;
-    NSString *literalText = [_session.raw hasPrefix:@";xm"] ? [_session.raw substringFromIndex:3] : _session.raw;
-    if (!literalText.length) literalText = _session.preedit;
+    NSString *literalText = [self fallbackLiteralForSession];
     if (!literalText.length) return @[];
     Candidate *literal = [Candidate new];
     literal.text = literalText;
@@ -965,8 +1012,15 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     }
     [_candidateBar updateWithCandidates:items predicting:_session.predicting preedit:_session.preedit];
     if (!_expandedView.hidden) {
-        if (items.count <= 1 || _session.predicting) [self collapseExpandedCandidates];
-        else [_expandedView reloadWithCandidates:items];
+        if (items.count <= 1 || _session.predicting) {
+            [self collapseExpandedCandidates];
+        } else if (_session.t9Mode && _session.t9Syllables.count > 0) {
+            [_expandedView reloadWithCandidates:items
+                                      syllables:_session.t9Syllables
+                               selectedSyllable:_session.t9FilterSyllable];
+        } else {
+            [_expandedView reloadWithCandidates:items syllables:nil selectedSyllable:nil];
+        }
     }
 }
 
@@ -1326,6 +1380,15 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [self selectCandidate:candidate atIndex:index];
 }
 
+- (void)expandedView:(QPExpandedCandidatesView *)view
+   didSelectSyllable:(nullable NSString *)syllable {
+    (void)view;
+    [UIDevice.currentDevice playInputClick];
+    if ([_session selectT9Syllable:syllable]) {
+        [self deliverSessionToProxy];
+    }
+}
+
 - (void)selectCandidate:(nullable Candidate *)expected atIndex:(NSUInteger)index {
     [UIDevice.currentDevice playInputClick];
     if (_session.items.count) {
@@ -1337,8 +1400,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         return;
     }
     if (_session.raw.length && index == 0) {
-        NSString *literal = [_session.raw hasPrefix:@";xm"] ? [_session.raw substringFromIndex:3] : _session.raw;
-        if (!literal.length) literal = _session.preedit;
+        NSString *literal = [self fallbackLiteralForSession];
         if (!expected || [expected.text isEqualToString:literal]) {
             [self commitRawPreedit];
         }
@@ -1360,7 +1422,13 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (_expandedView.hidden) {
         NSArray<Candidate *> *items = [self effectiveCandidates];
         if (items.count <= 1 || _session.predicting) return;
-        [_expandedView reloadWithCandidates:items];
+        if (_session.t9Mode && _session.t9Syllables.count > 0) {
+            [_expandedView reloadWithCandidates:items
+                                      syllables:_session.t9Syllables
+                               selectedSyllable:_session.t9FilterSyllable];
+        } else {
+            [_expandedView reloadWithCandidates:items syllables:nil selectedSyllable:nil];
+        }
         _expandedView.hidden = NO;
         _keyGrid.hidden = YES;
         _candidateBar.expanded = YES;
@@ -1440,6 +1508,133 @@ static void QPDrawMiniKeyboardKey(QPKeyboardTheme *theme,
     [label drawAtPoint:CGPointMake(CGRectGetMidX(f) - sz.width * 0.5,
                                    CGRectGetMidY(f) - sz.height * 0.5 + theme.keyLegendYOffset)
         withAttributes:attrs];
+}
+
+static void QPDrawMiniT9Key(QPKeyboardTheme *theme,
+                            CGRect f,
+                            NSString *number,
+                            NSString *label) {
+    UIColor *fg = theme.keyTextColor;
+    if (theme.isTextured) {
+        UIImage *img = theme.t9KeyImage ?: theme.letterKeyImage;
+        [QPKeyboardTheme drawSliceImage:img
+                                 inRect:CGRectInset(f, -0.8, -1.6)
+                              aspectFit:NO
+                            highlighted:NO
+                              lightTint:NO];
+    } else {
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:f cornerRadius:6.8];
+        [theme.letterKeyColor setFill];
+        [path fill];
+        [theme.keyBorderColor setStroke];
+        path.lineWidth = 0.8;
+        [path stroke];
+    }
+    UIFont *numFont = [theme fontOfSize:13.0 weight:UIFontWeightRegular];
+    NSDictionary *numAttrs = @{
+        NSFontAttributeName: numFont,
+        NSForegroundColorAttributeName: [fg colorWithAlphaComponent:0.86]
+    };
+    CGSize numSz = [number sizeWithAttributes:numAttrs];
+    BOOL cjk = (label.length > 0 && [label characterAtIndex:0] > 0x7F);
+    UIFont *lblFont = [theme fontOfSize:(cjk ? 19.5 : 21.0) weight:UIFontWeightSemibold];
+    NSDictionary *lblAttrs = @{NSFontAttributeName: lblFont, NSForegroundColorAttributeName: fg};
+    CGSize lblSz = [label sizeWithAttributes:lblAttrs];
+    CGFloat totalH = numSz.height + lblSz.height - 2.0;
+    CGFloat topY = CGRectGetMidY(f) - totalH * 0.5 + theme.keyLegendYOffset;
+    [number drawAtPoint:CGPointMake(CGRectGetMidX(f) - numSz.width * 0.5, topY) withAttributes:numAttrs];
+    [label drawAtPoint:CGPointMake(CGRectGetMidX(f) - lblSz.width * 0.5, topY + numSz.height - 2.0)
+        withAttributes:lblAttrs];
+}
+
+static UIImage *QPRenderMiniT9KeyboardPreview(NSString *identifier, BOOL dark) {
+    @autoreleasepool {
+        const CGFloat refW = 393.0;
+        const CGFloat refH = 306.0;
+        const CGFloat outW = 92.0;
+        const CGFloat outH = 71.5;
+
+        QPKeyboardTheme *theme = [QPKeyboardTheme themeWithIdentifier:identifier dark:dark];
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+        fmt.scale = 3.0;
+        fmt.opaque = YES;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(outW, outH)
+                                                                                   format:fmt];
+        return [renderer imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+            CGContextRef ctx = rctx.CGContext;
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextScaleCTM(ctx, outW / refW, outH / refH);
+
+            [theme.keyboardBackground setFill];
+            CGContextFillRect(ctx, CGRectMake(0, 0, refW, refH));
+            if (theme.backgroundImage) {
+                CGSize imgSz = theme.backgroundImage.size;
+                CGFloat sc = MAX(refW / MAX(1.0, imgSz.width), refH / MAX(1.0, imgSz.height));
+                CGFloat dw = imgSz.width * sc;
+                CGFloat dh = imgSz.height * sc;
+                [theme.backgroundImage drawInRect:CGRectMake((refW - dw) * 0.5, (refH - dh) * 0.5, dw, dh)];
+            }
+
+            CGRect barFrame = CGRectMake(6.0, 9.0, refW - 12.0, 40.0);
+            if (theme.candidateImage) {
+                [QPKeyboardTheme drawSliceImage:theme.candidateImage
+                                         inRect:CGRectInset(barFrame, -1.0, -1.5)
+                                      aspectFit:NO
+                                    highlighted:NO
+                                      lightTint:NO];
+            } else {
+                UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:barFrame cornerRadius:7.5];
+                [theme.candidateCardColor setFill];
+                [bp fill];
+                [theme.candidateCardBorderColor setStroke];
+                bp.lineWidth = 0.9;
+                [bp stroke];
+            }
+            NSString *sample = @"轻拼输入法";
+            NSDictionary *candAttrs = @{
+                NSFontAttributeName: [theme fontOfSize:20.5 weight:UIFontWeightSemibold],
+                NSForegroundColorAttributeName: theme.candidatePrimaryTextColor
+            };
+            CGSize candSz = [sample sizeWithAttributes:candAttrs];
+            [sample drawAtPoint:CGPointMake(CGRectGetMinX(barFrame) + 14.0,
+                                            CGRectGetMidY(barFrame) - candSz.height * 0.5)
+                 withAttributes:candAttrs];
+
+            CGFloat sidePad = 6.0, hGap = 4.0, vGap = 10.0, keyH = 51.0;
+            CGFloat sideW = 50.0;
+            CGFloat t9W = (refW - 2.0 * sidePad - 2.0 * sideW - 4.0 * hGap) / 3.0;
+            CGFloat y0 = 60.0;
+            NSArray<NSArray<NSString *> *> *t9Labels = @[
+                @[@"1", @"符号", @"2", @"ABC", @"3", @"DEF"],
+                @[@"4", @"GHI", @"5", @"JKL", @"6", @"MNO"],
+                @[@"7", @"PQRS", @"8", @"TUV", @"9", @"WXYZ"]
+            ];
+            NSArray<NSString *> *leftFn = @[@"分词", @"，", @"。"];
+            NSArray<NSString *> *rightFn = @[@"⌫", @"？", @"！"];
+            for (NSUInteger r = 0; r < 3; ++r) {
+                CGFloat yr = y0 + r * (keyH + vGap);
+                QPDrawMiniKeyboardKey(theme, CGRectMake(sidePad, yr, sideW, keyH), leftFn[r], YES, NO, NO);
+                for (NSUInteger c = 0; c < 3; ++c) {
+                    CGFloat xc = sidePad + sideW + hGap + c * (t9W + hGap);
+                    QPDrawMiniT9Key(theme, CGRectMake(xc, yr, t9W, keyH),
+                                    t9Labels[r][c * 2], t9Labels[r][c * 2 + 1]);
+                }
+                QPDrawMiniKeyboardKey(theme, CGRectMake(refW - sidePad - sideW, yr, sideW, keyH), rightFn[r], YES, NO, NO);
+            }
+
+            CGFloat y3 = y0 + 3.0 * (keyH + vGap);
+            CGFloat modeW = 57.0, langW = 57.0, retW = 86.0;
+            CGFloat curX = sidePad;
+            QPDrawMiniKeyboardKey(theme, CGRectMake(curX, y3, modeW, keyH), @"123", YES, NO, NO);
+            curX += modeW + hGap;
+            CGFloat spaceW = refW - curX - (langW + hGap + retW + sidePad) - hGap;
+            QPDrawMiniKeyboardKey(theme, CGRectMake(curX, y3, spaceW, keyH), @"选词", NO, YES, NO);
+            curX += spaceW + hGap;
+            QPDrawMiniKeyboardKey(theme, CGRectMake(curX, y3, langW, keyH), @"中/英", YES, NO, NO);
+            curX += langW + hGap;
+            QPDrawMiniKeyboardKey(theme, CGRectMake(curX, y3, refW - sidePad - curX, keyH), @"确认", NO, NO, YES);
+        }];
+    }
 }
 
 // Generates a crisp @3x scaled-down full-keyboard miniature preview (393x306 -> 92x71.5pt = 276x215px)
@@ -1550,6 +1745,27 @@ static UIImage *QPRenderMiniFullKeyboardPreview(NSString *identifier, BOOL dark)
     }
 }
 
+- (void)candidateBarDidToggleLayoutMode:(QPCandidateBarView *)bar {
+    (void)bar;
+    [self keyGridPlayFeedback:_keyGrid isModifier:YES];
+    [self dismissCandidateActionMenu];
+    QPKeyboardLayoutMode nextMode = (QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key)
+                                  ? QPKeyboardLayout26Key
+                                  : QPKeyboardLayout9Key;
+    if (nextMode == QPKeyboardLayout9Key && _englishMode && !_proxyForcedEnglish) {
+        _englishMode = NO;
+        _keyGrid.englishMode = NO;
+        _candidateBar.englishMode = NO;
+    }
+    QPSharedConfig.keyboardLayoutMode = nextMode;
+    [self applyLayoutModePreference];
+    if (_themePickerView && !_themePickerView.hidden) {
+        [self rebuildThemePickerCardsWithTheme:_keyGrid.theme];
+    }
+    [self refreshCandidateUI];
+    [self showToast:(nextMode == QPKeyboardLayout9Key) ? @"已切换「九宫格」" : @"已切换「26 键」"];
+}
+
 - (void)candidateBarDidToggleThemePicker:(QPCandidateBarView *)bar {
     (void)bar;
     [UIDevice.currentDevice playInputClick];
@@ -1585,13 +1801,15 @@ static UIImage *QPRenderMiniFullKeyboardPreview(NSString *identifier, BOOL dark)
 
     NSArray<NSString *> *ids = [QPKeyboardTheme availableThemeIdentifiers];
     NSString *activeID = QPSharedConfig.themeIdentifier;
+    BOOL isT9Mode = (QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key);
     BOOL sysDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ||
                    (self.textDocumentProxy.keyboardAppearance == UIKeyboardAppearanceDark);
 
-    // Pre-render 7 compact @3x full-keyboard miniature thumbnails (~0.21 MiB each), then restore active theme cache.
+    // Pre-render 7 compact @3x miniature thumbnails (~0.21 MiB each), then restore active theme cache.
     NSMutableArray<UIImage *> *thumbs = [NSMutableArray arrayWithCapacity:ids.count];
     for (NSString *tid in ids) {
-        UIImage *img = QPRenderMiniFullKeyboardPreview(tid, sysDark);
+        UIImage *img = isT9Mode ? QPRenderMiniT9KeyboardPreview(tid, sysDark)
+                                : QPRenderMiniFullKeyboardPreview(tid, sysDark);
         [thumbs addObject:img ?: [UIImage new]];
     }
     [QPKeyboardTheme purgeMemoryCache];
@@ -1816,7 +2034,8 @@ didLongPressCandidate:(nullable Candidate *)candidate
     NSString *word = _session.items[idx].text;
     if ([_session manage:(NSInteger)idx action:WordPin]) {
         [self showToast:[NSString stringWithFormat:@"已置顶「%@」", word]];
-        [self refreshCandidateUI];
+        if (_hasMarkedText) [self deliverSessionToProxy];
+        else [self refreshCandidateUI];
     }
 }
 
@@ -1827,7 +2046,8 @@ didLongPressCandidate:(nullable Candidate *)candidate
     NSString *word = _session.items[idx].text;
     if ([_session manage:(NSInteger)idx action:WordForget]) {
         [self showToast:[NSString stringWithFormat:@"已移除「%@」", word]];
-        [self refreshCandidateUI];
+        if (_hasMarkedText) [self deliverSessionToProxy];
+        else [self refreshCandidateUI];
     }
 }
 

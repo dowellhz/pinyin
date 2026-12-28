@@ -7,6 +7,11 @@ FOUNDATION_EXPORT NSString *const QPAppGroupIdentifier;
 FOUNDATION_EXPORT NSString *const QPThemeDidChangeNotification;
 FOUNDATION_EXPORT NSString *const QPDarwinThemeChangedNotification;
 
+typedef NS_ENUM(NSInteger, QPKeyboardLayoutMode) {
+    QPKeyboardLayout26Key = 0,
+    QPKeyboardLayout9Key = 1
+};
+
 @interface QPSharedConfig : NSObject
 @property(class, nonatomic, readonly) NSUserDefaults *sharedDefaults;
 @property(class, nonatomic) BOOL smartRankingEnabled;
@@ -16,6 +21,7 @@ FOUNDATION_EXPORT NSString *const QPDarwinThemeChangedNotification;
 @property(class, nonatomic) BOOL learningPaused;
 @property(class, nonatomic) BOOL predictionsEnabled;
 @property(class, nonatomic, copy) NSString *themeIdentifier;
+@property(class, nonatomic) QPKeyboardLayoutMode keyboardLayoutMode;
 
 + (nullable LearnedWords *)openLearnedStore;
 + (nullable NSURL *)learnedDatabaseURL;

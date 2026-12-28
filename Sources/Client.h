@@ -11,4 +11,5 @@
 - (BOOL)deliverTo:(id<IMKTextInput>)client;
 - (void)finishIn:(id<IMKTextInput>)client;
 - (void)finishIn:(id<IMKTextInput>)client secure:(BOOL)secure;
+- (void)finishIn:(id<IMKTextInput>)client secure:(BOOL)secure verifyMark:(BOOL)verifyMark;
 @end

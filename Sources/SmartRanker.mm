@@ -621,6 +621,102 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
     return list;
 }
 
+#if TARGET_OS_IOS
+static BOOL isT9Key(NSString *key) {
+    if (!key.length || key.length > MaxInput * 2) return NO;
+    BOOL hasDigit = NO;
+    NSUInteger count = 0;
+    for (NSUInteger i = 0; i < key.length; ++i) {
+        unichar ch = [key characterAtIndex:i];
+        if (ch >= '2' && ch <= '9') {
+            hasDigit = YES;
+            if (++count > MaxInput) return NO;
+        } else if (ch >= 'a' && ch <= 'z') {
+            if (++count > MaxInput) return NO;
+        } else if (ch != '\'') {
+            return NO;
+        }
+    }
+    return hasDigit;
+}
+
+static NSArray<Candidate *> *rerankT9(LocalRank *model, NSString *context,
+                                      NSString *key, NSArray<Candidate *> *list, BOOL *strong) {
+    if (strong) *strong = NO;
+    if (list.count < 2) return list;
+    const BOOL topIsExact = !list.firstObject.composedInitials;
+    NSMutableArray<Candidate *> *pooled = [NSMutableArray arrayWithCapacity:14];
+    NSMutableArray<NSString *> *words = [NSMutableArray arrayWithCapacity:14];
+    NSUInteger budget = 112 - MIN(context.length, 64u) / 2;
+    for (Candidate *c in list) {
+        if (pooled.count >= 14) break;
+        if (c.consumed != key.length || !han(c.text) || c.text.length < 1 || c.text.length > 24) continue;
+        if (topIsExact && c.composedInitials) continue;
+        NSUInteger shared = 0;
+        for (NSString *prior in words) {
+            NSUInteger lim = MIN(c.text.length, prior.length);
+            NSUInteger i = 0;
+            while (i + 1 < lim && [c.text characterAtIndex:i] == [prior characterAtIndex:i]) ++i;
+            shared = MAX(shared, i);
+        }
+        NSUInteger extra = (c.text.length > shared + 1) ? (c.text.length - 1 - shared) : 0;
+        if (pooled.count > 0 && extra > budget) continue;
+        if (pooled.count > 0) budget -= extra;
+        [pooled addObject:c];
+        [words addObject:c.text];
+    }
+    if (pooled.count < 2) return list;
+
+    NSArray<NSNumber *> *scores = nil;
+#ifdef QP_NATIVE_ONLY
+    const BOOL useEos = model.network && !model.network->joint && qp_native::v1EosBeta() > 0.0 &&
+                        (context.length > 0 || pooled[0].text.length >= 2);
+    scores = [model scores:words context:context key:nil includeEos:useEos];
+#else
+    scores = [model scores:words context:context];
+#endif
+    if (scores.count != pooled.count) return list;
+
+    const double effLen = std::clamp<double>(pooled[0].text.length, 2.0, 10.0);
+    const int baseCost = pooled[0].lexicalCost;
+    const double lexWeight = context.length > 0 ? 0.0004 : 0.0085;
+    const BOOL protectShortTop = (!context.length && pooled[0].text.length <= 2 && !pooled[0].composedInitials);
+
+    std::vector<std::pair<double, NSUInteger>> order;
+    order.reserve(pooled.count);
+    double top0Score = 0.0;
+    for (NSUInteger i = 0; i < pooled.count; ++i) {
+        double lexExcess = std::max(0.0, (double)(pooled[i].lexicalCost - baseCost));
+        double abbrPen = (pooled[i].composedInitials && !pooled[0].composedInitials) ? 1.35 : 0.0;
+        double val = scores[i].doubleValue * effLen - lexExcess * lexWeight - abbrPen;
+        if (i == 0) {
+            if (protectShortTop) val += (baseCost <= 760 ? 0.90 : 0.48);
+            top0Score = val;
+        }
+        order.push_back({val, i});
+    }
+    std::stable_sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
+        return a.first > b.first;
+    });
+    if (order[0].second == 0 && order[1].second == 1) {
+        // Still apply full neural ordering to slots 1..K for the candidate bar & expanded panel.
+    }
+    if (strong && context.length > 0 && order[0].second != 0 && (order[0].first - top0Score) >= 1.1) {
+        *strong = YES;
+    }
+
+    NSMutableSet<Candidate *> *pooledSet = [NSMutableSet setWithArray:pooled];
+    NSMutableArray<Candidate *> *result = [NSMutableArray arrayWithCapacity:list.count];
+    for (const auto &entry : order) {
+        [result addObject:pooled[entry.second]];
+    }
+    for (Candidate *c in list) {
+        if (![pooledSet containsObject:c]) [result addObject:c];
+    }
+    return result;
+}
+#endif
+
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
                                     NSString *key, NSArray<Candidate *> *list, BOOL *strongContext
 #ifdef QP_NATIVE_ONLY
@@ -872,37 +968,51 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     if (!_enabled || !key.length || items.firstObject.modelName || items.firstObject.customWord) return items;
     if (_started) [self resetIdleTimer];
     else [self warmUp];
-    BOOL ordinary=items.count>=2 && items.firstObject.consumed==key.length && han(items.firstObject.text);
-    if (!items.firstObject.sentencePrefixLength) {
-        BOOL twoCharCorrectedModern = NO;
-#ifdef QP_NATIVE_ONLY
-        twoCharCorrectedModern = !context.length && items.firstObject.corrected &&
-                                 items.firstObject.text.length == 2 &&
-                                 !items.firstObject.personalName && !items.firstObject.composedInitials &&
-                                 key.length >= 3 && key.length <= 12;
+    BOOL t9 = NO;
+#if TARGET_OS_IOS
+    t9 = isT9Key(key);
 #endif
-        // With no context, only equal-length initial sequences (or a corrected 2-char check) reach
-        // the scorer below. A full direct word already has its lexical rank.
-        if (key.length>24 || (!context.length && !twoCharCorrectedModern &&
-            (key.length<4 || key.length>8 || items.firstObject.text.length!=key.length ||
-             items.firstObject.personalName))) ordinary=NO;
+    BOOL ordinary = NO;
+    BOOL variants = NO;
+#if TARGET_OS_IOS
+    if (t9) {
+        ordinary = items.count >= 2 && items.firstObject.consumed == key.length &&
+                   han(items.firstObject.text) && (context.length > 0 || key.length >= 3);
+    } else
+#endif
+    {
+        ordinary=items.count>=2 && items.firstObject.consumed==key.length && han(items.firstObject.text);
+        if (!items.firstObject.sentencePrefixLength) {
+            BOOL twoCharCorrectedModern = NO;
+#ifdef QP_NATIVE_ONLY
+            twoCharCorrectedModern = !context.length && items.firstObject.corrected &&
+                                     items.firstObject.text.length == 2 &&
+                                     !items.firstObject.personalName && !items.firstObject.composedInitials &&
+                                     key.length >= 3 && key.length <= 12;
+#endif
+            // With no context, only equal-length initial sequences (or a corrected 2-char check) reach
+            // the scorer below. A full direct word already has its lexical rank.
+            if (key.length>24 || (!context.length && !twoCharCorrectedModern &&
+                (key.length<4 || key.length>8 || items.firstObject.text.length!=key.length ||
+                 items.firstObject.personalName))) ordinary=NO;
+        }
+        BOOL interiorShortAscii = NO;
+#ifdef QP_NATIVE_ONLY
+        interiorShortAscii = items.firstObject.consumed==key.length && !items.firstObject.rawLetters &&
+                             qp_variant::hasAccidentalInteriorAscii(items.firstObject.text);
+#endif
+        variants=self.supportsVariants && key.length>=3 && key.length<=42 &&
+            !items.firstObject.personalName && (items.firstObject.consumed!=key.length ||
+            items.firstObject.rawLetters || interiorShortAscii ||
+            (items.firstObject.text.length<=10 && han(items.firstObject.text)));
     }
-    BOOL interiorShortAscii = NO;
-#ifdef QP_NATIVE_ONLY
-    interiorShortAscii = items.firstObject.consumed==key.length && !items.firstObject.rawLetters &&
-                         qp_variant::hasAccidentalInteriorAscii(items.firstObject.text);
-#endif
-    BOOL variants=self.supportsVariants && key.length>=3 && key.length<=42 &&
-        !items.firstObject.personalName && (items.firstObject.consumed!=key.length ||
-        items.firstObject.rawLetters || interiorShortAscii ||
-        (items.firstObject.text.length<=10 && han(items.firstObject.text)));
-    if (!self.ready || (!ordinary && !variants) || key.length>MaxInput ||
-        [key rangeOfCharacterFromSet:NSCharacterSet.lowercaseLetterCharacterSet.invertedSet].location!=NSNotFound)
+    if (!self.ready || (!ordinary && !variants) || (!t9 && key.length>MaxInput) ||
+        (!t9 && [key rangeOfCharacterFromSet:NSCharacterSet.lowercaseLetterCharacterSet.invertedSet].location!=NSNotFound))
         return items;
     // One synchronous waiter. The live panel may request the latest spelling
     // behind a cancelled lookup. All work still runs on a single serial queue.
     BOOL acquired=!dispatch_semaphore_wait(_gate,DISPATCH_TIME_NOW);
-    BOOL late=variants && state!=nil && state.lateRanking!=nil;
+    BOOL late=(variants || t9) && state!=nil && state.lateRanking!=nil;
     if (!acquired && !late) return items;
     dispatch_time_t deadline=[self rankingDeadline];
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
@@ -943,9 +1053,23 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         }
 #endif
 #ifdef QP_NATIVE_ONLY
-        NSArray<Candidate *> *localResult=run ? rerank(self->_fragments,self->_model,context,key,items,&localStrong,self->_channel.get()) : items;
+#if TARGET_OS_IOS
+        NSArray<Candidate *> *localResult = !run ? items
+            : (t9 ? rerankT9(self->_model,context,key,items,&localStrong)
+                  : rerank(self->_fragments,self->_model,context,key,items,&localStrong,self->_channel.get()));
 #else
-        NSArray<Candidate *> *localResult=run ? rerank(self->_fragments,self->_model,context,key,items,&localStrong) : items;
+        NSArray<Candidate *> *localResult = !run ? items
+            : rerank(self->_fragments,self->_model,context,key,items,&localStrong,self->_channel.get());
+#endif
+#else
+#if TARGET_OS_IOS
+        NSArray<Candidate *> *localResult = !run ? items
+            : (t9 ? rerankT9(self->_model,context,key,items,&localStrong)
+                  : rerank(self->_fragments,self->_model,context,key,items,&localStrong));
+#else
+        NSArray<Candidate *> *localResult = !run ? items
+            : rerank(self->_fragments,self->_model,context,key,items,&localStrong);
+#endif
 #endif
 #ifdef QP_NATIVE_ONLY
         if (ranked) {

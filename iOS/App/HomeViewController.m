@@ -99,6 +99,132 @@ static void QPDrawPreviewKey(QPKeyboardTheme *theme,
         withAttributes:attrs];
 }
 
+static void QPDrawPreviewT9Key(QPKeyboardTheme *theme,
+                               CGRect f,
+                               NSString *number,
+                               NSString *label) {
+    UIColor *fg = theme.keyTextColor;
+    if (theme.isTextured) {
+        UIImage *img = theme.t9KeyImage ?: theme.letterKeyImage;
+        [QPKeyboardTheme drawSliceImage:img
+                                 inRect:CGRectInset(f, -0.8, -1.6)
+                              aspectFit:NO
+                            highlighted:NO
+                              lightTint:NO];
+    } else {
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:f cornerRadius:6.8];
+        [theme.letterKeyColor setFill];
+        [path fill];
+        [theme.keyBorderColor setStroke];
+        path.lineWidth = 0.6;
+        [path stroke];
+    }
+    UIFont *numFont = [theme fontOfSize:11.8 weight:UIFontWeightRegular];
+    NSDictionary *numAttrs = @{
+        NSFontAttributeName: numFont,
+        NSForegroundColorAttributeName: [fg colorWithAlphaComponent:0.86]
+    };
+    CGSize numSz = [number sizeWithAttributes:numAttrs];
+    BOOL cjk = (label.length > 0 && [label characterAtIndex:0] > 0x7F);
+    UIFont *lblFont = [theme fontOfSize:(cjk ? 18.0 : 19.2) weight:(cjk ? UIFontWeightRegular : UIFontWeightMedium)];
+    NSMutableDictionary *lblAttrs = [NSMutableDictionary dictionaryWithDictionary:@{
+        NSFontAttributeName: lblFont,
+        NSForegroundColorAttributeName: fg
+    }];
+    if (!cjk) lblAttrs[NSKernAttributeName] = @0.65;
+    CGSize lblSz = [label sizeWithAttributes:lblAttrs];
+    CGFloat totalH = numSz.height + lblSz.height - 1.5;
+    CGFloat topY = CGRectGetMidY(f) - totalH * 0.5 + theme.keyLegendYOffset - 0.5;
+    [number drawAtPoint:CGPointMake(CGRectGetMidX(f) - numSz.width * 0.5, topY) withAttributes:numAttrs];
+    [label drawAtPoint:CGPointMake(CGRectGetMidX(f) - lblSz.width * 0.5, topY + numSz.height - 1.5)
+        withAttributes:lblAttrs];
+}
+
+static UIImage *QPRenderT9ThemePreviewImage(NSString *identifier, BOOL dark) {
+    @autoreleasepool {
+        const CGFloat refW = 393.0;
+        const CGFloat refH = 260.0;
+        const CGFloat outW = 196.5;
+        const CGFloat outH = 130.0;
+
+        QPKeyboardTheme *theme = [QPKeyboardTheme themeWithIdentifier:identifier dark:dark];
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+        fmt.scale = 2.0;
+        fmt.opaque = YES;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(outW, outH)
+                                                                                   format:fmt];
+        return [renderer imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+            CGContextRef ctx = rctx.CGContext;
+            CGContextScaleCTM(ctx, outW / refW, outH / refH);
+
+            [theme.keyboardBackground setFill];
+            CGContextFillRect(ctx, CGRectMake(0, 0, refW, refH));
+            if (theme.backgroundImage) {
+                CGSize imgSz = theme.backgroundImage.size;
+                CGFloat sc = MAX(refW / MAX(1.0, imgSz.width), refH / MAX(1.0, imgSz.height));
+                CGFloat dw = imgSz.width * sc;
+                CGFloat dh = imgSz.height * sc;
+                [theme.backgroundImage drawInRect:CGRectMake((refW - dw) * 0.5, (refH - dh) * 0.5, dw, dh)];
+            }
+
+            // Candidate bar (exact layout.json: x:4, y:4, w:385, h:36)
+            CGRect barFrame = CGRectMake(4.0, 4.0, refW - 8.0, 36.0);
+            if (theme.candidateImage) {
+                [QPKeyboardTheme drawSliceImage:theme.candidateImage
+                                         inRect:CGRectInset(barFrame, -1.0, -1.5)
+                                      aspectFit:NO
+                                    highlighted:NO
+                                      lightTint:NO];
+            } else {
+                UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:barFrame cornerRadius:6.5];
+                [theme.candidateCardColor setFill];
+                [bp fill];
+                [theme.candidateCardBorderColor setStroke];
+                bp.lineWidth = 0.6;
+                [bp stroke];
+            }
+            NSString *sample = @"请帮我检查一下";
+            UIFont *candFont = [theme fontOfSize:18.0 weight:UIFontWeightMedium];
+            NSDictionary *candAttrs = @{
+                NSFontAttributeName: candFont,
+                NSForegroundColorAttributeName: theme.candidatePrimaryTextColor
+            };
+            CGSize candSz = [sample sizeWithAttributes:candAttrs];
+            [sample drawAtPoint:CGPointMake(CGRectGetMinX(barFrame) + 14.0,
+                                            CGRectGetMidY(barFrame) - candSz.height * 0.5)
+                 withAttributes:candAttrs];
+
+            // 4 T9 key rows (exact layout.json: y = 47, 101, 155, 209; h = 48; sideW = 50; t9W = 91; gap = 3)
+            CGFloat sidePad = 4.0, hGap = 3.0, rowStep = 54.0, keyH = 48.0;
+            CGFloat sideW = 50.0, t9W = 91.0;
+            CGFloat y0 = 47.0;
+            NSArray<NSArray<NSString *> *> *t9Labels = @[
+                @[@"1", @"符号", @"2", @"ABC", @"3", @"DEF"],
+                @[@"4", @"GHI", @"5", @"JKL", @"6", @"MNO"],
+                @[@"7", @"PQRS", @"8", @"TUV", @"9", @"WXYZ"]
+            ];
+            NSArray<NSString *> *leftFn = @[@"分词", @"，", @"。"];
+            NSArray<NSString *> *rightFn = @[@"⌫", @"？", @"！"];
+            for (NSUInteger r = 0; r < 3; ++r) {
+                CGFloat yr = y0 + r * rowStep;
+                QPDrawPreviewKey(theme, CGRectMake(sidePad, yr, sideW, keyH), leftFn[r], YES, NO, NO);
+                for (NSUInteger c = 0; c < 3; ++c) {
+                    CGFloat xc = sidePad + sideW + hGap + c * (t9W + hGap);
+                    QPDrawPreviewT9Key(theme, CGRectMake(xc, yr, t9W, keyH),
+                                       t9Labels[r][c * 2], t9Labels[r][c * 2 + 1]);
+                }
+                QPDrawPreviewKey(theme, CGRectMake(refW - sidePad - sideW, yr, sideW, keyH), rightFn[r], YES, NO, NO);
+            }
+
+            CGFloat y3 = y0 + 3.0 * rowStep;
+            QPDrawPreviewKey(theme, CGRectMake(4.0, y3, 57.0, keyH), @"123", YES, NO, NO);
+            QPDrawPreviewKey(theme, CGRectMake(64.0, y3, 176.0, keyH), @"选词", NO, YES, NO);
+            QPDrawPreviewKey(theme, CGRectMake(243.0, y3, 57.0, keyH), @"中/英", YES, NO, NO);
+            QPDrawPreviewKey(theme, CGRectMake(303.0, y3, 86.0, keyH), @"确认", NO, NO, YES);
+        }];
+    }
+}
+
 static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     @autoreleasepool {
         const CGFloat refW = 393.0;
@@ -616,10 +742,13 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     UITextField *_trialField;
     UIView *_statusDot;
     UILabel *_statusLbl;
+    UIButton *_layout26Btn;
+    UIButton *_layout9Btn;
     UIScrollView *_themeStrip;
     UILabel *_currentThemeValueLbl;
     NSMutableArray<QPThemeCardControl *> *_themeCards;
     NSMutableDictionary<NSString *, UIImage *> *_previewCache;
+    QPKeyboardLayoutMode _displayedLayoutMode;
     BOOL _keyboardEnabled;
     BOOL _rebuildingLayout;
     CGFloat _lastLaidOutWidth;
@@ -649,12 +778,16 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
 
 - (UIImage *)previewImageForTheme:(NSString *)identifier dark:(BOOL)dark {
     if (!_previewCache) _previewCache = [NSMutableDictionary dictionary];
-    NSString *cacheKey = [identifier isEqualToString:@"default"]
-                       ? (dark ? @"default:dark" : @"default:light")
-                       : identifier;
+    BOOL isT9 = (QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key);
+    NSString *modeTag = isT9 ? @"t9" : @"26";
+    NSString *baseKey = [identifier isEqualToString:@"default"]
+                      ? (dark ? @"default:dark" : @"default:light")
+                      : identifier;
+    NSString *cacheKey = [NSString stringWithFormat:@"%@:%@", modeTag, baseKey];
     UIImage *cached = _previewCache[cacheKey];
     if (cached) return cached;
-    UIImage *rendered = QPRenderThemePreviewImage(identifier, dark);
+    UIImage *rendered = isT9 ? QPRenderT9ThemePreviewImage(identifier, dark)
+                             : QPRenderThemePreviewImage(identifier, dark);
     if (rendered) _previewCache[cacheKey] = rendered;
     return rendered;
 }
@@ -907,8 +1040,42 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
 
 #pragma mark - Theme Selection Strip
 
+- (void)applyLayoutSegmentVisuals {
+    BOOL isT9 = (QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key);
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UIColor *activeBg = [self surfaceColor];
+    UIColor *activeText = [self primaryTextColor];
+    UIColor *idleText = [self secondaryTextColor];
+    UIColor *border = dark ? [UIColor colorWithWhite:1.0 alpha:0.12]
+                           : [UIColor colorWithWhite:0.0 alpha:0.10];
+
+    NSArray<UIButton *> *btns = (_layout26Btn && _layout9Btn) ? @[_layout26Btn, _layout9Btn] : @[];
+    for (NSUInteger i = 0; i < btns.count; ++i) {
+        UIButton *b = btns[i];
+        BOOL sel = (i == 1) ? isT9 : !isT9;
+        b.backgroundColor = sel ? activeBg : UIColor.clearColor;
+        [b setTitleColor:(sel ? activeText : idleText) forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:b.titleLabel.font.pointSize
+                                              weight:(sel ? UIFontWeightSemibold : UIFontWeightRegular)];
+        b.layer.borderWidth = sel ? 0.6 : 0.0;
+        b.layer.borderColor = sel ? border.CGColor : UIColor.clearColor.CGColor;
+        b.accessibilityTraits = UIAccessibilityTraitButton | (sel ? UIAccessibilityTraitSelected : 0);
+    }
+    if (_trialField) {
+        NSString *ph = isT9 ? @"点此试用，九宫格输入 7295299" : @"点此试用，输入 qbwjcyx";
+        _trialField.attributedPlaceholder = [[NSAttributedString alloc]
+            initWithString:ph
+                attributes:@{NSForegroundColorAttributeName: [self placeholderColor]}];
+    }
+}
+
 - (void)refreshThemeCardSelectionInPlace:(BOOL)scrollToActive {
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    QPKeyboardLayoutMode curMode = QPSharedConfig.keyboardLayoutMode;
+    BOOL modeChanged = (curMode != _displayedLayoutMode);
+    _displayedLayoutMode = curMode;
+    [self applyLayoutSegmentVisuals];
+
     NSString *currentID = QPSharedConfig.themeIdentifier;
     _currentThemeValueLbl.text = [NSString stringWithFormat:@"%@ · 全部",
                                   [QPKeyboardTheme displayNameForIdentifier:currentID]];
@@ -916,8 +1083,8 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
     QPThemeCardControl *activeCard = nil;
     for (QPThemeCardControl *card in _themeCards) {
         card.activeTheme = [card.themeIdentifier isEqualToString:currentID];
-        if ([card.themeIdentifier isEqualToString:@"default"]) {
-            [card updatePreviewImage:[self previewImageForTheme:@"default" dark:dark]];
+        if (modeChanged || [card.themeIdentifier isEqualToString:@"default"]) {
+            [card updatePreviewImage:[self previewImageForTheme:card.themeIdentifier dark:dark]];
         }
         [card applySelectionStyleForDark:dark
                             primaryColor:[self primaryTextColor]
@@ -925,6 +1092,9 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
                             surfaceColor:[self surfaceColor]
                              borderColor:[self cardBorderColor]];
         if (card.activeTheme) activeCard = card;
+    }
+    if (modeChanged) {
+        (void)[QPKeyboardTheme currentThemeForDark:dark];
     }
     if (scrollToActive && activeCard && _themeStrip.bounds.size.width > 40.0) {
         [_themeStrip layoutIfNeeded];
@@ -1054,9 +1224,81 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
             attributes:@{NSForegroundColorAttributeName: [self placeholderColor]}];
     [trialCard addSubview:_trialField];
 
-    // 3. Standalone Keyboard Settings Row
+    // 3. Standalone Keyboard Settings Row + Keyboard Layout Selector Row ('26 键' / '九宫格')
     UIView *kbdSetRow = [self makeChevronRowWithTitle:@"键盘设置" action:@selector(openSystemSettings) scale:s];
     [_container addSubview:kbdSetRow];
+
+    UIView *layoutRow = [[UIView alloc] initWithFrame:CGRectZero];
+    layoutRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [_container addSubview:layoutRow];
+
+    UILabel *layoutLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    layoutLbl.text = @"键盘布局";
+    layoutLbl.font = [UIFont systemFontOfSize:round(17.2 * s * 2.0) * 0.5 weight:UIFontWeightRegular];
+    layoutLbl.textColor = [self primaryTextColor];
+    layoutLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    [layoutRow addSubview:layoutLbl];
+
+    UIView *segTrack = [[UIView alloc] initWithFrame:CGRectZero];
+    segTrack.backgroundColor = QPDualColor(0xE3E2DE, 0x252525);
+    segTrack.layer.cornerRadius = round(8.0 * s);
+    segTrack.layer.cornerCurve = kCACornerCurveContinuous;
+    segTrack.translatesAutoresizingMaskIntoConstraints = NO;
+    [layoutRow addSubview:segTrack];
+
+    CGFloat segBtnW = round(68.0 * s);
+    CGFloat segBtnH = round(27.0 * s);
+    CGFloat segFontPt = round(13.8 * s * 2.0) * 0.5;
+
+    UIButton *btn26 = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn26.tag = 0;
+    btn26.accessibilityIdentifier = @"LayoutMode26Button";
+    [btn26 setTitle:@"26 键" forState:UIControlStateNormal];
+    btn26.titleLabel.font = [UIFont systemFontOfSize:segFontPt weight:UIFontWeightMedium];
+    btn26.layer.cornerRadius = round(6.5 * s);
+    btn26.layer.cornerCurve = kCACornerCurveContinuous;
+    btn26.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn26 addTarget:self action:@selector(onLayoutModeTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [segTrack addSubview:btn26];
+    _layout26Btn = btn26;
+
+    UIButton *btn9 = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn9.tag = 1;
+    btn9.accessibilityIdentifier = @"LayoutMode9Button";
+    [btn9 setTitle:@"九宫格" forState:UIControlStateNormal];
+    btn9.titleLabel.font = [UIFont systemFontOfSize:segFontPt weight:UIFontWeightMedium];
+    btn9.layer.cornerRadius = round(6.5 * s);
+    btn9.layer.cornerCurve = kCACornerCurveContinuous;
+    btn9.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn9 addTarget:self action:@selector(onLayoutModeTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [segTrack addSubview:btn9];
+    _layout9Btn = btn9;
+
+    UIView *layoutDiv = [self makeHairlineDivider];
+    [layoutRow addSubview:layoutDiv];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [layoutRow.heightAnchor constraintEqualToConstant:round(49.0 * s)],
+        [layoutLbl.leadingAnchor constraintEqualToAnchor:layoutRow.leadingAnchor constant:padX],
+        [layoutLbl.centerYAnchor constraintEqualToAnchor:layoutRow.centerYAnchor],
+        [segTrack.trailingAnchor constraintEqualToAnchor:layoutRow.trailingAnchor constant:-padX],
+        [segTrack.centerYAnchor constraintEqualToAnchor:layoutRow.centerYAnchor],
+        [segTrack.widthAnchor constraintEqualToConstant:segBtnW * 2.0 + 4.0],
+        [segTrack.heightAnchor constraintEqualToConstant:segBtnH + 4.0],
+        [btn26.leadingAnchor constraintEqualToAnchor:segTrack.leadingAnchor constant:2.0],
+        [btn26.centerYAnchor constraintEqualToAnchor:segTrack.centerYAnchor],
+        [btn26.widthAnchor constraintEqualToConstant:segBtnW],
+        [btn26.heightAnchor constraintEqualToConstant:segBtnH],
+        [btn9.trailingAnchor constraintEqualToAnchor:segTrack.trailingAnchor constant:-2.0],
+        [btn9.centerYAnchor constraintEqualToAnchor:segTrack.centerYAnchor],
+        [btn9.widthAnchor constraintEqualToConstant:segBtnW],
+        [btn9.heightAnchor constraintEqualToConstant:segBtnH],
+        [layoutDiv.leadingAnchor constraintEqualToAnchor:layoutRow.leadingAnchor constant:padX],
+        [layoutDiv.trailingAnchor constraintEqualToAnchor:layoutRow.trailingAnchor constant:-padX],
+        [layoutDiv.bottomAnchor constraintEqualToAnchor:layoutRow.bottomAnchor]
+    ]];
+    _displayedLayoutMode = QPSharedConfig.keyboardLayoutMode;
+    [self applyLayoutSegmentVisuals];
 
     // 4. Keyboard Theme Section ('键盘主题')
     UILabel *themeHdr = [self makeSectionLabel:@"键盘主题" scale:s];
@@ -1229,13 +1471,17 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
         [_trialField.centerYAnchor constraintEqualToAnchor:trialCard.centerYAnchor],
         [_trialField.heightAnchor constraintEqualToConstant:round(38.0 * s)],
 
-        // Keyboard Settings Row
+        // Keyboard Settings Row + Layout Row
         [kbdSetRow.topAnchor constraintEqualToAnchor:trialCard.bottomAnchor constant:round(18.0 * s)],
         [kbdSetRow.leadingAnchor constraintEqualToAnchor:_container.leadingAnchor],
         [kbdSetRow.trailingAnchor constraintEqualToAnchor:_container.trailingAnchor],
 
+        [layoutRow.topAnchor constraintEqualToAnchor:kbdSetRow.bottomAnchor],
+        [layoutRow.leadingAnchor constraintEqualToAnchor:_container.leadingAnchor],
+        [layoutRow.trailingAnchor constraintEqualToAnchor:_container.trailingAnchor],
+
         // Theme Section
-        [themeHdr.topAnchor constraintEqualToAnchor:kbdSetRow.bottomAnchor constant:round(22.0 * s)],
+        [themeHdr.topAnchor constraintEqualToAnchor:layoutRow.bottomAnchor constant:round(22.0 * s)],
         [themeHdr.leadingAnchor constraintEqualToAnchor:_container.leadingAnchor constant:padX],
         [galleryBtn.trailingAnchor constraintEqualToAnchor:_container.trailingAnchor constant:-padX],
         [galleryBtn.centerYAnchor constraintEqualToAnchor:themeHdr.centerYAnchor],
@@ -1298,6 +1544,15 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
 }
 
 #pragma mark - Actions
+
+- (void)onLayoutModeTapped:(UIButton *)sender {
+    QPKeyboardLayoutMode nextMode = (sender.tag == 1) ? QPKeyboardLayout9Key : QPKeyboardLayout26Key;
+    if (QPSharedConfig.keyboardLayoutMode == nextMode) return;
+    UISelectionFeedbackGenerator *gen = [UISelectionFeedbackGenerator new];
+    [gen selectionChanged];
+    QPSharedConfig.keyboardLayoutMode = nextMode;
+    [self refreshThemeCardSelectionInPlace:NO];
+}
 
 - (void)onThemeCardTapped:(QPThemeCardControl *)sender {
     UISelectionFeedbackGenerator *gen = [UISelectionFeedbackGenerator new];

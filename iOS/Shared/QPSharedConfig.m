@@ -12,6 +12,7 @@ static NSString *const kDisableDoubleSpace = @"DisableDoubleSpacePeriod";
 static NSString *const kPauseLearning = @"PauseLearning";
 static NSString *const kDisablePredictions = @"DisablePredictions";
 static NSString *const kKeyboardTheme = @"KeyboardTheme";
+static NSString *const kKeyboardLayoutMode = @"KeyboardLayoutMode";
 
 @implementation QPSharedConfig
 
@@ -86,6 +87,21 @@ static NSString *const kKeyboardTheme = @"KeyboardTheme";
     if ([norm isEqualToString:self.themeIdentifier]) return;
     [self.sharedDefaults setObject:norm forKey:kKeyboardTheme];
     [NSNotificationCenter.defaultCenter postNotificationName:QPThemeDidChangeNotification object:norm];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)QPDarwinThemeChangedNotification,
+                                         NULL, NULL, true);
+}
+
++ (QPKeyboardLayoutMode)keyboardLayoutMode {
+    NSInteger val = [self.sharedDefaults integerForKey:kKeyboardLayoutMode];
+    return (val == QPKeyboardLayout9Key) ? QPKeyboardLayout9Key : QPKeyboardLayout26Key;
+}
+
++ (void)setKeyboardLayoutMode:(QPKeyboardLayoutMode)value {
+    QPKeyboardLayoutMode norm = (value == QPKeyboardLayout9Key) ? QPKeyboardLayout9Key : QPKeyboardLayout26Key;
+    if (norm == self.keyboardLayoutMode) return;
+    [self.sharedDefaults setInteger:norm forKey:kKeyboardLayoutMode];
+    [NSNotificationCenter.defaultCenter postNotificationName:QPThemeDidChangeNotification object:@(norm)];
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)QPDarwinThemeChangedNotification,
                                          NULL, NULL, true);

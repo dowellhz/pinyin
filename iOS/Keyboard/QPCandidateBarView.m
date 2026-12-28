@@ -63,8 +63,10 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     UIView *_cardView;
     UIScrollView *_scrollView;
     UIButton *_expandButton;
+    UIButton *_layoutButton;
     UIButton *_themeButton;
     UIView *_rightSeparator;
+    UIView *_midSeparator;
     NSArray<Candidate *> *_candidates;
     NSArray<NSString *> *_quickSymbols;
     NSArray<NSString *> *_englishQuickSymbols;
@@ -142,6 +144,17 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         _expandButton.accessibilityIdentifier = @"cand_expand";
         [_cardView addSubview:_expandButton];
 
+        _midSeparator = [[UIView alloc] initWithFrame:CGRectZero];
+        _midSeparator.hidden = YES;
+        [_cardView addSubview:_midSeparator];
+
+        _layoutButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_layoutButton addTarget:self action:@selector(onLayoutTap) forControlEvents:UIControlEventTouchUpInside];
+        _layoutButton.accessibilityLabel = @"切换为九宫格键盘";
+        _layoutButton.accessibilityIdentifier = @"cand_layout";
+        _layoutButton.hidden = YES;
+        [_cardView addSubview:_layoutButton];
+
         _themeButton = [UIButton buttonWithType:UIButtonTypeCustom];
         [_themeButton addTarget:self action:@selector(onThemeTap) forControlEvents:UIControlEventTouchUpInside];
         _themeButton.accessibilityLabel = @"切换键盘主题";
@@ -177,6 +190,12 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     if (!_candidates.count) [self rebuildButtons];
 }
 
+- (void)setT9Layout:(BOOL)t9Layout {
+    if (_t9Layout == t9Layout) return;
+    _t9Layout = t9Layout;
+    [self updateChevronIcon];
+}
+
 - (void)setShowsThemeButton:(BOOL)showsThemeButton {
     if (_showsThemeButton == showsThemeButton) return;
     _showsThemeButton = showsThemeButton;
@@ -202,6 +221,15 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
                         imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
         [_expandButton setImage:img forState:UIControlStateNormal];
         _expandButton.tintColor = _theme.candidatePrimaryTextColor;
+
+        NSString *layoutSym = _t9Layout ? @"keyboard" : @"square.grid.3x3";
+        UIImageSymbolConfiguration *lcfg = [UIImageSymbolConfiguration configurationWithPointSize:14.0
+                                                                                           weight:UIFontWeightRegular];
+        UIImage *limg = [[UIImage systemImageNamed:layoutSym withConfiguration:lcfg]
+                         imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        [_layoutButton setImage:limg forState:UIControlStateNormal];
+        _layoutButton.tintColor = _theme.candidateSecondaryTextColor;
+        _layoutButton.accessibilityLabel = _t9Layout ? @"切换为 26 键键盘" : @"切换为九宫格键盘";
 
         if (_themePickerOpen) {
             [_themeButton setImage:nil forState:UIControlStateNormal];
@@ -236,6 +264,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         _cardView.layer.cornerRadius = 6.5;
     }
     _rightSeparator.backgroundColor = _theme.dividerColor;
+    _midSeparator.backgroundColor = _theme.dividerColor;
     [self updateChevronIcon];
 }
 
@@ -263,15 +292,21 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
 
     CGFloat cW = CGRectGetWidth(_cardView.bounds);
     BOOL showExpand = _candidates.count > 1 && !_predicting;
-    BOOL showTheme = !_candidates.count && _showsThemeButton;
+    BOOL showTools = !_candidates.count && _showsThemeButton;
     CGFloat expandW = _theme.isTextured ? 43.0 : 40.0;
-    CGFloat themeW = _themePickerOpen ? 56.0 : expandW;
-    CGFloat btnW = showExpand ? expandW : (showTheme ? themeW : 0.0);
+    CGFloat iconW = _theme.isTextured ? 38.0 : 36.0;
+    CGFloat themeW = _themePickerOpen ? 50.0 : iconW;
+    CGFloat toolsW = iconW + themeW;
+    CGFloat btnW = showExpand ? expandW : (showTools ? toolsW : 0.0);
     _expandButton.hidden = !showExpand;
-    _themeButton.hidden = !showTheme;
-    _rightSeparator.hidden = !(showExpand || showTheme);
+    _layoutButton.hidden = !showTools;
+    _themeButton.hidden = !showTools;
+    _midSeparator.hidden = !showTools;
+    _rightSeparator.hidden = !(showExpand || showTools);
     _expandButton.frame = CGRectMake(cW - expandW, 0, expandW, cardH);
     _themeButton.frame = CGRectMake(cW - themeW, 0, themeW, cardH);
+    _midSeparator.frame = CGRectMake(cW - themeW - 0.5, 9.0, 0.5, MAX(0, cardH - 18.0));
+    _layoutButton.frame = CGRectMake(cW - toolsW, 0, iconW, cardH);
     _rightSeparator.frame = CGRectMake(cW - btnW - 0.5, 8.0, 0.5, MAX(0, cardH - 16.0));
     _scrollView.frame = CGRectMake(0, 0, MAX(0, cW - btnW), cardH);
 
@@ -342,7 +377,16 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
 
         if (!_candidates.count) {
             [self hideCandidatePoolFrom:0];
-            if (_themePickerOpen) {
+            NSString *layoutSym = _t9Layout ? @"keyboard" : @"square.grid.3x3";
+        UIImageSymbolConfiguration *lcfg = [UIImageSymbolConfiguration configurationWithPointSize:14.0
+                                                                                           weight:UIFontWeightRegular];
+        UIImage *limg = [[UIImage systemImageNamed:layoutSym withConfiguration:lcfg]
+                         imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        [_layoutButton setImage:limg forState:UIControlStateNormal];
+        _layoutButton.tintColor = _theme.candidateSecondaryTextColor;
+        _layoutButton.accessibilityLabel = _t9Layout ? @"切换为 26 键键盘" : @"切换为九宫格键盘";
+
+        if (_themePickerOpen) {
                 [self hideQuickPoolFrom:0];
                 if (!_themeHeaderLabel) {
                     _themeHeaderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -510,6 +554,12 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
 - (void)onThemeTap {
     if ([self.delegate respondsToSelector:@selector(candidateBarDidToggleThemePicker:)]) {
         [self.delegate candidateBarDidToggleThemePicker:self];
+    }
+}
+
+- (void)onLayoutTap {
+    if ([self.delegate respondsToSelector:@selector(candidateBarDidToggleLayoutMode:)]) {
+        [self.delegate candidateBarDidToggleLayoutMode:self];
     }
 }
 

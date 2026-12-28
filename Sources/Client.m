@@ -44,6 +44,120 @@ static void cleanAfterAbort(Session *session, id<IMKTextInput> client) {
     }
 }
 
+// Inspects ONLY the client's active markedRange (never surrounding document text) to verify
+// that a deferred mark still matches our expected composition text and anchor position.
+static BOOL queryHostMarkIntact(id<IMKTextInput> client,
+                                NSString *expectedText,
+                                NSUInteger expectedLoc,
+                                NSUInteger fallbackCursor,
+                                NSUInteger fallbackLen,
+                                BOOL *outShiftedOwnMark) {
+    if (outShiftedOwnMark) *outShiftedOwnMark = NO;
+    NSUInteger expectedLen = expectedText.length;
+    if (!client || !expectedLen) return NO;
+    NSRange nowMarked = current;
+    BOOL threw = NO;
+    @try {
+        nowMarked = client.markedRange;
+    } @catch (NSException *exception) {
+        threw = YES;
+        nowMarked = current;
+    }
+    if (threw || nowMarked.location == NSNotFound || nowMarked.length != expectedLen) {
+        return NO;
+    }
+    BOOL textVerified = NO;
+    BOOL textMatches = NO;
+    if ([(id)client respondsToSelector:@selector(attributedSubstringFromRange:)]) {
+        @try {
+            NSAttributedString *sub = [client attributedSubstringFromRange:nowMarked];
+            if (sub) {
+                textVerified = YES;
+                textMatches = [sub.string isEqualToString:expectedText];
+            }
+        } @catch (NSException *exception) {
+            return NO;
+        }
+    }
+    if (textVerified && !textMatches) {
+        // Active markedText belongs to another edit target under the same proxy: never retract or overwrite it.
+        return NO;
+    }
+    BOOL locMatches = NO;
+    if (expectedLoc != NSNotFound) {
+        locMatches = (nowMarked.location == expectedLoc);
+    } else if (fallbackCursor != NSNotFound) {
+        locMatches = (nowMarked.location == fallbackCursor) ||
+                     (fallbackLen == expectedLen && fallbackCursor >= expectedLen &&
+                      nowMarked.location + expectedLen == fallbackCursor);
+    }
+    if (!locMatches) {
+        if (outShiftedOwnMark && textVerified && textMatches) {
+            *outShiftedOwnMark = YES;
+        }
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL resolveMarkedLocationIfNeeded(Session *session, id<IMKTextInput> client,
+                                          NSUInteger gen, NSUInteger fullMarkedLen) {
+    if (session.markedClientLocation != NSNotFound || session.terminal) return YES;
+    NSRange mr = current;
+    @try {
+        mr = client.markedRange;
+    } @catch (NSException *exception) {
+        mr = current;
+    }
+    if (!session.clientActive || session.clientGeneration != gen || ![session matchesBoundClient:client]) {
+        cleanAfterAbort(session, client);
+        return NO;
+    }
+    if (isSecureInputActive()) {
+        [session discardPendingChoices];
+        [session clear];
+        [session resetClientState];
+        [session purgeIdleState];
+        retractClientMark(client);
+        return NO;
+    }
+    if (mr.length > 0 && mr.location != NSNotFound) {
+        session.markedClientLocation = mr.location;
+        return YES;
+    }
+    NSRange sel = selection(client);
+    if (!session.clientActive || session.clientGeneration != gen || ![session matchesBoundClient:client]) {
+        cleanAfterAbort(session, client);
+        return NO;
+    }
+    if (isSecureInputActive()) {
+        [session discardPendingChoices];
+        [session clear];
+        [session resetClientState];
+        [session purgeIdleState];
+        retractClientMark(client);
+        return NO;
+    }
+    if (sel.location != NSNotFound && sel.length == 0) {
+        if (session.markedClientFallbackCursor == NSNotFound) {
+            session.markedClientFallbackCursor = sel.location;
+            session.markedClientFallbackLen = fullMarkedLen;
+        } else if (fullMarkedLen != session.markedClientFallbackLen) {
+            if (sel.location == session.markedClientFallbackCursor) {
+                session.markedClientLocation = sel.location;
+            } else if (sel.location >= fullMarkedLen &&
+                       sel.location + session.markedClientFallbackLen ==
+                       session.markedClientFallbackCursor + fullMarkedLen) {
+                session.markedClientLocation = sel.location - fullMarkedLen;
+            } else {
+                session.markedClientFallbackCursor = sel.location;
+                session.markedClientFallbackLen = fullMarkedLen;
+            }
+        }
+    }
+    return YES;
+}
+
 // Pass an NSAttributedString with explicit underline and clause attributes so
 // AppKit, WebKit and Chromium render standard IME underlines instead of falling
 // back to markedTextAttributes background highlighting on bare NSString values.
@@ -115,18 +229,15 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
     if (!self.hasActiveComposition || self.terminal) return YES;
     const NSUInteger gen = self.clientGeneration;
     const BOOL hadMarkOnClient = [self ownsMarkInClient:client];
+    NSString *expectedText = [self.markedClientText copy];
     const NSUInteger expectedLoc = self.markedClientLocation;
-    const NSUInteger expectedLen = self.markedClientText.length;
+    const NSUInteger fallbackCursor = self.markedClientFallbackCursor;
+    const NSUInteger fallbackLen = self.markedClientFallbackLen;
     self.deliveringClient = YES;
-    NSRange nowMarked = current;
-    BOOL threw = NO;
+    BOOL intact = NO;
+    BOOL shiftedOwnMark = NO;
     @try {
-        @try {
-            nowMarked = client.markedRange;
-        } @catch (NSException *exception) {
-            threw = YES;
-            nowMarked = current;
-        }
+        intact = queryHostMarkIntact(client, expectedText, expectedLoc, fallbackCursor, fallbackLen, &shiftedOwnMark);
         if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
             cleanAfterAbort(self, client);
             return NO;
@@ -142,18 +253,8 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
     } @finally {
         self.deliveringClient = NO;
     }
-    if (expectedLoc == NSNotFound) {
-        if (threw) {
-            [self discardPendingChoices];
-            [self clear];
-            [self resetClientState];
-            [self purgeIdleState];
-        }
-        return YES;
-    }
-    BOOL intact = (!threw && nowMarked.location == expectedLoc && nowMarked.length == expectedLen);
     if (!intact) {
-        if (outOrphanMark && !threw && nowMarked.location != NSNotFound && nowMarked.length > 0) {
+        if (outOrphanMark && shiftedOwnMark) {
             *outOrphanMark = YES;
         }
         [self discardPendingChoices];
@@ -287,26 +388,8 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
             [self recordMarkOwner:client];
             self.markedClientText = fullMarked;
             self.markedClientSelection = fullSel;
-            if (!wasMarked && !self.terminal) {
-                NSRange mr = current;
-                @try {
-                    mr = client.markedRange;
-                } @catch (NSException *exception) {
-                    mr = current;
-                }
-                if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
-                    cleanAfterAbort(self, client);
-                    return NO;
-                }
-                if (isSecureInputActive()) {
-                    [self discardPendingChoices];
-                    [self clear];
-                    [self resetClientState];
-                    [self purgeIdleState];
-                    retractClientMark(client);
-                    return NO;
-                }
-                self.markedClientLocation = (mr.length > 0) ? mr.location : NSNotFound;
+            if (!resolveMarkedLocationIfNeeded(self, client, gen, fullMarked.length)) {
+                return NO;
             }
             return YES;
         }
@@ -418,26 +501,8 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
             [self recordMarkOwner:client];
             self.markedClientText = fullMarked;
             self.markedClientSelection = fullSel;
-            if (!wasMarked && !self.terminal) {
-                NSRange mr = current;
-                @try {
-                    mr = client.markedRange;
-                } @catch (NSException *exception) {
-                    mr = current;
-                }
-                if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
-                    cleanAfterAbort(self, client);
-                    return NO;
-                }
-                if (isSecureInputActive()) {
-                    [self discardPendingChoices];
-                    [self clear];
-                    [self resetClientState];
-                    [self purgeIdleState];
-                    retractClientMark(client);
-                    return NO;
-                }
-                self.markedClientLocation = (mr.length > 0) ? mr.location : NSNotFound;
+            if (!resolveMarkedLocationIfNeeded(self, client, gen, fullMarked.length)) {
+                return NO;
             }
         } else if (wasMarked) {
             @try {
@@ -456,23 +521,51 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
 }
 
 - (void)finishIn:(id<IMKTextInput>)client {
-    [self finishIn:client secure:isSecureInputActive()];
+    [self finishIn:client secure:isSecureInputActive() verifyMark:NO];
 }
 
 - (void)finishIn:(id<IMKTextInput>)client secure:(BOOL)secure {
+    [self finishIn:client secure:secure verifyMark:NO];
+}
+
+- (void)finishIn:(id<IMKTextInput>)client secure:(BOOL)secure verifyMark:(BOOL)verifyMark {
     if (self.deliveringClient) return;
     BOOL ownsMark = [self ownsMarkInClient:client];
     BOOL ownsPending = client && (ownsMark || (!self.clientMarked && [self matchesBoundClient:client]));
     NSString *oldPrefix = self.inlinePrefix ?: @"";
     NSString *pending = self.preedit ?: @"";
     NSString *fullPending = oldPrefix.length ? [oldPrefix stringByAppendingString:pending] : pending;
+    NSString *expectedText = [self.markedClientText copy];
+    NSUInteger expectedLoc = self.markedClientLocation;
+    NSUInteger fallbackCursor = self.markedClientFallbackCursor;
+    NSUInteger fallbackLen = self.markedClientFallbackLen;
+    BOOL isTerminal = self.terminal;
+    [self discardPendingChoices];
     [self clear];
     [self resetClientState];
+    if (secure) [self purgeIdleState];
     if (!client) return;
     self.deliveringClient = YES;
     @try {
         if (secure) {
             if (ownsMark) [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:current];
+        } else if (verifyMark && !isTerminal) {
+            BOOL shiftedOwnMark = NO;
+            BOOL intact = ownsMark && queryHostMarkIntact(client, expectedText, expectedLoc,
+                                                          fallbackCursor, fallbackLen, &shiftedOwnMark);
+            if (isSecureInputActive()) {
+                [self purgeIdleState];
+                if (ownsMark) retractClientMark(client);
+            } else if (intact) {
+                if (fullPending.length && ownsPending) {
+                    [client insertText:fullPending replacementRange:current];
+                } else if (ownsMark) {
+                    retractClientMark(client);
+                }
+            } else {
+                [self purgeIdleState];
+                if (shiftedOwnMark && ownsMark) retractClientMark(client);
+            }
         } else if (fullPending.length && ownsPending) {
             [client insertText:fullPending replacementRange:current];
         } else if (ownsMark) {

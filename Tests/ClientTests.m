@@ -68,6 +68,7 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 @property(nonatomic) NSUInteger turnMutations;
 @property(nonatomic) BOOL reenterOnQuery;
 @property(nonatomic) BOOL omitMarkedRange;
+@property(nonatomic) BOOL throwNextMarkedRange;
 @property(nonatomic) QueryLifecycleAction queryAction;
 @property(nonatomic) QueryLifecycleAction selectedRangeAction;
 @property(nonatomic) BOOL failNextSetMarked;
@@ -123,8 +124,17 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
         hook();
     }
     [self applyLifecycleAction:&_queryAction];
+    if (_throwNextMarkedRange) {
+        _throwNextMarkedRange = NO;
+        [NSException raise:@"SimulatedIPCError" format:@"markedRange failed"];
+    }
     if (_omitMarkedRange) return NSMakeRange(NSNotFound, 0);
     return self.marked.length ? NSMakeRange(self.text.length, self.marked.length) : NSMakeRange(NSNotFound, 0);
+}
+- (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
+    // Enforce privacy boundary: IME must ONLY ever inspect the active markedRange, never surrounding document text.
+    assert(self.marked.length > 0 && NSEqualRanges(range, NSMakeRange(self.text.length, self.marked.length)));
+    return [[NSAttributedString alloc] initWithString:self.marked];
 }
 - (void)insertText:(id)rawText replacementRange:(NSRange)range {
     NSString *text = [rawText isKindOfClass:NSAttributedString.class] ? [(NSAttributedString *)rawText string] : rawText;
@@ -1276,6 +1286,283 @@ static void checkController(Engine *engine) {
             [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docA];
             controllerType(ctl, docA, @"dandu ");
             assert([docA.text isEqual:@"A:单独"] && !docA.marked.length);
+
+            // (v) Audit follow-up 1 (M1a-InitialNoLoc): Initial markedRange unavailable (`omitMarkedRange` throughout
+            // typing, `omitMarkedRange` on 1st key only, or throwing on 1st key, for both "dan" and 1-char "d"):
+            // verify mark vanished, mark shifted, and mark still intact on focus resume.
+            for (int initMode = 0; initMode < 3; ++initMode) {
+                for (int singleKey = 0; singleKey <= 1; ++singleKey) {
+                    NSString *typed = singleKey ? @"d" : @"dan";
+                    for (int resumeState = 0; resumeState < 3; ++resumeState) {
+                        Document *initDoc = [Document new];
+                        initDoc.text = @"A:";
+                        LearnedWords *initLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                        QingInputController *initCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                      ranker:(SmartRanker *)[StubRanker new]
+                                                                                                    learning:initLearn
+                                                                                                       modes:nil
+                                                                                                      client:(id<IMKTextInput>)initDoc];
+                        [initCtl activateServer:initDoc];
+                        if (initMode == 0) {
+                            initDoc.omitMarkedRange = YES;
+                        } else if (initMode == 1) {
+                            initDoc.omitMarkedRange = YES;
+                            __weak Document *weakInitDoc = initDoc;
+                            initDoc.onMarkedRangeQuery = ^{ weakInitDoc.omitMarkedRange = NO; };
+                        } else {
+                            initDoc.throwNextMarkedRange = YES;
+                        }
+                        controllerType(initCtl, initDoc, typed);
+                        assert([initDoc.marked isEqual:typed]);
+                        NSString *expectedTop = initCtl.session.items.firstObject.text;
+                        assert(expectedTop.length > 0);
+
+                        [initCtl setSimulatedFocusedClient:nil];
+                        assert(![initCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.03) client:initDoc]);
+                        if (resumeState == 0) {
+                            // Host handled Esc and cancelled mark
+                            initDoc.marked = @"";
+                        } else if (resumeState == 1) {
+                            // Mark shifted to a new offset due to host text mutation while focus was nil
+                            initDoc.text = @"A:x";
+                        }
+                        // On focus resume, host reports markedRange normally
+                        initDoc.omitMarkedRange = NO;
+                        [initCtl setSimulatedFocusedClient:(id<IMKTextInput>)initDoc];
+                        controllerType(initCtl, initDoc, @" ");
+                        if (resumeState == 0) {
+                            assert([initDoc.text isEqual:@"A: "] && !initDoc.marked.length && !initCtl.session.raw.length);
+                            assert(![initLearn rank:@[] input:typed].count);
+                            controllerType(initCtl, initDoc, @"shijie ");
+                            assert([initDoc.text isEqual:@"A: 世界"] && !initDoc.marked.length);
+                        } else if (resumeState == 1) {
+                            assert([initDoc.text isEqual:@"A:x "] && !initDoc.marked.length && !initCtl.session.raw.length);
+                            assert(![initLearn rank:@[] input:typed].count);
+                            controllerType(initCtl, initDoc, @"shijie ");
+                            assert([initDoc.text isEqual:@"A:x 世界"] && !initDoc.marked.length);
+                        } else {
+                            NSString *wantCommitted = [@"A:" stringByAppendingString:expectedTop];
+                            assert([initDoc.text isEqual:wantCommitted] && !initDoc.marked.length && !initCtl.session.raw.length);
+                            controllerType(initCtl, initDoc, @"shijie ");
+                            assert([initDoc.text isEqual:[wantCommitted stringByAppendingString:@"世界"]] && !initDoc.marked.length);
+                        }
+                    }
+                }
+            }
+
+            // (vi) Audit follow-up 2 (M1a-MouseAndSystemCallbacks): Host cancelled mark while focus was nil;
+            // test mouse click under nil focus -> Space on resume, late mouse callback first on resume,
+            // keyboard key first on resume, commitComposition: first (under nil focus AND after resume),
+            // and deactivateServer: first (under nil focus AND after resume), across full & partial-pick preedits!
+            for (int partial = 0; partial <= 1; ++partial) {
+                for (int order = 0; order < 7; ++order) {
+                    Document *cbDoc = [Document new];
+                    cbDoc.text = @"A:";
+                    LearnedWords *cbLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                    QingInputController *cbCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                ranker:(SmartRanker *)[StubRanker new]
+                                                                                              learning:cbLearn
+                                                                                                 modes:nil
+                                                                                                client:(id<IMKTextInput>)cbDoc];
+                    [cbCtl activateServer:cbDoc];
+                    if (partial) {
+                        controllerType(cbCtl, cbDoc, @"ni'hao");
+                        NSUInteger niIdx = [[cbCtl.session.items valueForKey:@"text"] indexOfObject:@"你"];
+                        assert(niIdx != NSNotFound && niIdx < PageSize);
+                        cbDoc.turnMutations = 0;
+                        cbCtl.candidateClickHandler((NSInteger)niIdx);
+                        assert([cbDoc.marked isEqual:@"你hao"]);
+                    } else {
+                        controllerType(cbCtl, cbDoc, @"dan");
+                        assert([cbDoc.marked isEqual:@"dan"]);
+                    }
+                    void (^savedClick)(NSInteger) = cbCtl.candidateClickHandler;
+                    assert(savedClick != nil);
+
+                    [cbCtl setSimulatedFocusedClient:nil];
+                    cbDoc.marked = @""; // Host cancelled composition mark while focus was nil
+
+                    if (order == 0) {
+                        // Only click candidate while focus is nil -> must arm deferred check so Space on resume does NOT commit old word!
+                        cbDoc.turnMutations = 0;
+                        savedClick(0);
+                        assert(!cbCtl.candidatesVisible && [cbDoc.text isEqual:@"A:"]);
+                        [cbCtl setSimulatedFocusedClient:(id<IMKTextInput>)cbDoc];
+                        controllerType(cbCtl, cbDoc, @" ");
+                        assert([cbDoc.text isEqual:@"A: "] && !cbDoc.marked.length && !cbCtl.session.raw.length);
+                    } else if (order == 1) {
+                        // Deferred key under nil focus hides panel; stale click callback on hidden panel is ignored
+                        // without disarming `_deferredUnderNilFocus`, and subsequent Space upon resume still clears stale session!
+                        assert(![cbCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.02) client:cbDoc]);
+                        [cbCtl setSimulatedFocusedClient:(id<IMKTextInput>)cbDoc];
+                        cbDoc.turnMutations = 0;
+                        savedClick(0);
+                        assert([cbDoc.text isEqual:@"A:"] && !cbDoc.marked.length && !cbCtl.candidatesVisible);
+                        controllerType(cbCtl, cbDoc, @" ");
+                        assert([cbDoc.text isEqual:@"A: "] && !cbDoc.marked.length && !cbCtl.session.raw.length);
+                    } else if (order == 2) {
+                        // Only mouse click under nil focus, then letter key arrives FIRST upon focus resume
+                        savedClick(0);
+                        [cbCtl setSimulatedFocusedClient:(id<IMKTextInput>)cbDoc];
+                        controllerType(cbCtl, cbDoc, @"shijie ");
+                        assert([cbDoc.text isEqual:@"A:世界"] && !cbDoc.marked.length);
+                    } else if (order == 3) {
+                        // commitComposition: arrives directly while focus is nil (without any prior key/mouse event)
+                        cbDoc.turnMutations = 0;
+                        [cbCtl commitComposition:cbDoc];
+                        assert([cbDoc.text isEqual:@"A:"] && !cbDoc.marked.length && !cbCtl.session.raw.length);
+                    } else if (order == 4) {
+                        // Deferred key/click under nil focus, focus resumes, then commitComposition: arrives BEFORE any key
+                        savedClick(0);
+                        [cbCtl setSimulatedFocusedClient:(id<IMKTextInput>)cbDoc];
+                        cbDoc.turnMutations = 0;
+                        [cbCtl commitComposition:cbDoc];
+                        assert([cbDoc.text isEqual:@"A:"] && !cbDoc.marked.length && !cbCtl.session.raw.length);
+                    } else if (order == 5) {
+                        // deactivateServer: arrives directly while focus is nil
+                        cbDoc.turnMutations = 0;
+                        [cbCtl deactivateServer:cbDoc];
+                        assert([cbDoc.text isEqual:@"A:"] && !cbDoc.marked.length && !cbCtl.session.raw.length);
+                    } else {
+                        // Deferred key under nil focus, focus resumes, then deactivateServer: arrives BEFORE any key
+                        assert(![cbCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:cbDoc]);
+                        [cbCtl setSimulatedFocusedClient:(id<IMKTextInput>)cbDoc];
+                        cbDoc.turnMutations = 0;
+                        [cbCtl deactivateServer:cbDoc];
+                        assert([cbDoc.text isEqual:@"A:"] && !cbDoc.marked.length && !cbCtl.session.raw.length);
+                    }
+                    assert(![cbLearn rank:@[] input:@"dan"].count);
+                    assert(![cbLearn rank:@[] input:@"ni"].count);
+                    assert(![cbLearn rank:@[] input:@"hao"].count);
+                    assert(![cbLearn rank:@[] input:@"nihao"].count);
+                }
+            }
+
+            // (vii) Audit follow-up 3 (M1a-SwitchedTargetOwnMark): Same IMKTextInput proxy switches internal edit target A -> B
+            // where B already holds its own active mark (different length/pos, different length/same pos, or SAME length & SAME pos!).
+            // A's deferred cleanup (Shift tap, unhandled key, Space, commitComposition:, deactivateServer:) MUST NEVER delete or overwrite B's mark!
+            for (int bShape = 0; bShape < 3; ++bShape) {
+                for (int action = 0; action < 5; ++action) {
+                    Document *proxyDoc = [Document new];
+                    proxyDoc.text = @"A:";
+                    InputModes *swModes = [[InputModes alloc] initWithDefaults:nil];
+                    QingInputController *swCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                ranker:(SmartRanker *)[StubRanker new]
+                                                                                              learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                 modes:swModes
+                                                                                                client:(id<IMKTextInput>)proxyDoc];
+                    [swCtl activateServer:proxyDoc];
+                    controllerType(swCtl, proxyDoc, @"dan");
+                    assert([proxyDoc.marked isEqual:@"dan"]);
+
+                    [swCtl setSimulatedFocusedClient:nil];
+                    assert(![swCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:proxyDoc]);
+                    // Proxy switches internal editing target to B, which already has its own active mark:
+                    NSString *bText = (bShape == 0) ? @"B:头" : @"B:";
+                    NSString *bMark = (bShape == 0) ? @"shijie" : ((bShape == 1) ? @"ni" : @"shi");
+                    proxyDoc.text = bText;
+                    proxyDoc.marked = bMark;
+                    NSUInteger setMarkedBefore = proxyDoc.setMarkedCalls;
+                    NSUInteger insertBefore = proxyDoc.insertCalls;
+
+                    [swCtl setSimulatedFocusedClient:(id<IMKTextInput>)proxyDoc];
+                    proxyDoc.turnMutations = 0;
+                    if (action == 0) {
+                        // Shift tap (FlagsChanged)
+                        gSimEventClock += 0.05;
+                        [swCtl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock) client:proxyDoc];
+                        gSimEventClock += 0.04;
+                        [swCtl handleEvent:flagsEvent(kVK_Shift, 0, gSimEventClock) client:proxyDoc];
+                    } else if (action == 1) {
+                        // Unhandled navigation key (LeftArrow)
+                        assert(![swCtl handleEvent:keyDownEvent(kVK_LeftArrow, @"", 0, gSimEventClock + 0.03) client:proxyDoc]);
+                    } else if (action == 2) {
+                        // Space key: must NOT commit A's "但" over B's mark, and must NOT clear B's mark!
+                        assert(![swCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.03) client:proxyDoc]);
+                    } else if (action == 3) {
+                        [swCtl commitComposition:proxyDoc];
+                    } else {
+                        [swCtl deactivateServer:proxyDoc];
+                    }
+                    assert([proxyDoc.text isEqual:bText]);
+                    assert([proxyDoc.marked isEqual:bMark]);
+                    assert(proxyDoc.setMarkedCalls == setMarkedBefore && proxyDoc.insertCalls == insertBefore);
+                    assert(!swCtl.session.raw.length && !swCtl.session.clientMarked);
+                }
+            }
+
+            // (viii) Audit follow-up 4 (M4-UnconfirmedFocusLeft): B starts typing while `currentClient == nil` (`!_boundClientHadFocus`).
+            // Contrast "B still actively editing" vs "B already left editing (mark cleared without deactivateServer:) while B object stays alive"
+            // across lateRanking, mouse click, Space (under nil focus & upon focus confirm), and learning!
+            for (int bLeft = 0; bLeft <= 1; ++bLeft) {
+                for (int op = 0; op < 4; ++op) {
+                    Document *uDocA = [Document new];
+                    uDocA.text = @"A:";
+                    Document *uDocB = [Document new];
+                    uDocB.text = @"B:";
+                    LearnedWords *uLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                    QingInputController *uCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                               ranker:(SmartRanker *)[StubRanker new]
+                                                                                             learning:uLearn
+                                                                                                modes:nil
+                                                                                               client:(id<IMKTextInput>)uDocA];
+                    [uCtl activateServer:uDocA];
+                    [uCtl setSimulatedFocusedClient:nil];
+                    uDocB.turnMutations = 0;
+                    assert([uCtl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock + 0.05) client:uDocB]);
+                    controllerType(uCtl, uDocB, @"hijie");
+                    assert([uDocB.marked isEqual:@"shijie"] && uCtl.candidatesVisible);
+                    void (^bClick)(NSInteger) = uCtl.candidateClickHandler;
+                    assert(bClick != nil);
+
+                    if (bLeft) {
+                        // B left editing without deactivateServer:, while uDocB stays strongly retained & alive!
+                        uDocB.marked = @"";
+                    }
+                    uDocB.turnMutations = 0;
+                    if (op == 0) {
+                        // Late ranking callback
+                        __block BOOL lateApplied = NO;
+                        uCtl.session.refreshCandidates(^{ lateApplied = YES; });
+                        if (!bLeft) {
+                            assert(lateApplied && uCtl.candidatesVisible);
+                        } else {
+                            assert(!lateApplied && !uCtl.candidatesVisible && !uCtl.session.raw.length);
+                        }
+                    } else if (op == 1) {
+                        // Mouse candidate click
+                        bClick(0);
+                        if (!bLeft) {
+                            assert([uDocB.text isEqual:@"B:世界"] && !uDocB.marked.length);
+                            assert([uLearn rank:@[] input:@"shijie"].count == 1);
+                        } else {
+                            assert([uDocB.text isEqual:@"B:"] && !uCtl.candidatesVisible && !uCtl.session.raw.length);
+                            assert(![uLearn rank:@[] input:@"shijie"].count);
+                        }
+                    } else if (op == 2) {
+                        // Space while focus is still nil
+                        BOOL handled = [uCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.05) client:uDocB];
+                        if (!bLeft) {
+                            assert(handled && [uDocB.text isEqual:@"B:世界"] && !uDocB.marked.length);
+                            assert([uLearn rank:@[] input:@"shijie"].count == 1);
+                        } else {
+                            assert(!handled && [uDocB.text isEqual:@"B:"] && !uCtl.candidatesVisible && !uCtl.session.raw.length);
+                            assert(![uLearn rank:@[] input:@"shijie"].count);
+                        }
+                    } else {
+                        // Space right as focus confirms to uDocB
+                        [uCtl setSimulatedFocusedClient:(id<IMKTextInput>)uDocB];
+                        BOOL handled = [uCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.05) client:uDocB];
+                        if (!bLeft) {
+                            assert(handled && [uDocB.text isEqual:@"B:世界"] && !uDocB.marked.length);
+                            assert([uLearn rank:@[] input:@"shijie"].count == 1);
+                        } else {
+                            assert(!handled && [uDocB.text isEqual:@"B:"] && !uCtl.candidatesVisible && !uCtl.session.raw.length);
+                            assert(![uLearn rank:@[] input:@"shijie"].count);
+                        }
+                    }
+                }
+            }
         }
         docA.text = @"A:你好单独";
         docA.marked = @"";

@@ -16,11 +16,13 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
 @property(nonatomic) QPKeyKind kind;
 @property(nonatomic, copy) NSString *label;
 @property(nonatomic, copy) NSString *output;
+@property(nonatomic, copy, nullable) NSString *numberBadge;
 @property(nonatomic, copy, nullable) NSString *swipeUpOutput;
 @property(nonatomic, copy, nullable) NSString *symbolName;
 @property(nonatomic) QPKeyPage targetPage;
 @property(nonatomic) CGRect frame;
 @property(nonatomic) BOOL systemStyle;
+@property(nonatomic) BOOL t9Style;
 @end
 
 @implementation QPKeySpec
@@ -184,6 +186,18 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     [self invalidateKeyAtIndex:nextIdx];
 }
 
+- (void)setT9Layout:(BOOL)t9Layout {
+    if (_t9Layout == t9Layout) return;
+    _t9Layout = t9Layout;
+    _page = QPKeyPageLetters;
+    [self cancelActiveInteractions];
+    [self rebuildKeys];
+}
+
+- (BOOL)usesT9Grid {
+    return _t9Layout && !_englishMode && (_page == QPKeyPageLetters || _page == QPKeyPageNumbers);
+}
+
 - (void)setEnglishMode:(BOOL)englishMode {
     if (_englishMode == englishMode) return;
     _englishMode = englishMode;
@@ -252,10 +266,256 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
     return k;
 }
 
+static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
+    QPKeySpec *k = [QPKeySpec new];
+    k.kind = QPKeyCharacter;
+    k.numberBadge = number;
+    k.label = label;
+    k.output = output;
+    k.swipeUpOutput = number;
+    k.t9Style = YES;
+    return k;
+}
+
+- (void)rebuildT9KeysWithWidth:(CGFloat)W height:(CGFloat)H {
+    CGFloat sidePad = round(W * (4.0 / 393.0) * 2.0) * 0.5;
+    if (sidePad < 4.0) sidePad = 4.0;
+    CGFloat hGap = round(W * (3.0 / 393.0) * 2.0) * 0.5;
+    if (hGap < 3.0) hGap = 3.0;
+    CGFloat topPad = H > 195.0 ? 3.0 : 1.5;
+    CGFloat bottomPad = H > 195.0 ? 5.5 : 3.0;
+    CGFloat vGap = H > 195.0 ? 6.0 : 4.5;
+    CGFloat keyH = floor((H - topPad - bottomPad - 3.0 * vGap) / 4.0);
+    CGFloat row4H = MAX(34.0, H - topPad - bottomPad - 3.0 * (keyH + vGap));
+
+    CGFloat sideW = round(W * (50.0 / 393.0));
+    CGFloat t9W = (W - 2.0 * sidePad - 2.0 * sideW - 4.0 * hGap) / 3.0;
+    CGFloat x0 = sidePad;
+    CGFloat x1 = x0 + sideW + hGap;
+    CGFloat x2 = x1 + t9W + hGap;
+    CGFloat x3 = x2 + t9W + hGap;
+    CGFloat x4 = W - sidePad - sideW;
+
+    NSMutableArray<QPKeySpec *> *all = [NSMutableArray arrayWithCapacity:20];
+    NSMutableArray<NSArray<NSNumber *> *> *rows = [NSMutableArray arrayWithCapacity:4];
+
+    if (_page == QPKeyPageLetters) {
+        NSArray<NSArray *> *specRows = @[
+            @[
+                sysKey(QPKeyApostrophe, @"分词", nil),
+                ({
+                    QPKeySpec *s1 = [QPKeySpec new];
+                    s1.kind = QPKeyPageSwitch;
+                    s1.targetPage = QPKeyPageSymbols;
+                    s1.numberBadge = @"1";
+                    s1.label = @"符号";
+                    s1.output = @"1";
+                    s1.swipeUpOutput = @"1";
+                    s1.t9Style = YES;
+                    s1;
+                }),
+                t9Key(@"2", @"ABC", @"2"),
+                t9Key(@"3", @"DEF", @"3"),
+                sysKey(QPKeyBackspace, @"⌫", @"delete.left")
+            ],
+            @[
+                ({ QPKeySpec *p = charKey(@"，", @"，"); p.systemStyle = YES; p; }),
+                t9Key(@"4", @"GHI", @"4"),
+                t9Key(@"5", @"JKL", @"5"),
+                t9Key(@"6", @"MNO", @"6"),
+                ({ QPKeySpec *p = charKey(@"？", @"？"); p.systemStyle = YES; p; })
+            ],
+            @[
+                ({ QPKeySpec *p = charKey(@"。", @"。"); p.systemStyle = YES; p; }),
+                t9Key(@"7", @"PQRS", @"7"),
+                t9Key(@"8", @"TUV", @"8"),
+                t9Key(@"9", @"WXYZ", @"9"),
+                ({ QPKeySpec *p = charKey(@"！", @"！"); p.systemStyle = YES; p; })
+            ]
+        ];
+        const CGFloat xs[5] = {x0, x1, x2, x3, x4};
+        const CGFloat ws[5] = {sideW, t9W, t9W, t9W, sideW};
+        for (NSUInteger r = 0; r < 3; ++r) {
+            CGFloat yr = topPad + r * (keyH + vGap);
+            NSMutableArray<NSNumber *> *rIdx = [NSMutableArray arrayWithCapacity:5];
+            NSArray<QPKeySpec *> *rkList = specRows[r];
+            for (NSUInteger c = 0; c < 5; ++c) {
+                QPKeySpec *k = rkList[c];
+                k.frame = CGRectMake(xs[c], yr, ws[c], keyH);
+                [rIdx addObject:@(all.count)];
+                [all addObject:k];
+            }
+            [rows addObject:rIdx];
+        }
+
+        // Row 4: 123 | [🌐] | 选词 / 空格 | 中/英 | 确认
+        CGFloat y3 = topPad + 3.0 * (keyH + vGap);
+        NSMutableArray<NSNumber *> *row3 = [NSMutableArray arrayWithCapacity:5];
+        CGFloat modeW = _showsGlobeKey ? round(W * 0.122) : round(W * (57.0 / 393.0));
+        CGFloat globeW = _showsGlobeKey ? round(W * 0.108) : 0.0;
+        CGFloat langW = round(W * (57.0 / 393.0));
+        CGFloat retW = round(W * (86.0 / 393.0));
+
+        QPKeySpec *pageKey = sysKey(QPKeyPageSwitch, @"123", nil);
+        pageKey.targetPage = QPKeyPageNumbers;
+        CGFloat curX = sidePad;
+        pageKey.frame = CGRectMake(curX, y3, modeW, row4H);
+        [row3 addObject:@(all.count)];
+        [all addObject:pageKey];
+        curX += modeW + hGap;
+
+        if (_showsGlobeKey) {
+            QPKeySpec *globe = sysKey(QPKeyGlobe, @"🌐", @"globe");
+            globe.frame = CGRectMake(curX, y3, globeW, row4H);
+            _globeButton.hidden = NO;
+            _globeButton.frame = globe.frame;
+            [row3 addObject:@(all.count)];
+            [all addObject:globe];
+            curX += globeW + hGap;
+        } else {
+            _globeButton.hidden = YES;
+            _globeButton.frame = CGRectZero;
+        }
+
+        CGFloat rightUsed = langW + hGap + retW + sidePad;
+        CGFloat spaceW = MAX(60.0, W - curX - rightUsed - hGap);
+        QPKeySpec *spaceKey = [QPKeySpec new];
+        spaceKey.kind = QPKeySpace;
+        spaceKey.label = _composing ? @"选词" : @"空格";
+        spaceKey.output = @" ";
+        spaceKey.frame = CGRectMake(curX, y3, spaceW, row4H);
+        [row3 addObject:@(all.count)];
+        [all addObject:spaceKey];
+        curX += spaceW + hGap;
+
+        QPKeySpec *langKey = sysKey(QPKeyLanguage, @"中/英", nil);
+        langKey.frame = CGRectMake(curX, y3, langW, row4H);
+        [row3 addObject:@(all.count)];
+        [all addObject:langKey];
+        curX += langW + hGap;
+
+        NSString *rTitle = _composing ? @"确认" : (_returnTitle.length ? _returnTitle : @"换行");
+        QPKeySpec *retKey = sysKey(QPKeyReturn, rTitle, nil);
+        retKey.frame = CGRectMake(curX, y3, W - sidePad - curX, row4H);
+        [row3 addObject:@(all.count)];
+        [all addObject:retKey];
+        [rows addObject:row3];
+    } else {
+        // T9 3x4 Large-Key Numeric Pad (QPKeyPageNumbers)
+        NSArray<NSArray *> *numRows = @[
+            @[
+                ({ QPKeySpec *p = charKey(@"+", @"+"); p.systemStyle = YES; p; }),
+                ({ QPKeySpec *d = charKey(@"1", @"1"); d.t9Style = YES; d; }),
+                ({ QPKeySpec *d = charKey(@"2", @"2"); d.t9Style = YES; d; }),
+                ({ QPKeySpec *d = charKey(@"3", @"3"); d.t9Style = YES; d; }),
+                sysKey(QPKeyBackspace, @"⌫", @"delete.left")
+            ],
+            @[
+                ({ QPKeySpec *p = charKey(@"-", @"-"); p.systemStyle = YES; p; }),
+                ({ QPKeySpec *d = charKey(@"4", @"4"); d.t9Style = YES; d; }),
+                ({ QPKeySpec *d = charKey(@"5", @"5"); d.t9Style = YES; d; }),
+                ({ QPKeySpec *d = charKey(@"6", @"6"); d.t9Style = YES; d; }),
+                ({ QPKeySpec *p = charKey(@".", @"."); p.systemStyle = YES; p; })
+            ],
+            @[
+                ({ QPKeySpec *p = charKey(@"：", @"："); p.systemStyle = YES; p; }),
+                ({ QPKeySpec *d = charKey(@"7", @"7"); d.t9Style = YES; d; }),
+                ({ QPKeySpec *d = charKey(@"8", @"8"); d.t9Style = YES; d; }),
+                ({ QPKeySpec *d = charKey(@"9", @"9"); d.t9Style = YES; d; }),
+                ({ QPKeySpec *p = charKey(@"@", @"@"); p.systemStyle = YES; p; })
+            ]
+        ];
+        const CGFloat xs[5] = {x0, x1, x2, x3, x4};
+        const CGFloat ws[5] = {sideW, t9W, t9W, t9W, sideW};
+        for (NSUInteger r = 0; r < 3; ++r) {
+            CGFloat yr = topPad + r * (keyH + vGap);
+            NSMutableArray<NSNumber *> *rIdx = [NSMutableArray arrayWithCapacity:5];
+            NSArray<QPKeySpec *> *rkList = numRows[r];
+            for (NSUInteger c = 0; c < 5; ++c) {
+                QPKeySpec *k = rkList[c];
+                k.frame = CGRectMake(xs[c], yr, ws[c], keyH);
+                [rIdx addObject:@(all.count)];
+                [all addObject:k];
+            }
+            [rows addObject:rIdx];
+        }
+
+        CGFloat y3 = topPad + 3.0 * (keyH + vGap);
+        NSMutableArray<NSNumber *> *row3 = [NSMutableArray arrayWithCapacity:6];
+        CGFloat modeW = _showsGlobeKey ? round(W * 0.122) : round(W * (57.0 / 393.0));
+        CGFloat globeW = _showsGlobeKey ? round(W * 0.108) : 0.0;
+        CGFloat backW = round(W * (57.0 / 393.0));
+        CGFloat retW = round(W * (86.0 / 393.0));
+
+        QPKeySpec *symKey = sysKey(QPKeyPageSwitch, @"符号", nil);
+        symKey.targetPage = QPKeyPageSymbols;
+        CGFloat curX = sidePad;
+        symKey.frame = CGRectMake(curX, y3, modeW, row4H);
+        [row3 addObject:@(all.count)];
+        [all addObject:symKey];
+        curX += modeW + hGap;
+
+        if (_showsGlobeKey) {
+            QPKeySpec *globe = sysKey(QPKeyGlobe, @"🌐", @"globe");
+            globe.frame = CGRectMake(curX, y3, globeW, row4H);
+            _globeButton.hidden = NO;
+            _globeButton.frame = globe.frame;
+            [row3 addObject:@(all.count)];
+            [all addObject:globe];
+            curX += globeW + hGap;
+        } else {
+            _globeButton.hidden = YES;
+            _globeButton.frame = CGRectZero;
+        }
+
+        CGFloat rightUsed = backW + hGap + retW + sidePad;
+        CGFloat centerAvail = MAX(80.0, W - curX - rightUsed - hGap);
+        CGFloat commaW = round(centerAvail * 0.30);
+        QPKeySpec *commaKey = charKey(@"，", @"，");
+        commaKey.systemStyle = YES;
+        commaKey.frame = CGRectMake(curX, y3, commaW, row4H);
+        [row3 addObject:@(all.count)];
+        [all addObject:commaKey];
+        curX += commaW + hGap;
+
+        CGFloat zeroW = MAX(44.0, centerAvail - commaW - hGap);
+        QPKeySpec *zeroKey = charKey(@"0", @"0");
+        zeroKey.t9Style = YES;
+        zeroKey.frame = CGRectMake(curX, y3, zeroW, row4H);
+        [row3 addObject:@(all.count)];
+        [all addObject:zeroKey];
+        curX += zeroW + hGap;
+
+        QPKeySpec *pyKey = sysKey(QPKeyPageSwitch, @"拼音", nil);
+        pyKey.targetPage = QPKeyPageLetters;
+        pyKey.frame = CGRectMake(curX, y3, backW, row4H);
+        [row3 addObject:@(all.count)];
+        [all addObject:pyKey];
+        curX += backW + hGap;
+
+        NSString *rTitle = _returnTitle.length ? _returnTitle : @"换行";
+        QPKeySpec *retKey = sysKey(QPKeyReturn, rTitle, nil);
+        retKey.frame = CGRectMake(curX, y3, W - sidePad - curX, row4H);
+        [row3 addObject:@(all.count)];
+        [all addObject:retKey];
+        [rows addObject:row3];
+    }
+
+    _keys = all;
+    _rowIndices = rows;
+    _cachedAccessibilityElements = nil;
+    [self setNeedsDisplay];
+}
+
 - (void)rebuildKeys {
     CGFloat W = CGRectGetWidth(self.bounds);
     CGFloat H = CGRectGetHeight(self.bounds);
     if (W < 40 || H < 40) return;
+
+    if ([self usesT9Grid]) {
+        [self rebuildT9KeysWithWidth:W height:H];
+        return;
+    }
 
     BOOL upperDisplay = !_englishMode || (_shiftState != QPShiftLower);
     BOOL upperOutput = (_shiftState != QPShiftLower);
@@ -468,8 +728,13 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
         el.accessibilityTraits = UIAccessibilityTraitKeyboardKey;
         switch (k.kind) {
             case QPKeyCharacter:
-                el.accessibilityLabel = k.label;
-                el.accessibilityIdentifier = [NSString stringWithFormat:@"key_%@", k.output];
+                if (k.t9Style && k.numberBadge.length) {
+                    el.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", k.numberBadge, k.label];
+                    el.accessibilityIdentifier = [NSString stringWithFormat:@"key_t9_%@", k.numberBadge];
+                } else {
+                    el.accessibilityLabel = k.label;
+                    el.accessibilityIdentifier = [NSString stringWithFormat:@"key_%@", k.output];
+                }
                 break;
             case QPKeyShift:
                 el.accessibilityLabel = @"Shift";
@@ -484,8 +749,13 @@ static QPKeySpec *sysKey(QPKeyKind kind, NSString *label, NSString *symbol) {
                 el.accessibilityIdentifier = @"key_backspace";
                 break;
             case QPKeyPageSwitch:
-                el.accessibilityLabel = k.label;
-                el.accessibilityIdentifier = [NSString stringWithFormat:@"key_page_%@", k.label];
+                if (k.t9Style && k.numberBadge.length) {
+                    el.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", k.numberBadge, k.label];
+                    el.accessibilityIdentifier = [NSString stringWithFormat:@"key_t9_%@", k.numberBadge];
+                } else {
+                    el.accessibilityLabel = k.label;
+                    el.accessibilityIdentifier = [NSString stringWithFormat:@"key_page_%@", k.label];
+                }
                 break;
             case QPKeySpace:
                 el.accessibilityLabel = k.label;
@@ -639,6 +909,43 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
         if (held.kind != QPKeyGlobe && CGRectContainsPoint(CGRectInset(held.frame, -5.5, -6.5), pt)) {
             return priorIdx;
         }
+    }
+
+    if ([self usesT9Grid]) {
+        for (NSUInteger i = 0; i < _keys.count; ++i) {
+            QPKeySpec *k = _keys[i];
+            if (k.kind != QPKeyGlobe && CGRectContainsPoint(CGRectInset(k.frame, -1.2, -2.0), pt)) {
+                return (NSInteger)i;
+            }
+        }
+        NSUInteger bestRow = 0;
+        CGFloat bestDY = CGFLOAT_MAX;
+        for (NSUInteger r = 0; r < _rowIndices.count; ++r) {
+            NSArray<NSNumber *> *row = _rowIndices[r];
+            if (!row.count) continue;
+            CGRect f = _keys[row.firstObject.unsignedIntegerValue].frame;
+            CGFloat dy = fabs(pt.y - CGRectGetMidY(f));
+            if (dy < bestDY) {
+                bestDY = dy;
+                bestRow = r;
+            }
+        }
+        NSInteger bestKey = NSNotFound;
+        CGFloat bestDX = CGFLOAT_MAX;
+        for (NSNumber *num in _rowIndices[bestRow]) {
+            NSUInteger idx = num.unsignedIntegerValue;
+            QPKeySpec *k = _keys[idx];
+            if (k.kind == QPKeyGlobe) continue;
+            CGFloat dx = 0.0;
+            if (pt.x < CGRectGetMinX(k.frame)) dx = CGRectGetMinX(k.frame) - pt.x;
+            else if (pt.x > CGRectGetMaxX(k.frame)) dx = pt.x - CGRectGetMaxX(k.frame);
+            else dx = -1000.0 + fabs(pt.x - CGRectGetMidX(k.frame)) * 0.01;
+            if (dx < bestDX) {
+                bestDX = dx;
+                bestKey = (NSInteger)idx;
+            }
+        }
+        return bestKey;
     }
 
     // 2. Sweet-Spot Core Guarantee (LatinIME Neutral Area): if touch falls firmly inside a letter key's
@@ -818,6 +1125,10 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
                 capImg = _theme.selectKeyImage ?: _theme.letterKeyImage;
                 fg = _theme.spaceKeyTextColor;
                 lightTint = [_theme.identifier isEqualToString:@"Timber"];
+            } else if (k.t9Style) {
+                capImg = _theme.t9KeyImage ?: _theme.letterKeyImage;
+                fg = _theme.keyTextColor;
+                aspectFit = NO;
             } else if (k.systemStyle) {
                 capImg = _theme.functionKeyImage;
                 fg = _theme.systemKeyTextColor;
@@ -892,13 +1203,51 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
             }
         }
 
-        CGFloat fontSize = 20.0;
+        if (k.t9Style && k.numberBadge.length) {
+            UIFont *numFont = [_theme fontOfSize:11.8 weight:UIFontWeightRegular];
+            UIColor *numCol = [fg colorWithAlphaComponent:0.88];
+            NSDictionary *numAttrs = @{NSFontAttributeName: numFont, NSForegroundColorAttributeName: numCol};
+            CGSize numSz = [k.numberBadge sizeWithAttributes:numAttrs];
+
+            BOOL isCjkLabel = ([k.label characterAtIndex:0] > 0x7F);
+            UIFont *mainFont = [_theme fontOfSize:(isCjkLabel ? 18.0 : 19.2)
+                                           weight:(isCjkLabel ? UIFontWeightRegular : UIFontWeightMedium)];
+            NSMutableDictionary *mainAttrs = [NSMutableDictionary dictionaryWithDictionary:@{
+                NSFontAttributeName: mainFont,
+                NSForegroundColorAttributeName: fg
+            }];
+            if (!isCjkLabel) mainAttrs[NSKernAttributeName] = @0.65;
+            CGSize mainSz = [k.label sizeWithAttributes:mainAttrs];
+
+            CGFloat totalH = numSz.height + mainSz.height - 1.5;
+            CGFloat topY = CGRectGetMidY(f) - totalH * 0.5 + legendBiasY - 0.5;
+            [k.numberBadge drawAtPoint:CGPointMake(CGRectGetMidX(f) - numSz.width * 0.5, topY)
+                        withAttributes:numAttrs];
+            [k.label drawAtPoint:CGPointMake(CGRectGetMidX(f) - mainSz.width * 0.5 + (isCjkLabel ? 0.0 : 0.3),
+                                             topY + numSz.height - 1.5)
+                  withAttributes:mainAttrs];
+            continue;
+        }
+
+        CGFloat fontSize;
         UIFontWeight weight = UIFontWeightMedium;
         CGFloat yOffset = legendBiasY;
-        if (k.kind == QPKeyCharacter) {
+        CGFloat xOpticalBias = 0.0;
+        BOOL isSidePunct = NO;
+        if (k.systemStyle && k.label.length == 1) {
+            unichar pc = [k.label characterAtIndex:0];
+            if (pc == 0xFF0C || pc == 0x3002 || pc == 0xFF1F || pc == 0xFF01 || pc == 0xFF1A) {
+                isSidePunct = YES;
+                xOpticalBias = 3.2;
+            }
+        }
+        if (k.t9Style) {
+            fontSize = 21.5;
+        } else if (isSidePunct) {
+            fontSize = 19.5;
+        } else if (k.kind == QPKeyCharacter && !k.systemStyle) {
             BOOL lowerAscii = k.label.length == 1 && [k.label characterAtIndex:0] >= 'a' && [k.label characterAtIndex:0] <= 'z';
             fontSize = lowerAscii ? 21.0 : 19.5;
-            weight = UIFontWeightMedium;
             yOffset += lowerAscii ? -1.0 : 0.0;
             if (k.swipeUpOutput.length && !_theme.letterUsesAspectFit) {
                 yOffset += 2.2;
@@ -916,15 +1265,10 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
                                                          CGRectGetMinY(f) + subPadT)
                               withAttributes:subAttrs];
             }
-        } else if (k.kind == QPKeySpace) {
+        } else if (k.kind == QPKeySpace || k.kind == QPKeyReturn) {
             fontSize = 16.0;
-            weight = UIFontWeightMedium;
-        } else if (k.kind == QPKeyReturn) {
-            fontSize = 16.0;
-            weight = UIFontWeightMedium;
         } else {
             fontSize = [k.label isEqualToString:@"123"] || [k.label isEqualToString:@"#+-"] ? 15.5 : 15.0;
-            weight = UIFontWeightMedium;
         }
         UIFont *font = [_theme fontOfSize:fontSize weight:weight];
         NSDictionary *attrs = @{
@@ -933,7 +1277,7 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
         };
         CGSize sz = [k.label sizeWithAttributes:attrs];
         CGContextSaveGState(ctx);
-        [k.label drawAtPoint:CGPointMake(CGRectGetMidX(f) - sz.width * 0.5,
+        [k.label drawAtPoint:CGPointMake(CGRectGetMidX(f) - sz.width * 0.5 + xOpticalBias,
                                          CGRectGetMidY(f) - sz.height * 0.5 + yOffset)
               withAttributes:attrs];
         CGContextRestoreGState(ctx);
@@ -948,7 +1292,12 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
         return;
     }
     QPKeySpec *k = _keys[(NSUInteger)index];
-    if (k.kind != QPKeyCharacter) {
+    if (k.t9Style) {
+        if (!overrideText.length) {
+            _callout.hidden = YES;
+            return;
+        }
+    } else if (k.kind != QPKeyCharacter || k.systemStyle) {
         _callout.hidden = YES;
         return;
     }

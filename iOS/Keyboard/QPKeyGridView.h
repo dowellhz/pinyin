@@ -37,6 +37,7 @@ typedef NS_ENUM(NSInteger, QPShiftState) {
 @interface QPKeyGridView : UIView <UIInputViewAudioFeedback>
 @property(nonatomic, weak, nullable) id<QPKeyGridDelegate> delegate;
 @property(nonatomic, strong) QPKeyboardTheme *theme;
+@property(nonatomic) BOOL t9Layout;
 @property(nonatomic) BOOL englishMode;
 @property(nonatomic) BOOL composing;
 @property(nonatomic) BOOL showsGlobeKey;

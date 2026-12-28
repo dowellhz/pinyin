@@ -56,12 +56,16 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
 
 @implementation QPExpandedCandidatesView {
     UIView *_gridCard;
+    UIScrollView *_syllableScrollView;
+    UIView *_syllableDivider;
     UIScrollView *_scrollView;
     UIView *_sidebar;
     QPSidebarCapButton *_collapseBtn;
     QPSidebarCapButton *_deleteBtn;
     QPSidebarCapButton *_clearBtn;
     NSArray<Candidate *> *_candidates;
+    NSArray<NSString *> *_syllables;
+    NSString *_selectedSyllable;
     CGFloat _lastWidth;
     NSInteger _activeTouchCount;
     NSInteger _pressedTag;
@@ -77,6 +81,17 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     _pressedTag = NSNotFound;
     _pressedCandidate = nil;
     _candidates = @[];
+    _syllables = @[];
+    _selectedSyllable = nil;
+    for (UIView *sub in _syllableScrollView.subviews) {
+        if ([sub isKindOfClass:UIButton.class]) {
+            [(UIButton *)sub setTitle:@"" forState:UIControlStateNormal];
+        }
+        [sub removeFromSuperview];
+    }
+    _syllableScrollView.contentSize = CGSizeZero;
+    _syllableScrollView.hidden = YES;
+    _syllableDivider.hidden = YES;
     for (UIView *sub in _scrollView.subviews) {
         if ([sub isKindOfClass:UIButton.class]) {
             [(UIButton *)sub setTitle:@"" forState:UIControlStateNormal];
@@ -97,6 +112,23 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
         _gridCard.layer.borderWidth = 0.5;
         _gridCard.clipsToBounds = YES;
         [self addSubview:_gridCard];
+
+        _syllableScrollView = [[QPExpandedScrollView alloc] initWithFrame:CGRectZero];
+        _syllableScrollView.clipsToBounds = YES;
+        _syllableScrollView.showsHorizontalScrollIndicator = NO;
+        _syllableScrollView.showsVerticalScrollIndicator = NO;
+        _syllableScrollView.delaysContentTouches = NO;
+        _syllableScrollView.canCancelContentTouches = YES;
+        _syllableScrollView.alwaysBounceVertical = YES;
+        _syllableScrollView.alwaysBounceHorizontal = NO;
+        _syllableScrollView.hidden = YES;
+        _syllableScrollView.accessibilityIdentifier = @"exp_syllable_list";
+        QPConfigurePlainExpandedScrollView(_syllableScrollView);
+        [_gridCard addSubview:_syllableScrollView];
+
+        _syllableDivider = [[UIView alloc] initWithFrame:CGRectZero];
+        _syllableDivider.hidden = YES;
+        [_gridCard addSubview:_syllableDivider];
 
         _scrollView = [[QPExpandedScrollView alloc] initWithFrame:CGRectZero];
         _scrollView.clipsToBounds = YES;
@@ -144,6 +176,7 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     _gridCard.backgroundColor = _theme.candidateCardColor;
     _gridCard.layer.borderColor = _theme.candidateCardBorderColor.CGColor;
     _gridCard.layer.cornerRadius = _theme.isTextured ? 10.5 : 6.8;
+    _syllableDivider.backgroundColor = _theme.dividerColor;
 
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16.5
                                                                                       weight:UIFontWeightMedium];
@@ -188,9 +221,27 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.window && _scrollView) {
-        QPConfigurePlainExpandedScrollView(_scrollView);
+    if (self.window) {
+        if (_scrollView) QPConfigurePlainExpandedScrollView(_scrollView);
+        if (_syllableScrollView) QPConfigurePlainExpandedScrollView(_syllableScrollView);
     }
+}
+
+- (void)layoutGridSubviews {
+    CGFloat cardW = CGRectGetWidth(_gridCard.bounds);
+    CGFloat cardH = CGRectGetHeight(_gridCard.bounds);
+    BOOL showSyl = (_syllables.count > 0);
+    CGFloat sylW = showSyl ? MIN(70.0, MAX(58.0, round(cardW * 0.21))) : 0.0;
+    _syllableScrollView.hidden = !showSyl;
+    _syllableDivider.hidden = !showSyl;
+    if (showSyl) {
+        _syllableScrollView.frame = CGRectMake(0, 0, sylW - 0.5, cardH);
+        _syllableDivider.frame = CGRectMake(sylW - 0.5, 0, 0.5, cardH);
+    } else {
+        _syllableScrollView.frame = CGRectZero;
+        _syllableDivider.frame = CGRectZero;
+    }
+    _scrollView.frame = CGRectMake(sylW, 0, MAX(0.0, cardW - sylW), cardH);
 }
 
 - (void)layoutSubviews {
@@ -205,7 +256,7 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     CGFloat gap = 5.0;
 
     _gridCard.frame = CGRectMake(sidePad, 0, MAX(0, W - 2.0 * sidePad - sideW - gap), bodyH);
-    _scrollView.frame = _gridCard.bounds;
+    [self layoutGridSubviews];
     _sidebar.frame = CGRectMake(W - sidePad - sideW, 0, sideW, bodyH);
 
     CGFloat vGap = 8.0;
@@ -224,9 +275,76 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
 }
 
 - (void)reloadWithCandidates:(NSArray<Candidate *> *)candidates {
+    [self reloadWithCandidates:candidates syllables:nil selectedSyllable:nil];
+}
+
+- (void)reloadWithCandidates:(NSArray<Candidate *> *)candidates
+                   syllables:(NSArray<NSString *> *)syllables
+            selectedSyllable:(NSString *)selectedSyllable {
     _candidates = [candidates copy] ?: @[];
+    BOOL sylChanged = !((_syllables ?: @[]) && [(_syllables ?: @[]) isEqualToArray:(syllables ?: @[])]);
+    _syllables = [syllables copy] ?: @[];
+    _selectedSyllable = [selectedSyllable copy];
+    [self layoutGridSubviews];
+    _lastWidth = CGRectGetWidth(_scrollView.bounds);
     [self rebuildGrid];
     [_scrollView setContentOffset:CGPointZero animated:NO];
+    if (sylChanged || !_selectedSyllable.length) {
+        [_syllableScrollView setContentOffset:CGPointZero animated:NO];
+    }
+}
+
+- (void)rebuildSyllableSidebar {
+    for (UIView *sub in _syllableScrollView.subviews) {
+        if ([sub isKindOfClass:UIButton.class]) {
+            [(UIButton *)sub setTitle:@"" forState:UIControlStateNormal];
+        }
+        [sub removeFromSuperview];
+    }
+    if (!_syllables.count || _syllableScrollView.hidden) {
+        _syllableScrollView.contentSize = CGSizeZero;
+        return;
+    }
+    CGFloat W = CGRectGetWidth(_syllableScrollView.bounds);
+    if (W < 20.0) return;
+    CGFloat rowH = 38.0;
+    UIFont *regFont = [_theme fontOfSize:15.0 weight:UIFontWeightMedium];
+    UIFont *selFont = [_theme fontOfSize:15.5 weight:UIFontWeightSemibold];
+    UIColor *activeFill = [_theme.candidatePrimaryTextColor colorWithAlphaComponent:(_theme.dark ? 0.16 : 0.10)];
+
+    NSUInteger total = _syllables.count + 1;
+    for (NSUInteger i = 0; i < total; ++i) {
+        BOOL isAll = (i == 0);
+        NSString *syl = isAll ? nil : _syllables[i - 1];
+        NSString *title = isAll ? @"全部" : syl;
+        BOOL selected = isAll ? (_selectedSyllable.length == 0)
+                              : ([_selectedSyllable isEqualToString:syl]);
+
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+        btn.frame = CGRectMake(0, i * rowH, W, rowH);
+        if (selected) {
+            UIView *pill = [[UIView alloc] initWithFrame:CGRectInset(btn.bounds, 5.0, 4.5)];
+            pill.backgroundColor = activeFill;
+            pill.layer.cornerRadius = 6.5;
+            pill.layer.cornerCurve = kCACornerCurveContinuous;
+            pill.userInteractionEnabled = NO;
+            [btn addSubview:pill];
+        }
+        [btn setTitle:title forState:UIControlStateNormal];
+        [btn setTitleColor:(selected ? _theme.candidatePrimaryTextColor : _theme.candidateSecondaryTextColor)
+                  forState:UIControlStateNormal];
+        [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateHighlighted];
+        btn.titleLabel.font = selected ? selFont : regFont;
+        btn.tag = isAll ? -1 : (NSInteger)(i - 1);
+        btn.accessibilityIdentifier = isAll ? @"exp_syl_all" : [NSString stringWithFormat:@"exp_syl_%@", syl];
+        [btn addTarget:self action:@selector(onSelectSyllable:) forControlEvents:UIControlEventTouchUpInside];
+        [_syllableScrollView addSubview:btn];
+
+        UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(8.0, (i + 1) * rowH - 0.5, MAX(0.0, W - 16.0), 0.5)];
+        sep.backgroundColor = _theme.dividerColor;
+        [_syllableScrollView addSubview:sep];
+    }
+    _syllableScrollView.contentSize = CGSizeMake(W, total * rowH + 6.0);
 }
 
 - (void)rebuildGrid {
@@ -236,6 +354,7 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        [self rebuildSyllableSidebar];
         for (UIView *sub in _scrollView.subviews) {
             if ([sub isKindOfClass:UIButton.class]) {
                 [(UIButton *)sub setTitle:@"" forState:UIControlStateNormal];
@@ -249,18 +368,19 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
             return;
         }
 
+        const NSUInteger maxCols = (_syllables.count > 0) ? 4u : 5u;
         UIFont *font = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
         UIFont *primaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightMedium];
         CGFloat rowH = 43.0;
-        CGFloat unitCol = W / 5.0;
+        CGFloat unitCol = W / (CGFloat)maxCols;
         NSUInteger curCols = 0;
         CGFloat y = 0.0;
 
         for (NSUInteger i = 0; i < _candidates.count; ++i) {
             NSString *text = _candidates[i].text ?: @"";
             CGFloat textW = ceil([text sizeWithAttributes:@{NSFontAttributeName: font}].width) + 20.0;
-            NSUInteger span = MAX(1u, MIN(5u, (NSUInteger)ceil(textW / unitCol)));
-            if (curCols + span > 5) {
+            NSUInteger span = MAX(1u, MIN(maxCols, (NSUInteger)ceil(textW / unitCol)));
+            if (curCols + span > maxCols) {
                 UIView *rowLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, W, 0.5)];
                 rowLine.backgroundColor = _theme.dividerColor;
                 [_scrollView addSubview:rowLine];
@@ -268,7 +388,7 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
                 curCols = 0;
             }
             CGFloat x = curCols * unitCol;
-            CGFloat cellW = (curCols + span == 5) ? (W - x) : (span * unitCol);
+            CGFloat cellW = (curCols + span == maxCols) ? (W - x) : (span * unitCol);
 
             UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
             btn.frame = CGRectMake(x, y, cellW, rowH);
@@ -285,7 +405,7 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
             [_scrollView addSubview:btn];
 
             curCols += span;
-            if (curCols < 5) {
+            if (curCols < maxCols) {
                 UIView *vLine = [[UIView alloc] initWithFrame:CGRectMake(x + cellW - 0.5, y + 10.0, 0.5, rowH - 20.0)];
                 vLine.backgroundColor = _theme.dividerColor;
                 [_scrollView addSubview:vLine];
@@ -297,6 +417,15 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
         _scrollView.contentSize = CGSizeMake(W, y + rowH + 6.0);
         [CATransaction commit];
     }];
+}
+
+- (void)onSelectSyllable:(UIButton *)sender {
+    NSString *syl = (sender.tag >= 0 && (NSUInteger)sender.tag < _syllables.count)
+                  ? _syllables[(NSUInteger)sender.tag]
+                  : nil;
+    if ([self.delegate respondsToSelector:@selector(expandedView:didSelectSyllable:)]) {
+        [self.delegate expandedView:self didSelectSyllable:syl];
+    }
 }
 
 - (void)onScrollPan:(UIPanGestureRecognizer *)pan {

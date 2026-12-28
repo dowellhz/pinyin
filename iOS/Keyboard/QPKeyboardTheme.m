@@ -32,8 +32,9 @@ static QPSlicedCaps *cachedSlicesForImage(UIImage *img) {
     CGFloat pxH = (CGFloat)CGImageGetHeight(cg);
     if (pxW < 4.0 || pxH < 2.0) return nil;
 
-    CGFloat leftPx = round(pxW * 0.35);
-    CGFloat rightPx = round(pxW * 0.35);
+    CGFloat capPx = (pxW > pxH * 1.65) ? round(MIN(pxW * 0.35, pxH * 0.56)) : round(pxW * 0.35);
+    CGFloat leftPx = MAX(1.0, capPx);
+    CGFloat rightPx = MAX(1.0, capPx);
     CGFloat midPx = MAX(1.0, pxW - leftPx - rightPx);
 
     caps = [QPSlicedCaps new];
@@ -161,7 +162,7 @@ static void drawHorizontalThreeSlice(CGContextRef ctx, UIImage *img, CGRect dst,
         return;
     }
 
-    if (CGRectGetWidth(dst) <= naturalW * 1.10) {
+    if (CGRectGetWidth(dst) >= naturalW * 0.90 && CGRectGetWidth(dst) <= naturalW * 1.10) {
         drawCGImageInUIKitRect(ctx, cg, dst);
         return;
     }
@@ -321,6 +322,7 @@ static QPKeyboardTheme *sActiveCustom;
         t->_dark = YES;
         t->_usesSerifFont = YES;
         t->_letterUsesAspectFit = YES;
+        t->_t9UsesSelectSurface = YES;
         t->_keyLegendYOffset = 0.0;
         t->_keyboardBackground = rgbHex(0x17130E, 1.0);
         t->_candidateCardColor = rgbHex(0xEDE2CD, 1.0);
@@ -375,6 +377,7 @@ static QPKeyboardTheme *sActiveCustom;
         t->_dark = NO;
         t->_usesSerifFont = NO;
         t->_letterUsesAspectFit = YES;
+        t->_t9UsesSelectSurface = YES;
         t->_keyLegendYOffset = -0.5;
         t->_keyboardBackground = rgbHex(0x85776E, 1.0);
         t->_candidateCardColor = rgbHex(0xE6DDD2, 1.0);
@@ -402,6 +405,7 @@ static QPKeyboardTheme *sActiveCustom;
         t->_dark = NO;
         t->_usesSerifFont = NO;
         t->_letterUsesAspectFit = NO;
+        t->_t9UsesSelectSurface = YES;
         t->_keyLegendYOffset = 0.0;
         t->_keyboardBackground = rgbHex(0xE2E6F4, 1.0);
         t->_candidateCardColor = rgbHex(0xEEF2FC, 0.90);
@@ -495,6 +499,12 @@ static QPKeyboardTheme *sActiveCustom;
         t->_isTextured = (t->_letterKeyImage != nil && t->_functionKeyImage != nil);
     }
     return t;
+}
+
+- (UIImage *)t9KeyImage {
+    if (!_isTextured) return nil;
+    if (_t9UsesSelectSurface) return _selectKeyImage ?: _letterKeyImage;
+    return _letterKeyImage;
 }
 
 - (UIFont *)fontOfSize:(CGFloat)size weight:(UIFontWeight)weight {

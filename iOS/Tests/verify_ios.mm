@@ -19,6 +19,13 @@
 @interface KeyboardViewController (TestPrivate)
 - (void)refreshCandidateUI;
 - (void)keyGrid:(QPKeyGridView *)grid didTapSwipeUpText:(NSString *)text;
+- (void)candidateBar:(QPCandidateBarView *)bar
+  didSelectCandidate:(nullable Candidate *)candidate
+             atIndex:(NSUInteger)index;
+- (void)candidateBar:(QPCandidateBarView *)bar
+didLongPressCandidate:(nullable Candidate *)candidate
+             atIndex:(NSUInteger)index
+          sourceView:(UIView *)view;
 @end
 
 static dispatch_time_t testSimulatorRankingDeadline(id self, SEL _cmd) {
@@ -370,6 +377,7 @@ int main(int argc, char *argv[]) {
     @autoreleasepool {
         assert(argc == 3);
         Method origDeadline = class_getInstanceMethod(SmartRanker.class, NSSelectorFromString(@"rankingDeadline"));
+        IMP prodDeadlineIMP = origDeadline ? method_getImplementation(origDeadline) : NULL;
         if (origDeadline) method_setImplementation(origDeadline, (IMP)testSimulatorRankingDeadline);
         NSString *dataDir = @(argv[1]);
         NSString *outDir = @(argv[2]);
@@ -380,6 +388,7 @@ int main(int argc, char *argv[]) {
         [NSFileManager.defaultManager removeItemAtPath:bundleDataLink error:nil];
         [NSFileManager.defaultManager createSymbolicLinkAtPath:bundleDataLink withDestinationPath:dataDir error:nil];
         QPSharedConfig.themeIdentifier = @"default";
+        QPSharedConfig.keyboardLayoutMode = QPKeyboardLayout26Key;
         QPSharedConfig.smartRankingEnabled = YES;
         QPSharedConfig.correctionsEnabled = YES;
         QPSharedConfig.predictionsEnabled = YES;
@@ -1316,6 +1325,504 @@ int main(int argc, char *argv[]) {
             fireControlEvent(c12, UIControlEventTouchUpInside);
             assert([proxy.storage isEqualToString:c12Word] && !vcSession.raw.length);
             printf("18. Privacy anchor hashing (I1), 100ms clear/cursor jump (I2), atomic commit (I3), TouchDown lock (I4) & horizontal candidate scroll verified OK\n");
+        }
+
+        // TEST 19: Full iOS-only 9-Key (T9) Suite — top-bar icon toggle ('cand_layout' next to 'cand_theme'),
+        // T9 lattice + 8M neural decoding, left Pinyin syllable filter sidebar, T9 123/Symbols pages, and all 6 T9 themes!
+        {
+            [proxy reset];
+            UIButton *layoutBtn = (UIButton *)findByID(bar, @"cand_layout");
+            UIButton *themeBtn = (UIButton *)findByID(bar, @"cand_theme");
+            assert(layoutBtn && !layoutBtn.hidden && themeBtn && !themeBtn.hidden);
+            // Verify 'cand_layout' sits immediately to the left of 'cand_theme'
+            assert(fabs(CGRectGetMaxX(layoutBtn.frame) - CGRectGetMinX(themeBtn.frame)) <= 1.5);
+            assert([layoutBtn.accessibilityLabel containsString:@"九宫格"]);
+
+            // 1-tap switch from 26-key to 9-key via top-bar SF Symbol button ('square.grid.3x3' -> 'keyboard')
+            fireControlEvent(layoutBtn, UIControlEventTouchUpInside);
+            pumpRunLoop(0.02);
+            assert(QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key);
+            assert(grid.t9Layout == YES && bar.t9Layout == YES);
+            assert([layoutBtn.accessibilityLabel containsString:@"26"]);
+
+            auto typeT9 = ^(NSString *digits) {
+                for (NSUInteger i = 0; i < digits.length; ++i) {
+                    NSString *d = [digits substringWithRange:NSMakeRange(i, 1)];
+                    tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                }
+                pumpRunLoop(0.06);
+            };
+
+            // 1. Single-digit frequent character ('6' -> '你')
+            typeT9(@"6");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"你"]);
+
+            // 2. Full T9 sentence ('64426744543' -> '你好世界')
+            [proxy reset];
+            typeT9(@"64426744543");
+            assert([proxy.markedSubstring isEqualToString:@"ni hao shi jie"]);
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"你好世界"]);
+
+            // 3. Pure T9 initials ('7295299' -> '请帮我检查一下') & full 22-digit ('7464226496542624294942' -> '请帮我检查一下')
+            [proxy reset];
+            typeT9(@"7295299");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"请帮我检查一下"]);
+
+            [proxy reset];
+            typeT9(@"7464226496542624294942");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"请帮我检查一下"]);
+
+            // 4. Contextual 8M disambiguation in T9 ('病毒发生了变异' vs '代码需要重新编译')
+            [proxy reset];
+            typeT9(@"246438327436453"); // bingdufashengle
+            tapGridKey(grid, @"key_space");
+            typeT9(@"242694"); // bianyi
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"病毒发生了变异"]);
+
+            [proxy reset];
+            [proxy insertText:@"代码需要重新"];
+            Session *t9Sess = [vc valueForKey:@"_session"];
+            [t9Sess recordOutput:@"代码需要重新" endingAt:6 client:nil];
+            typeT9(@"242694");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"代码需要重新编译"]);
+
+            // 5. Expanded Candidates left Pinyin syllable filter sidebar ('64426' -> filter 'mi' -> '米...')
+            [proxy reset];
+            typeT9(@"64426");
+            tapUIButton(bar, @"cand_expand");
+            assert(!exp.hidden);
+            UIView *sylList = findByID(exp, @"exp_syllable_list");
+            assert(sylList && !sylList.hidden);
+            tapUIButton(exp, @"exp_syl_mi");
+            pumpRunLoop(0.03);
+            UIButton *miCand0 = (UIButton *)findByID(exp, @"exp_cand_0");
+            assert(miCand0 && [[miCand0 titleForState:UIControlStateNormal] hasPrefix:@"米"]);
+            tapUIButton(exp, @"exp_cand_0");
+            assert([proxy.storage hasPrefix:@"米"] && exp.hidden);
+
+            // 6. T9 side punctuation, '1 符号' -> Symbols -> '拼音', '123' -> T9 numeric pad -> '拼音', and '中/英' 26-key English round-trip
+            [proxy reset];
+            tapGridKey(grid, @"key_，");
+            tapGridKey(grid, @"key_。");
+            tapGridKey(grid, @"key_？");
+            tapGridKey(grid, @"key_！");
+            assert([proxy.storage isEqualToString:@"，。？！"]);
+
+            tapGridKey(grid, @"key_t9_1"); // '1 符号' opens Symbols page
+            assert(grid.page == QPKeyPageSymbols);
+            tapGridKey(grid, @"key_【");
+            tapGridKey(grid, @"key_】");
+            tapGridKey(grid, @"key_page_拼音");
+            assert(grid.page == QPKeyPageLetters);
+
+            tapGridKey(grid, @"key_page_123"); // opens T9 3x4 large-key numeric pad
+            assert(grid.page == QPKeyPageNumbers);
+            for (NSString *d in @[@"1",@"2",@"3",@"4",@"5",@"6",@"7",@"8",@"9",@"0",@"."]) {
+                tapGridKey(grid, [NSString stringWithFormat:@"key_%@", d]);
+            }
+            tapGridKey(grid, @"key_page_拼音");
+            assert(grid.page == QPKeyPageLetters);
+            assert([proxy.storage isEqualToString:@"，。？！【】1234567890."]);
+
+            // '中/英' switches to 26-key English and back to 9-key Chinese
+            [proxy reset];
+            tapGridKey(grid, @"key_lang");
+            assert(grid.englishMode == YES);
+            tapGridKey(grid, @"key_o");
+            tapGridKey(grid, @"key_k");
+            assert([proxy.storage isEqualToString:@"ok"]);
+            tapGridKey(grid, @"key_lang");
+            assert(grid.englishMode == NO && grid.t9Layout == YES);
+
+            // 7. Render all 6 textured T9 themes & verify t9UsesSelectSurface / t9KeyImage mapping
+            NSArray<NSString *> *t9Themes = @[@"Typewriter", @"Mechanical", @"Pebble", @"LiquidGlass", @"Washi", @"Timber"];
+            for (NSString *tid in t9Themes) {
+                @autoreleasepool {
+                    QPSharedConfig.themeIdentifier = tid;
+                    pumpRunLoop(0.02);
+                    assert([grid.theme.identifier isEqualToString:tid]);
+                    assert(grid.theme.t9KeyImage != nil);
+                    BOOL expectSelect = ([tid isEqualToString:@"Typewriter"] ||
+                                         [tid isEqualToString:@"Pebble"] ||
+                                         [tid isEqualToString:@"LiquidGlass"]);
+                    assert(grid.theme.t9UsesSelectSurface == expectSelect);
+
+                    [proxy reset];
+                    typeT9(@"7295299");
+                    UIGraphicsImageRendererFormat *tfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    tfmt.scale = 3.0;
+                    tfmt.opaque = YES;
+                    UIGraphicsImageRenderer *tr = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(393.0, 262.0) format:tfmt];
+                    UIImage *timg = [tr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    NSString *tout = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"ios-t9-theme-%@.png", tid]];
+                    assert([UIImagePNGRepresentation(timg) writeToFile:tout atomically:YES]);
+                    tapGridKey(grid, @"key_space");
+                    assert([proxy.storage isEqualToString:@"请帮我检查一下"]);
+                }
+            }
+            [proxy reset];
+            QPSharedConfig.themeIdentifier = @"Typewriter";
+            pumpRunLoop(0.02);
+            tapUIButton(bar, @"cand_theme");
+            UIView *t9Picker = findByID(container, @"kbd_theme_picker");
+            assert(t9Picker && !t9Picker.hidden);
+            {
+                UIGraphicsImageRendererFormat *pfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                pfmt.scale = 3.0;
+                pfmt.opaque = YES;
+                UIGraphicsImageRenderer *pr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:pfmt];
+                UIImage *pimg = [pr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                    [container.layer renderInContext:rctx.CGContext];
+                }];
+                assert([UIImagePNGRepresentation(pimg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-t9-theme-picker.png"] atomically:YES]);
+            }
+            tapUIButton(bar, @"cand_theme"); // close picker
+
+            // 8. Audit T9-1: Production 6ms rankingDeadline + 6..60ms lateRanking on '64426' + filter 'mi' (`mi'426`):
+            // compare (a) synchronous completion, (b) lateRanking in 6..60ms, and (c) held-down candidate touch across lateRanking!
+            // Full candidate consumed length must stay 5 (never 6 -> 5 -> 4 leaving trailing '6'), and original Candidate objects are never mutated!
+            {
+                QPSharedConfig.themeIdentifier = @"default";
+                pumpRunLoop(0.02);
+                Session *t9Sess = [vc valueForKey:@"_session"];
+                Engine *t9Eng = [t9Sess valueForKey:@"_engine"];
+                SmartRanker *t9Ranker = t9Sess.ranker;
+                dispatch_queue_t rankQueue = [t9Ranker valueForKey:@"_queue"];
+                assert(t9Eng && t9Ranker && rankQueue && prodDeadlineIMP != NULL);
+
+                // Direct Engine immutability check: lookupT9:@"mi'426" produces consumed == 6
+                NSArray<Candidate *> *origMiItems = [t9Eng lookupT9:@"mi'426"];
+                assert(origMiItems.count >= 2 && origMiItems.firstObject.consumed == 6);
+
+                // Restore real production 6ms rankingDeadline!
+                method_setImplementation(origDeadline, prodDeadlineIMP);
+
+                // (a) Synchronous completion (< 6ms) with '64426' + filter 'mi': picking full word leaves ZERO residual digits!
+                [proxy reset];
+                for (NSUInteger i = 0; i < 5; ++i) {
+                    NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
+                    tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                }
+                pumpRunLoop(0.03);
+                tapUIButton(bar, @"cand_expand");
+                assert(!exp.hidden);
+                tapUIButton(exp, @"exp_syl_mi");
+                pumpRunLoop(0.03);
+                assert(t9Sess.items.firstObject.consumed == 5);
+                tapUIButton(exp, @"exp_cand_0");
+                assert(t9Sess.raw.length == 0 && proxy.markedRange.location == NSNotFound && proxy.storage.length >= 2);
+
+                // (b) Late ranking arriving in 6..60ms (~18ms) after 6ms sync timeout:
+                // set context "我喜欢吃" so rerankT9 promotes a contextual 'mi' word (changing top candidate in lateRanking!)
+                [proxy reset];
+                [proxy insertText:@"我喜欢吃"];
+                [t9Sess recordOutput:@"我喜欢吃" endingAt:4 client:nil];
+                for (NSUInteger i = 0; i < 5; ++i) {
+                    NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
+                    tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                }
+                pumpRunLoop(0.04);
+                tapUIButton(bar, @"cand_expand");
+                assert(!exp.hidden);
+                // Hold worker queue for 16ms so selectT9Syllable:@"mi" hits the 6ms sync timeout and delivers lateRanking at ~18..25ms!
+                dispatch_async(rankQueue, ^{ usleep(16000); });
+                tapUIButton(exp, @"exp_syl_mi");
+                // Immediately after 6ms sync return (before lateRanking runs on main queue):
+                assert(t9Sess.items.firstObject.consumed == 5);
+                for (Candidate *c in t9Sess.items) {
+                    assert(c.consumed <= 5);
+                }
+                // Pump main runloop 45ms so lateRanking fires and updates candidates:
+                pumpRunLoop(0.045);
+                assert(t9Sess.items.firstObject.consumed == 5);
+                for (Candidate *c in t9Sess.items) {
+                    assert(c.consumed <= 5);
+                }
+                tapUIButton(exp, @"exp_cand_0");
+                assert(t9Sess.raw.length == 0 && proxy.markedRange.location == NSNotFound);
+                assert(![proxy.storage hasSuffix:@"6"] && proxy.storage.length >= 6);
+
+                // Verify direct ranker call with shared Candidate array never mutates original Candidate.consumed (stays 6)!
+                QPRankState *directState = [t9Ranker newCompositionState];
+                __block NSArray<Candidate *> *lateRankedOut = nil;
+                directState.lateRanking = ^(NSArray<Candidate *> *ranked, BOOL strong) {
+                    (void)strong;
+                    lateRankedOut = ranked;
+                };
+                dispatch_async(rankQueue, ^{ usleep(16000); });
+                NSArray<Candidate *> *syncOut = [t9Ranker rank:origMiItems input:@"mi'426" context:@"我喜欢吃" state:directState];
+                assert(syncOut.firstObject.consumed == 6);
+                pumpRunLoop(0.045);
+                assert(lateRankedOut.count >= 2 && lateRankedOut.firstObject.consumed == 6 && origMiItems.firstObject.consumed == 6);
+
+                // (c) Finger pressing and holding candidate (`TouchDown`) across 6..60ms lateRanking, then releasing (`TouchUpInside`):
+                [proxy reset];
+                [proxy insertText:@"我喜欢吃"];
+                [t9Sess recordOutput:@"我喜欢吃" endingAt:4 client:nil];
+                for (NSUInteger i = 0; i < 5; ++i) {
+                    NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
+                    tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                }
+                pumpRunLoop(0.04);
+                dispatch_async(rankQueue, ^{ usleep(16000); });
+                assert([t9Sess selectT9Syllable:@"mi"]);
+                [vc refreshCandidateUI];
+                UIButton *heldCand = (UIButton *)findByID(bar, @"cand_0");
+                assert(heldCand != nil);
+                NSString *heldTitle = [heldCand titleForState:UIControlStateNormal];
+                assert(heldTitle.length == 2 && t9Sess.items.firstObject.consumed == 5);
+                fireControlEvent(heldCand, UIControlEventTouchDown);
+                assert(bar.hasActiveCandidateTouch);
+                pumpRunLoop(0.045); // lateRanking arrives while finger is held down!
+                fireControlEvent(heldCand, UIControlEventTouchUpInside);
+                assert(!bar.hasActiveCandidateTouch);
+                assert(t9Sess.raw.length == 0 && proxy.markedRange.location == NSNotFound);
+                assert([proxy.storage isEqualToString:[@"我喜欢吃" stringByAppendingString:heldTitle]]);
+
+                // Restore deterministic 500ms simulator deadline for remaining tests
+                method_setImplementation(origDeadline, (IMP)testSimulatorRankingDeadline);
+            }
+
+            // 9. Audit T9-2: T9 Learning, Pin ('置顶'), Re-type, and Forget ('删词') persistence with digit codes!
+            {
+                Session *t9Sess = [vc valueForKey:@"_session"];
+                LearnedWords *store = t9Sess.learning;
+                assert(store != nil);
+                [store erase];
+                [t9Sess clear];
+                [proxy reset];
+                typeT9(@"64426");
+                assert(t9Sess.items.count >= 3);
+                // Pick candidate #2 twice to verify frequency learning under T9 digit code "64426"
+                NSString *targetLearnWord = nil;
+                for (NSUInteger i = 1; i < MIN((NSUInteger)6, t9Sess.items.count); ++i) {
+                    if (t9Sess.items[i].consumed == 5 && t9Sess.items[i].text.length == 2) {
+                        targetLearnWord = t9Sess.items[i].text;
+                        break;
+                    }
+                }
+                assert(targetLearnWord.length == 2);
+                [t9Sess clear];
+                for (int rep = 0; rep < 2; ++rep) {
+                    [proxy reset];
+                    typeT9(@"64426");
+                    NSUInteger idx = [[t9Sess.items valueForKey:@"text"] indexOfObject:targetLearnWord];
+                    assert(idx != NSNotFound);
+                    [vc candidateBar:bar didSelectCandidate:t9Sess.items[idx] atIndex:idx];
+                    assert([proxy.storage isEqualToString:targetLearnWord] && !t9Sess.raw.length);
+                }
+                // Verify both in-memory store and a freshly opened disk SQLite store persisted "64426" -> targetLearnWord!
+                NSArray<Candidate *> *persistedLearn = [store rank:@[] input:@"64426"];
+                assert(persistedLearn.count >= 1 && [persistedLearn.firstObject.text isEqualToString:targetLearnWord]);
+                NSArray<Candidate *> *diskLearn = [[QPSharedConfig openLearnedStore] rank:@[] input:@"64426"];
+                assert(diskLearn.count >= 1 && [diskLearn.firstObject.text isEqualToString:targetLearnWord]);
+
+                // Now filter 'mi' on '64426', pick a 'mi' 2-char word (e.g. '米糕' or '米饭') and Pin ('置顶') it via long-press menu!
+                [t9Sess clear];
+                [proxy reset];
+                typeT9(@"64426");
+                // Even with targetLearnWord learned on "64426", filtering 'mi' must still show 'mi' candidates first!
+                assert([t9Sess selectT9Syllable:@"mi"]);
+                [vc refreshCandidateUI];
+                assert([t9Sess.items.firstObject.text hasPrefix:@"米"]);
+                NSUInteger pinIdx = 0;
+                for (NSUInteger i = 0; i < MIN((NSUInteger)5, t9Sess.items.count); ++i) {
+                    if (t9Sess.items[i].consumed == 5 && [t9Sess.items[i].text hasPrefix:@"米"] && i > 0) {
+                        pinIdx = i;
+                        break;
+                    }
+                }
+                Candidate *toPin = t9Sess.items[pinIdx];
+                NSString *pinnedWord = [toPin.text copy];
+                UIButton *candBtn0 = (UIButton *)findByID(bar, @"cand_0");
+                [vc candidateBar:bar didLongPressCandidate:toPin atIndex:pinIdx sourceView:candBtn0];
+                UIView *menuOverlay = findByID(container, @"cand_menu_overlay");
+                assert(menuOverlay != nil);
+                tapUIButton(menuOverlay, @"cand_action_pin");
+                assert([t9Sess.items.firstObject.text isEqualToString:pinnedWord]);
+                assert([proxy.markedSubstring hasPrefix:@"mi"]);
+
+                // Clear and re-type '64426' WITHOUT filter: pinnedWord must be #0 with readable 'mi ...' preedit!
+                [t9Sess clear];
+                [vc refreshCandidateUI];
+                [proxy reset];
+                typeT9(@"64426");
+                assert([t9Sess.items.firstObject.text isEqualToString:pinnedWord]);
+                assert([proxy.markedSubstring hasPrefix:@"mi"]);
+                NSArray<Candidate *> *afterPinDisk = [[QPSharedConfig openLearnedStore] rank:@[] input:@"64426"];
+                assert(afterPinDisk.count >= 1 && [afterPinDisk.firstObject.text isEqualToString:pinnedWord]);
+
+                // Now Forget ('删词') both pinnedWord and targetLearnWord via long-press menu and verify SQLite removal!
+                [vc candidateBar:bar didLongPressCandidate:t9Sess.items.firstObject atIndex:0 sourceView:(UIButton *)findByID(bar, @"cand_0")];
+                UIView *forgetOverlay1 = findByID(container, @"cand_menu_overlay");
+                assert(forgetOverlay1 != nil);
+                tapUIButton(forgetOverlay1, @"cand_action_forget");
+                assert(![t9Sess.items.firstObject.text isEqualToString:pinnedWord]);
+
+                NSUInteger learnIdxNow = [[t9Sess.items valueForKey:@"text"] indexOfObject:targetLearnWord];
+                if (learnIdxNow != NSNotFound) {
+                    [vc candidateBar:bar didLongPressCandidate:t9Sess.items[learnIdxNow] atIndex:learnIdxNow sourceView:(UIButton *)findByID(bar, @"cand_0")];
+                    UIView *forgetOverlay2 = findByID(container, @"cand_menu_overlay");
+                    assert(forgetOverlay2 != nil);
+                    tapUIButton(forgetOverlay2, @"cand_action_forget");
+                }
+                assert(![store rank:@[] input:@"64426"].count);
+                assert(![[QPSharedConfig openLearnedStore] rank:@[] input:@"64426"].count);
+                assert([t9Sess.items.firstObject.text isEqualToString:@"你好"] && [proxy.markedSubstring isEqualToString:@"ni hao"]);
+                [t9Sess clear];
+                [proxy reset];
+            }
+
+            // 10. Audit T9-3: 62-, 63-, and 64-digit T9 inputs + first-syllable filter ('mi') + empty-candidate fallback tap, Space, Return & continued typing!
+            {
+                Session *t9Sess = [vc valueForKey:@"_session"];
+                // Build 62- and 63-digit inputs starting with '64426' ("nihao" / "migao"...)
+                NSMutableString *d62 = [NSMutableString stringWithString:@"64426"];
+                while (d62.length < 62) [d62 appendString:@"64426"];
+                NSString *digits62 = [d62 substringToIndex:62];
+                NSString *digits63 = [[d62 stringByAppendingString:@"64426"] substringToIndex:63];
+
+                for (NSString *longDigits in @[digits62, digits63]) {
+                    // (a) Filter 'mi' at 62 and 63 digits (`lookupKey` length 63 and 64) + tap candidate
+                    [proxy reset];
+                    typeT9(longDigits);
+                    assert(t9Sess.raw.length == longDigits.length);
+                    assert([t9Sess.t9Syllables containsObject:@"mi"]);
+                    assert([t9Sess selectT9Syllable:@"mi"]);
+                    [vc refreshCandidateUI];
+                    assert(t9Sess.items.count > 0 && [t9Sess.items.firstObject.text hasPrefix:@"米"]);
+                    UIButton *firstBtn = (UIButton *)findByID(bar, @"cand_0");
+                    NSString *firstText = [firstBtn titleForState:UIControlStateNormal];
+                    assert([firstText hasPrefix:@"米"]);
+                    tapUIButton(bar, @"cand_0");
+                    assert([proxy.storage hasPrefix:firstText]);
+                    [t9Sess clear];
+
+                    // (b) Return at 62/63 digits filtered 'mi' commits space-stripped Pinyin (NEVER raw digits!)
+                    [proxy reset];
+                    typeT9(longDigits);
+                    assert([t9Sess selectT9Syllable:@"mi"]);
+                    tapGridKey(grid, @"key_return");
+                    assert([proxy.storage hasPrefix:@"mi"] &&
+                           [proxy.storage rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].location == NSNotFound);
+
+                    // (c) No-candidate fallback at 62/63 digits: compare candidate tap, Space, Return, and 64th-key continued typing!
+                    for (int mode = 0; mode < 4; ++mode) {
+                        [proxy reset];
+                        typeT9(longDigits);
+                        [t9Sess setValue:@[] forKey:@"_items"];
+                        [vc refreshCandidateUI];
+                        UIButton *fbBtn = (UIButton *)findByID(bar, @"cand_0");
+                        assert(fbBtn != nil);
+                        NSString *shownLiteral = [fbBtn titleForState:UIControlStateNormal];
+                        assert(shownLiteral.length == longDigits.length &&
+                               [shownLiteral rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].location == NSNotFound);
+                        if (mode == 0) {
+                            // Tapping fallback candidate must commit shownLiteral 1:1!
+                            fireControlEvent(fbBtn, UIControlEventTouchDown);
+                            fireControlEvent(fbBtn, UIControlEventTouchUpInside);
+                            assert([proxy.storage isEqualToString:shownLiteral] && !t9Sess.raw.length);
+                        } else if (mode == 1) {
+                            // Space commits shownLiteral 1:1
+                            tapGridKey(grid, @"key_space");
+                            assert([proxy.storage isEqualToString:shownLiteral] && !t9Sess.raw.length);
+                        } else if (mode == 2) {
+                            // Return commits shownLiteral 1:1
+                            tapGridKey(grid, @"key_return");
+                            assert([proxy.storage isEqualToString:shownLiteral] && !t9Sess.raw.length);
+                        } else if (longDigits.length == 63) {
+                            // Typing a 64th digit flushes shownLiteral (letters, NEVER digits!) and keeps 64th digit composing!
+                            tapGridKey(grid, @"key_t9_6");
+                            assert(proxy.markedRange.location == shownLiteral.length);
+                            assert([[proxy.storage substringToIndex:proxy.markedRange.location] isEqualToString:shownLiteral]);
+                            assert([t9Sess.raw isEqualToString:@"6"] && [proxy.markedSubstring isEqualToString:@"ni"]);
+                            tapGridKey(grid, @"key_space");
+                            assert([proxy.storage isEqualToString:[shownLiteral stringByAppendingString:@"你"]] &&
+                                   proxy.markedRange.location == NSNotFound);
+                        } else {
+                            [t9Sess clear];
+                        }
+                    }
+                }
+                // Also verify normal 63-digit -> 64th-digit continued typing when Chinese candidates ARE present:
+                // commits leading Chinese candidate (never raw digits!) and continues composing remainder!
+                [proxy reset];
+                typeT9(digits63);
+                assert([t9Sess selectT9Syllable:@"mi"]);
+                [vc refreshCandidateUI];
+                NSString *leadingChinese = t9Sess.items.firstObject.text;
+                assert([leadingChinese hasPrefix:@"米"]);
+                tapGridKey(grid, @"key_t9_6"); // 64th digit!
+                assert(proxy.markedRange.location == leadingChinese.length);
+                assert([[proxy.storage substringToIndex:proxy.markedRange.location] isEqualToString:leadingChinese]);
+                assert([proxy.storage rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].location == NSNotFound);
+                assert(t9Sess.raw.length > 0);
+                [t9Sess clear];
+                [proxy reset];
+            }
+
+            // 11. Audit T9-4 (I3 Filter Rollback): '64426' -> failNextSetMarked when selecting 'mi' (and when switching 'mi' -> 'ni'):
+            // preedit, selected syllable highlight, and top candidate must all stay 1:1 synchronized with last delivered state, then Space commits it!
+            {
+                Session *t9Sess = [vc valueForKey:@"_session"];
+                [proxy reset];
+                typeT9(@"64426");
+                assert([proxy.markedSubstring isEqualToString:@"ni hao"]);
+                assert([t9Sess.preedit isEqualToString:@"ni hao"] && t9Sess.t9FilterSyllable == nil);
+                assert([t9Sess.items.firstObject.text isEqualToString:@"你好"]);
+
+                tapUIButton(bar, @"cand_expand");
+                assert(!exp.hidden);
+                proxy.failNextSetMarked = YES;
+                tapUIButton(exp, @"exp_syl_mi"); // setMarkedText: throws before mutation!
+                // Host preedit, Session.preedit, selected syllable, and top candidate must ALL remain at 'ni hao' / nil / '你好'!
+                assert([proxy.markedSubstring isEqualToString:@"ni hao"]);
+                assert([t9Sess.preedit isEqualToString:@"ni hao"]);
+                assert(t9Sess.t9FilterSyllable == nil);
+                assert([exp valueForKey:@"_selectedSyllable"] == nil);
+                assert([[(UIButton *)findByID(bar, @"cand_0") titleForState:UIControlStateNormal] isEqualToString:@"你好"]);
+                assert([[(UIButton *)findByID(exp, @"exp_cand_0") titleForState:UIControlStateNormal] isEqualToString:@"你好"]);
+                tapUIButton(bar, @"cand_expand"); // close expanded
+                tapGridKey(grid, @"key_space");
+                assert([proxy.storage isEqualToString:@"你好"] && proxy.markedRange.location == NSNotFound);
+
+                // Second case: 'mi' succeeds first, then switching to 'ni' fails -> must stay on 'mi' / '米...'!
+                [proxy reset];
+                typeT9(@"64426");
+                tapUIButton(bar, @"cand_expand");
+                tapUIButton(exp, @"exp_syl_mi");
+                pumpRunLoop(0.03);
+                NSString *miMarked = [proxy.markedSubstring copy];
+                NSString *miTopWord = [t9Sess.items.firstObject.text copy];
+                assert([miMarked hasPrefix:@"mi"] && [miTopWord hasPrefix:@"米"]);
+                proxy.failNextSetMarked = YES;
+                tapUIButton(exp, @"exp_syl_ni"); // throws!
+                assert([proxy.markedSubstring isEqualToString:miMarked]);
+                assert([t9Sess.preedit isEqualToString:miMarked]);
+                assert([t9Sess.t9FilterSyllable isEqualToString:@"mi"]);
+                assert([[exp valueForKey:@"_selectedSyllable"] isEqualToString:@"mi"]);
+                assert([[(UIButton *)findByID(bar, @"cand_0") titleForState:UIControlStateNormal] isEqualToString:miTopWord]);
+                tapUIButton(bar, @"cand_expand");
+                tapGridKey(grid, @"key_space");
+                assert([proxy.storage isEqualToString:miTopWord] && proxy.markedRange.location == NSNotFound);
+            }
+
+            // Switch back to 26-key via top-bar 'cand_layout' button
+            fireControlEvent(layoutBtn, UIControlEventTouchUpInside);
+            pumpRunLoop(0.02);
+            assert(QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout26Key);
+            assert(grid.t9Layout == NO && bar.t9Layout == NO);
+            QPSharedConfig.themeIdentifier = @"default";
+            pumpRunLoop(1.35);
+            printf("19. iOS 9-Key (T9) layout switcher icon, lattice+8M decoding, syllable filter & 6 T9 themes verified OK\n");
         }
 
         [vc didReceiveMemoryWarning];
