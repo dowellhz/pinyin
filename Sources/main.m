@@ -82,12 +82,15 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
     return c == ';' || (c >= 'a' && c <= 'z');
 }
 
+enum { NilFocusDisplacedCap = 8 };
+
 @implementation QingInputController {
     Session *_session;
     ShiftTap *_shift;
     const void *_boundClientPtr;
-    const void *_displacedClientPtr;
-    NSTimeInterval _lastBoundKeyTime;
+    const void *_nilFocusDisplaced[NilFocusDisplacedCap];
+    NSUInteger _nilFocusDisplacedCount;
+    BOOL _boundClientHadFocus;
     NSRect _caret;
     BOOL _hasCaret;
     BOOL _handlingEvent;
@@ -124,14 +127,39 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
 #endif
 }
 
+- (void)clearNilFocusDisplaced {
+    _nilFocusDisplacedCount = 0;
+}
+
+- (void)recordNilFocusDisplaced:(const void *)ptr {
+    if (!ptr) return;
+    for (NSUInteger i = 0; i < _nilFocusDisplacedCount; ++i) {
+        if (_nilFocusDisplaced[i] == ptr) return;
+    }
+    if (_nilFocusDisplacedCount < NilFocusDisplacedCap) {
+        _nilFocusDisplaced[_nilFocusDisplacedCount++] = ptr;
+    } else {
+        memmove(_nilFocusDisplaced, _nilFocusDisplaced + 1, (NilFocusDisplacedCap - 1) * sizeof(const void *));
+        _nilFocusDisplaced[NilFocusDisplacedCap - 1] = ptr;
+    }
+}
+
+- (BOOL)isNilFocusDisplaced:(const void *)ptr {
+    if (!ptr) return NO;
+    for (NSUInteger i = 0; i < _nilFocusDisplacedCount; ++i) {
+        if (_nilFocusDisplaced[i] == ptr) return YES;
+    }
+    return NO;
+}
+
 - (void)configureSessionWithEngine:(Engine *)eng
                             ranker:(SmartRanker *)rk
                           learning:(LearnedWords *)lrn
                             client:(id)client {
     _session = [[Session alloc] initWithEngine:eng];
     _boundClientPtr = (__bridge const void *)client;
-    _displacedClientPtr = NULL;
-    _lastBoundKeyTime = 0;
+    [self clearNilFocusDisplaced];
+    _boundClientHadFocus = (client != nil && [self currentClient] == client);
     [_session activateForClient:client];
     if (!self.isHeadlessTest) {
         _session.onLimitReached = ^{ NSBeep(); };
@@ -206,8 +234,8 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
 #endif
     _hasCaret = NO;
     _boundClientPtr = (__bridge const void *)sender;
-    _displacedClientPtr = NULL;
-    _lastBoundKeyTime = 0;
+    [self clearNilFocusDisplaced];
+    _boundClientHadFocus = (sender != nil && [self currentClient] == sender);
     if (owner == self) [self hidePalettes];
     [_session activateForClient:sender];
     [_shift cancel];
@@ -387,14 +415,18 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
 }
 - (void)manageWord:(NSMenuItem *)sender {
     if (owner!=self || controllerSecureInputActive()) return;
+    id<IMKTextInput> current = [self currentClient];
+    if (!current || ![_session isBoundToClient:current]) { [self hidePalettes]; return; }
     NSUInteger index=[_session.items indexOfObjectIdenticalTo:sender.representedObject];
     if (index==NSNotFound || ![_session manage:index action:sender.tag]) { NSBeep(); return; }
-    [self showCandidates:[self currentClient] queryCaret:NO];
+    [self showCandidates:current queryCaret:NO];
 }
 
 - (NSMenu *)wordMenu:(NSInteger)index {
     [_session cancelRanking];
-    if (owner!=self || controllerSecureInputActive() || ![_session canManage:index]) return nil;
+    id<IMKTextInput> current = [self currentClient];
+    if (owner!=self || controllerSecureInputActive() || !current ||
+        ![_session isBoundToClient:current] || ![_session canManage:index]) return nil;
     NSMenu *menu=[NSMenu new];
     NSArray *titles=@[@"置顶", @"降低排序", @"恢复默认排序", @"删除这条学习记录"];
     WordPreference actions[]={WordPin,WordLower,WordDefault,WordForget};
@@ -526,31 +558,47 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if (!sender || _handlingEvent || _session.deliveringClient) return NO;
     id<IMKTextInput> focused = [self currentClient];
-    if (focused && (__bridge const void *)focused != (__bridge const void *)sender) {
+    const void *senderPtr = (__bridge const void *)sender;
+    if (focused && (__bridge const void *)focused != senderPtr) {
         // Host focus has already moved away from `sender` (even when `_session` was still
         // bound to `sender` and no activateServer: arrived yet): drop stale events from `sender`
         // so it cannot commit residual candidates, learn, or flip language mode.
         return NO;
     }
-    if (![_session isBoundToClient:sender]) {
+    if ([_session isBoundToClient:sender]) {
+        if (focused) {
+            _boundClientHadFocus = YES;
+            [self clearNilFocusDisplaced];
+        } else if (_boundClientHadFocus) {
+            // Bound client previously reported live focus (`focused == sender`) and `currentClient`
+            // has now dropped to `nil`: this is a real window/editor blur, not a newly entered client
+            // under transient nil focus. Match candidate panel mouse click behavior: hide palettes
+            // and refuse background candidate commits, learning, or mode flips until focus returns.
+            [self hidePalettes];
+            return NO;
+        }
+    } else {
         if (event.type == NSEventTypeFlagsChanged) return NO;
         if (!focused) {
             if (!canStartCompositionEvent(event, self.activeModes.useEnglish)) return NO;
-            if (_session.clientActive && _session.hasActiveComposition) {
-                const void *senderPtr = (__bridge const void *)sender;
-                BOOL fromDisplaced = (_displacedClientPtr != NULL && _displacedClientPtr == senderPtr);
-                BOOL withinBurst = (_lastBoundKeyTime > 0 && event.timestamp > 0 &&
-                                    event.timestamp < _lastBoundKeyTime + 0.25);
-                if (fromDisplaced || withinBurst) return NO;
+            if (_session.clientActive && _session.hasActiveComposition &&
+                [self isNilFocusDisplaced:senderPtr]) {
+                return NO;
             }
         }
     }
     _handlingEvent = YES;
     if (![_session isBoundToClient:sender]) {
-        _displacedClientPtr = (!focused && _session.clientActive && _session.hasActiveComposition)
-                            ? _boundClientPtr
-                            : NULL;
-        _boundClientPtr = (__bridge const void *)sender;
+        if (!focused) {
+            if (_boundClientPtr && _boundClientPtr != senderPtr) {
+                [self recordNilFocusDisplaced:_boundClientPtr];
+            }
+            _boundClientHadFocus = NO;
+        } else {
+            [self clearNilFocusDisplaced];
+            _boundClientHadFocus = YES;
+        }
+        _boundClientPtr = senderPtr;
         [_session activateForClient:sender];
 #ifdef QINGPIN_TESTING
         if (_headlessTest && !_manualFocusOverride) _testClient = sender;
@@ -558,8 +606,6 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
         _hasCaret = NO;
         [_shift cancel];
         [self hidePalettes];
-    } else if (focused) {
-        _displacedClientPtr = NULL;
     }
     const NSUInteger eventGen = _session.clientGeneration;
     @try {
@@ -575,7 +621,6 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
         }
         [_shift cancel];
         if (event.type != NSEventTypeKeyDown) return NO;
-        if (event.timestamp > 0) _lastBoundKeyTime = event.timestamp;
         NSUInteger key = event.keyCode;
         NSEventModifierFlags flags = event.modifierFlags;
         if (activeModes.useEnglish) {
@@ -609,7 +654,7 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
             return YES;
         }
         if (!_session.clientMarked) _hasCaret = NO;
-        if (!_session.hasActiveComposition) _displacedClientPtr = NULL;
+        if (!_session.hasActiveComposition) [self clearNilFocusDisplaced];
         [self showCandidates:sender queryCaret:YES];
         return YES;
     } @finally {
@@ -638,8 +683,8 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
 #endif
     [_shift cancel];
     _boundClientPtr = NULL;
-    _displacedClientPtr = NULL;
-    _lastBoundKeyTime = 0;
+    _boundClientHadFocus = NO;
+    [self clearNilFocusDisplaced];
     [_session invalidateClientSession];
     if (!_session.deliveringClient && !_handlingEvent) {
         [self hidePalettes];
@@ -649,6 +694,7 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
             [_session discardPendingChoices];
             [_session clear];
             [_session resetClientState];
+            [_session purgeIdleState];
         }
     } else {
         [self hidePalettes];
@@ -663,15 +709,15 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
     }
 #endif
     _boundClientPtr = NULL;
-    _displacedClientPtr = NULL;
-    _lastBoundKeyTime = 0;
+    _boundClientHadFocus = NO;
+    [self clearNilFocusDisplaced];
     [_shift cancel];
     [_session invalidateClientSession];
     if (!_session.deliveringClient && !_handlingEvent) {
         [_session discardPendingChoices];
         [_session clear];
         [_session resetClientState];
-        [_session resetContext];
+        [_session purgeIdleState];
     }
     [self hidePalettes];
     if (_hasIMKServer) [super inputControllerWillClose];

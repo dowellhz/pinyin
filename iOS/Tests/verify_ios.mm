@@ -18,6 +18,7 @@
 // while deterministic Simulator correctness assertions avoid flaky CPU-load timeouts.
 @interface KeyboardViewController (TestPrivate)
 - (void)refreshCandidateUI;
+- (void)keyGrid:(QPKeyGridView *)grid didTapSwipeUpText:(NSString *)text;
 @end
 
 static dispatch_time_t testSimulatorRankingDeadline(id self, SEL _cmd) {
@@ -1008,11 +1009,26 @@ int main(int argc, char *argv[]) {
             assert(proxy.contextReadCount == 0);
             tapGridKey(grid, @"key_space");
             assert([proxy.storage isEqualToString:@"你好"] && proxy.contextReadCount == 0);
+            // Double-space under secureTextEntry must NEVER read documentContextBeforeInput!
+            tapGridKey(grid, @"key_space");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"你好  "] && proxy.contextReadCount == 0);
             Session *vcSession = [vc valueForKey:@"_session"];
             assert(!vcSession.context.length);
             proxy.secureTextEntry = NO;
             [vc textWillChange:nil];
             [vc viewWillAppear:NO];
+
+            // Pre-switch Space in Field A must NOT trigger double-space period in Field B!
+            [proxy reset];
+            [proxy insertText:@"旧"];
+            tapGridKey(grid, @"key_space"); // arms _lastSpaceTime in Field A
+            proxy.documentIdentifier = [NSUUID UUID];
+            [proxy reset];
+            [proxy insertText:@"新 "];
+            [vc textDidChange:nil]; // switches to Field B, clearing _lastSpaceTime
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"新  "]);
 
             [proxy reset];
             typeWord(@"shijie");
@@ -1056,38 +1072,86 @@ int main(int argc, char *argv[]) {
             assert([proxy.storage hasSuffix:@"世界"]);
             proxy.maxContextWindow = 0;
 
-            // I2d: Immediate Clear (x) tap (< 50ms) right after commit while next-word prediction is visible!
+            // I2d + P2: Immediate Clear (x) tap (< 50ms) right after commit while next-word prediction is visible
+            // AND keyboard stays alive with zero further keystrokes: must release _commit, _recent, and _context!
             [proxy reset];
             typeWord(@"shoudao");
             tapGridKey(grid, @"key_space");
             assert([proxy.storage isEqualToString:@"收到"] && vcSession.predicting);
+            assert([vcSession.commit isEqualToString:@"收到"]);
             assert(findByID(bar, @"cand_0") != nil);
             [proxy reset]; // user taps field Clear (x) immediately while prediction "谢谢" is displayed
             [vc textDidChange:nil];
             assert(!vcSession.predicting && !vcSession.context.length && findByID(bar, @"cand_0") == nil);
+            assert(!vcSession.commit.length && [[vcSession valueForKey:@"_recent"] count] == 0);
 
-            // I3: Exception thrown by unmarkText (both before and after clearing mark), failure on first segment of
-            // partial pick, and field switch between commit and tail preedit write!
+            // I3: Exception thrown by unmarkText (both before and after clearing mark) WITHOUT resetting proxy —
+            // immediately type next word, Space, and swipe-up digit: committed word must NOT be overwritten or duplicated,
+            // no lingering mark may remain, and swipe-up auto-commit failure / doc-switch must NOT leak the symbol!
             [proxy reset];
             typeWord(@"dandu");
-            proxy.failNextUnmark = YES;
+            proxy.failNextUnmark = YES; // throws AFTER clearing mark
             tapGridKey(grid, @"key_space");
-            assert([proxy.storage isEqualToString:@"单独"]); // written once, NOT "单独单独", and uncertain outcome not learned!
-            assert(!vcSession.context.length);
+            assert([proxy.storage isEqualToString:@"单独"] && !vcSession.context.length);
+            // DO NOT reset proxy — continue typing next word, Space, and swipe-up digit '1'!
+            typeWord(@"shijie");
+            tapGridKey(grid, @"key_space");
+            tapGridKey(grid, @"key_space");
+            [vc keyGrid:grid didTapSwipeUpText:@"1"];
+            assert([proxy.storage isEqualToString:@"单独世界 1"] && proxy.markedRange.location == NSNotFound);
 
-            [proxy reset];
+            // Now failNextUnmarkBeforeEffect = YES (throws BEFORE clearing mark so host still holds markedRange!)
+            // WITHOUT resetting proxy: continue typing next word, Space, and swipe-up digit '2'!
             typeWord(@"dandu");
             proxy.failNextUnmarkBeforeEffect = YES;
             tapGridKey(grid, @"key_space");
-            assert([proxy.storage isEqualToString:@"单独"] && !vcSession.context.length);
+            assert([proxy.storage isEqualToString:@"单独世界 1单独"] && proxy.markedRange.location != NSNotFound);
+            assert(!vcSession.context.length);
+            typeWord(@"shijie");
+            tapGridKey(grid, @"key_space");
+            tapGridKey(grid, @"key_space");
+            [vc keyGrid:grid didTapSwipeUpText:@"2"];
+            assert([proxy.storage isEqualToString:@"单独世界 1单独世界 2"] && proxy.markedRange.location == NSNotFound);
 
-            // Segmented pick ("nihaoshijie" -> pick "你好") failing on first segment must NOT write tail "shi jie"!
+            // Also test failNextUnmarkBeforeEffect followed IMMEDIATELY by Space and swipe-up digit (no intermediate word)!
+            [proxy reset];
+            typeWord(@"nihao");
+            proxy.failNextUnmarkBeforeEffect = YES;
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"你好"] && proxy.markedRange.location != NSNotFound);
+            tapGridKey(grid, @"key_space");
+            [vc keyGrid:grid didTapSwipeUpText:@"3"];
+            assert([proxy.storage isEqualToString:@"你好 3"] && proxy.markedRange.location == NSNotFound);
+
+            // Swipe-up digit while composing: if auto-commit fails or switches documentIdentifier, must NOT insert digit!
+            [proxy reset];
+            typeWord(@"nihao");
+            proxy.failNextSetMarked = YES;
+            [vc keyGrid:grid didTapSwipeUpText:@"9"];
+            assert(![proxy.storage containsString:@"9"] && !vcSession.raw.length);
+            // Without resetting proxy, subsequent word still recovers cleanly!
+            typeWord(@"dandu");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"单独"] && proxy.markedRange.location == NSNotFound);
+
+            [proxy reset];
+            typeWord(@"nihao");
+            proxy.switchDocOnNextUnmark = YES;
+            [vc keyGrid:grid didTapSwipeUpText:@"8"];
+            assert([proxy.storage isEqualToString:@"新框"] && proxy.markedRange.location == NSNotFound);
+            assert(!vcSession.raw.length && !vcSession.commit.length);
+
+            // Segmented pick ("nihaoshijie" -> pick "你好") failing on first segment: check before/after diff & continue without reset!
             [proxy reset];
             typeWord(@"nihaoshijie");
+            NSString *preFailStorage = [proxy.storage copy];
             proxy.failNextSetMarked = YES;
             tapUIButton(bar, @"cand_1");
             assert(!vcSession.raw.length && !grid.composing && !vcSession.context.length);
-            assert([proxy.storage isEqualToString:@"ni hao shi jie"]);
+            assert([proxy.storage isEqualToString:preFailStorage]); // zero tail overwrite!
+            typeWord(@"shijie");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"世界"] && proxy.markedRange.location == NSNotFound);
 
             // Segmented pick switching documentIdentifier mid-commit must NOT write tail "shi jie" into new field!
             [proxy reset];
@@ -1095,7 +1159,7 @@ int main(int argc, char *argv[]) {
             proxy.switchDocOnNextUnmark = YES;
             tapUIButton(bar, @"cand_1");
             assert([proxy.storage isEqualToString:@"新框"] && proxy.markedRange.location == NSNotFound);
-            assert(!vcSession.raw.length && !grid.composing && !vcSession.context.length);
+            assert(!vcSession.raw.length && !grid.composing && !vcSession.context.length && !vcSession.commit.length);
 
             // I4: Finger presses down on candidate 0 (`TouchDown`), drag-out + drag-back keeps lock,
             // lateRanking / candidate reorder guard blocks mid-press mutation, and releasing (`TouchUpInside`)
@@ -1149,7 +1213,32 @@ int main(int argc, char *argv[]) {
             fireControlEvent(vBtn, UIControlEventTouchDown);
             fireControlEvent(vBtn, UIControlEventTouchUpInside);
             assert([proxy.storage isEqualToString:@"vv"] && !vcSession.raw.length);
-            printf("18. Privacy anchor hashing (I1), 100ms clear/cursor jump (I2), atomic commit (I3) & TouchDown lock (I4) verified OK\n");
+
+            // Top candidate bar horizontal swipe-to-scroll & unified primary candidate color across all candidates:
+            [proxy reset];
+            typeWord(@"shi");
+            UIButton *c0 = (UIButton *)findByID(bar, @"cand_0");
+            UIButton *c1 = (UIButton *)findByID(bar, @"cand_1");
+            UIButton *c12 = (UIButton *)findByID(bar, @"cand_12");
+            assert(c0 && c1 && c12);
+            assert([[c0 titleColorForState:UIControlStateNormal] isEqual:bar.theme.candidatePrimaryTextColor]);
+            assert([[c1 titleColorForState:UIControlStateNormal] isEqual:bar.theme.candidatePrimaryTextColor]);
+            assert([[c12 titleColorForState:UIControlStateNormal] isEqual:bar.theme.candidatePrimaryTextColor]);
+            UIScrollView *barScroll = [bar valueForKey:@"_scrollView"];
+            assert(barScroll && [barScroll touchesShouldCancelInContentView:c0]);
+            assert(barScroll.contentSize.width > CGRectGetWidth(barScroll.bounds));
+            // Simulate finger touching c0, then horizontal scroll cancelling c0 and sliding right to tap c12!
+            fireControlEvent(c0, UIControlEventTouchDown);
+            assert(bar.hasActiveCandidateTouch);
+            fireControlEvent(c0, UIControlEventTouchCancel);
+            assert(!bar.hasActiveCandidateTouch);
+            [barScroll setContentOffset:CGPointMake(MAX(0.0, CGRectGetMinX(c12.frame) - 20.0), 0.0) animated:NO];
+            NSString *c12Word = [c12 titleForState:UIControlStateNormal];
+            assert(c12Word.length > 0);
+            fireControlEvent(c12, UIControlEventTouchDown);
+            fireControlEvent(c12, UIControlEventTouchUpInside);
+            assert([proxy.storage isEqualToString:c12Word] && !vcSession.raw.length);
+            printf("18. Privacy anchor hashing (I1), 100ms clear/cursor jump (I2), atomic commit (I3), TouchDown lock (I4) & horizontal candidate scroll verified OK\n");
         }
 
         [vc didReceiveMemoryWarning];

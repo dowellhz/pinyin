@@ -61,6 +61,13 @@ typedef NS_ENUM(NSUInteger, CursorMode) {
 }
 @end
 
+static void waitUntilNilKey(Session *s, NSString *key, NSTimeInterval maxWait) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:maxWait];
+    while ([s valueForKey:key] != nil && deadline.timeIntervalSinceNow > 0) {
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+    }
+}
+
 static void type(Session *s, Editor *editor, NSString *keys) {
     for (NSUInteger i=0; i<keys.length; ++i) {
         [s prepareContextIn:(id<IMKTextInput>)editor];
@@ -163,20 +170,20 @@ static void checkOutputHistory(Engine *engine, SmartRanker *smart) {
     type(s,doc,@"nihao!");
     assert(!s.context.length);
     // Active idle timer purges `_context` from memory during sustained idle WITHOUT reading `s.context`,
-    // and an older timer task cannot wipe newer committed text.
-    [s setValue:@0.05 forKey:@"contextIdleTimeout"];
+    // and an older timer task cannot wipe newer committed text (sized for virtualized CI runners too).
+    [s setValue:@0.20 forKey:@"contextIdleTimeout"];
     s.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
     type(s,doc,@"bingdu ");
     assert([[s valueForKey:@"_context"] isEqual:@"病毒"]);
     assert([s valueForKey:@"_recent"] != nil);
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
+    waitUntilNilKey(s, @"_context", 1.5);
     assert([s valueForKey:@"_context"] == nil && [s valueForKey:@"_commit"] == nil && [s valueForKey:@"_recent"] == nil);
     // Active preedit must NOT be deleted when prior committed context expires during mid-word pause,
     // and completing the word commits cleanly; reset context afterwards to isolate the next timer check.
     type(s,doc,@"bingdu ");
     type(s,doc,@"sh");
     assert([s.raw isEqual:@"sh"]);
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
+    waitUntilNilKey(s, @"_context", 1.5);
     assert([s valueForKey:@"_context"] == nil && [s.raw isEqual:@"sh"] && [s.preedit isEqual:@"sh"]);
     type(s,doc,@"ijie ");
     assert([s.commit isEqual:@"世界"] && [[s valueForKey:@"_context"] isEqual:@"世界"]);
@@ -187,19 +194,22 @@ static void checkOutputHistory(Engine *engine, SmartRanker *smart) {
     s.quickText = qt;
     type(s,doc,@";rq ");
     assert([s valueForKey:@"_commit"] != nil && [s valueForKey:@"_context"] == nil);
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
+    waitUntilNilKey(s, @"_commit", 1.5);
     assert([s valueForKey:@"_commit"] == nil);
     s.quickText = nil;
     [s resetContext];
-    [s setValue:@0.07 forKey:@"contextIdleTimeout"];
+    [s setValue:@0.60 forKey:@"contextIdleTimeout"];
     type(s,doc,@"bingdu ");
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
-    [s setValue:@0.22 forKey:@"contextIdleTimeout"];
+    NSTimeInterval firstCommitAt = NSProcessInfo.processInfo.systemUptime;
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.18]];
+    [s setValue:@1.30 forKey:@"contextIdleTimeout"];
     type(s,doc,@"fashengle ");
     assert([[s valueForKey:@"_context"] isEqual:@"病毒发生了"]);
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.07]];
+    while (NSProcessInfo.processInfo.systemUptime - firstCommitAt < 0.72) {
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
     assert([[s valueForKey:@"_context"] isEqual:@"病毒发生了"]);
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+    waitUntilNilKey(s, @"_context", 2.5);
     assert([s valueForKey:@"_context"] == nil);
     [s setValue:@15.0 forKey:@"contextIdleTimeout"];
     s.learning=[[LearnedWords alloc] initWithPath:@":memory:"];

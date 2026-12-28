@@ -1056,60 +1056,126 @@ static void checkController(Engine *engine) {
         controllerType(ctl, docB, @"andu ");
         assert([docB.text isEqual:@"B:单独世界单独"] && !docB.marked.length);
 
-        // 3e (M1). Focus temporarily nil (`currentClient == nil`) — verify BOTH orderings + accidental click on blur:
-        // Ordering A: A is STILL mid-pinyin ("nihao", NOT committed yet) when focus becomes nil and user enters B:
-        // B's first key `'s'` (after human switch gap >= 0.25s) enters preedit immediately (not leaked as English);
-        // A's late Space, letter `'x'`, and Shift arriving between B's `'s'` and `'hijie'` are rejected without wiping B;
-        // accidental panel click while focus is nil hides panel without committing into unfocused window;
-        // restoring focus to B and finishing `'hijie '` commits "世界" once; returning to A works on first key!
-        [ctl activateServer:docA];
-        controllerType(ctl, docA, @"nihao");
-        assert([docA.marked isEqual:@"nihao"]);
-        [ctl setSimulatedFocusedClient:nil];
-        gSimEventClock += 0.50;
-        docB.turnMutations = 0;
-        assert([ctl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock) client:docB]);
-        assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"] && ctl.candidatesVisible);
-        assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:docA]);
-        assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.04) client:docA]);
-        assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.40) client:docA]); // displaced A still blocked!
-        assert(![ctl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.05) client:docA]);
-        assert(![ctl handleEvent:flagsEvent(kVK_Shift, 0, gSimEventClock + 0.10) client:docA]);
-        assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"] && !im.useEnglish);
-        assert([docA.text isEqual:@"A:"]);
-        // Accidental click on candidate panel while `currentClient == nil` (real window blur) hides panel without writing!
-        NSUInteger bInsertsBeforeClick = docB.insertCalls;
-        ctl.candidateClickHandler(0);
-        assert(!ctl.candidatesVisible && docB.insertCalls == bInsertsBeforeClick && [ctl.session.raw isEqual:@"s"]);
-        // Restore focus to B and finish `"hijie "` -> "世界" committed once!
-        [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
-        controllerType(ctl, docB, @"hijie ");
-        assert([docB.text isEqual:@"B:单独世界单独世界"] && !docB.marked.length && !ctl.session.raw.length);
+        // 3e (M1). Focus temporarily nil (`currentClient == nil`) — verify all three audit cases without any magic time threshold:
+        // (i) Fast switch A (still mid-pinyin "nihao") -> B at 100ms, 249ms, 250ms, and 251ms:
+        //     B's first key `'s'` ALWAYS enters pinyin preedit (never leaked as English), B can keep typing `'h'` while
+        //     focus is still nil, and A's late Space/digit/letter(+20ms & +400ms)/Shift are rejected!
+        const NSTimeInterval switchGaps[] = { 0.100, 0.249, 0.250, 0.251 };
+        for (size_t gi = 0; gi < sizeof(switchGaps) / sizeof(switchGaps[0]); ++gi) {
+            docA.text = @"A:";
+            docA.marked = @"";
+            docB.text = @"B:";
+            docB.marked = @"";
+            LearnedWords *m1Learn = [[LearnedWords alloc] initWithPath:@":memory:"];
+            ctl.session.learning = m1Learn;
+            [ctl activateServer:docA];
+            controllerType(ctl, docA, @"nihao");
+            assert([docA.marked isEqual:@"nihao"]);
+            [ctl setSimulatedFocusedClient:nil];
+            gSimEventClock += switchGaps[gi];
+            docB.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock) client:docB]);
+            assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"] && ctl.candidatesVisible);
+            // B can even type a second letter `'h'` while `currentClient` is STILL transiently nil!
+            docB.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0, @"h", 0, gSimEventClock + 0.03) client:docB]);
+            assert([docB.marked isEqual:@"sh"] && [ctl.session.raw isEqual:@"sh"]);
+            // Displaced A's late Space, digit, letter (+20ms and +400ms), and Shift cannot hijack or wipe B!
+            assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.04) client:docA]);
+            assert(![ctl handleEvent:keyDownEvent(0, @"1", 0, gSimEventClock + 0.05) client:docA]);
+            assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.06) client:docA]);
+            assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.40) client:docA]);
+            assert(![ctl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.07) client:docA]);
+            assert(![ctl handleEvent:flagsEvent(kVK_Shift, 0, gSimEventClock + 0.12) client:docA]);
+            assert([docB.marked isEqual:@"sh"] && [ctl.session.raw isEqual:@"sh"] && !im.useEnglish);
+            assert([docA.text isEqual:@"A:"] && ![m1Learn rank:@[] input:@"nihao"].count);
+            [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
+            controllerType(ctl, docB, @"ijie ");
+            assert([docB.text isEqual:@"B:世界"] && !docB.marked.length && !ctl.session.raw.length);
+        }
 
-        // Ordering B: A finished ("nihao "), focus becomes nil, B types `'s'`, A's late Space/letter arrive in burst,
-        // then B restores focus and commits "世界" once; genuinely switching back to A works on first key!
+        // (ii) Ordering B: A ALREADY finished committing ("nihao "), focus drops to nil, B starts typing `'s'` (at 100ms),
+        //      focus stays nil, and A sends a late letter `'x'` 20ms, 50ms, AND 400ms after B's `'s'` (plus Space & digit):
+        //      displaced A MUST NOT rebind or clear B's pinyin even though A had no active composition when focus left!
+        docA.text = @"A:";
+        docA.marked = @"";
+        docB.text = @"B:";
+        docB.marked = @"";
         [ctl activateServer:docA];
         controllerType(ctl, docA, @"nihao ");
-        assert([docA.text isEqual:@"A:你好"] && !docA.marked.length);
+        assert([docA.text isEqual:@"A:你好"] && !docA.marked.length && !ctl.session.hasActiveComposition);
         [ctl setSimulatedFocusedClient:nil];
-        gSimEventClock += 0.50;
+        gSimEventClock += 0.10;
         docB.turnMutations = 0;
         assert([ctl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock) client:docB]);
         assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"]);
         assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:docA]);
+        assert(![ctl handleEvent:keyDownEvent(0, @"1", 0, gSimEventClock + 0.03) client:docA]);
         assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.05) client:docA]);
-        assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"]);
+        assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.40) client:docA]); // 400ms late letter on already-committed A!
+        assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"] && [docA.text isEqual:@"A:你好"]);
         [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
         controllerType(ctl, docB, @"hijie ");
-        assert([docB.text isEqual:@"B:单独世界单独世界世界"] && !docB.marked.length);
+        assert([docB.text isEqual:@"B:世界"] && !docB.marked.length);
         // Genuinely returning to A (even while focus is temporarily nil, now that B finished) works on first key!
         [ctl setSimulatedFocusedClient:nil];
-        gSimEventClock += 0.50;
+        gSimEventClock += 0.10;
         controllerType(ctl, docA, @"d");
         assert([docA.marked isEqual:@"d"] && [ctl.session.raw isEqual:@"d"]);
         [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docA];
         controllerType(ctl, docA, @"andu ");
         assert([docA.text isEqual:@"A:你好单独"] && !docA.marked.length);
+
+        // (iii) Real blur while A is mid-pinyin ("nihao") and B has NOT sent any key yet (`currentClient` drops A -> nil):
+        //       compare Space, Digit `'1'`, and Mouse candidate click side-by-side — ALL THREE must hide the candidate panel,
+        //       refuse writing into blurred background A, and record zero learning; then verify both direct refocus to A
+        //       AND switching to B followed by returning to A!
+        for (int trigger = 0; trigger < 3; ++trigger) {
+            docA.text = @"A:";
+            docA.marked = @"";
+            docB.text = @"B:";
+            docB.marked = @"";
+            LearnedWords *blurLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+            ctl.session.learning = blurLearn;
+            [ctl activateServer:docA];
+            controllerType(ctl, docA, @"nihao");
+            assert([docA.marked isEqual:@"nihao"] && ctl.candidatesVisible);
+            NSUInteger aInsertsBeforeBlur = docA.insertCalls;
+            [ctl setSimulatedFocusedClient:nil]; // real window blur (A had focus, now nil)
+            if (trigger == 0) {
+                assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.05) client:docA]);
+            } else if (trigger == 1) {
+                assert(![ctl handleEvent:keyDownEvent(0, @"1", 0, gSimEventClock + 0.05) client:docA]);
+            } else {
+                ctl.candidateClickHandler(0);
+            }
+            gSimEventClock += 0.10;
+            // Identical post-blur state across Space, Digit 1, and Mouse click!
+            assert(!ctl.candidatesVisible);
+            assert([docA.text isEqual:@"A:"] && docA.insertCalls == aInsertsBeforeBlur);
+            assert([docA.marked isEqual:@"nihao"] && [ctl.session.raw isEqual:@"nihao"]);
+            assert(![blurLearn rank:@[] input:@"nihao"].count);
+
+            if (trigger < 2) {
+                // Direct focus restoration to A: first key works cleanly without duplicate or lost preedit!
+                [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docA];
+                controllerType(ctl, docA, @" ");
+                assert([docA.text isEqual:@"A:你好"] && !docA.marked.length && !ctl.session.raw.length);
+            } else {
+                // Focus instead moves to B (100ms fast entry under nil focus), then returns to A (`"dandu "`):
+                docB.turnMutations = 0;
+                assert([ctl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock + 0.10) client:docB]);
+                [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
+                controllerType(ctl, docB, @"hijie ");
+                assert([docB.text isEqual:@"B:世界"] && [docA.text isEqual:@"A:"]);
+                [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docA];
+                controllerType(ctl, docA, @"dandu ");
+                assert([docA.text isEqual:@"A:单独"] && !docA.marked.length && ![blurLearn rank:@[] input:@"nihao"].count);
+            }
+        }
+        // Reset docA.text baseline for subsequent 3g assertion
+        docA.text = @"A:你好单独";
+        docA.marked = @"";
 
         // 3f (M4). Late ranking arriving after focus already moved to another client (before activateServer:)
         // must NOT mutate the invalidated session's candidates, while hiding palettes cleanly.

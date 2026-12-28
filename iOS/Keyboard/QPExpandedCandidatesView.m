@@ -26,6 +26,16 @@
 }
 @end
 
+@interface QPExpandedScrollView : UIScrollView
+@end
+
+@implementation QPExpandedScrollView
+- (BOOL)touchesShouldCancelInContentView:(UIView *)view {
+    (void)view;
+    return YES;
+}
+@end
+
 static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     sv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     sv.automaticallyAdjustsScrollIndicatorInsets = NO;
@@ -88,13 +98,14 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
         _gridCard.clipsToBounds = YES;
         [self addSubview:_gridCard];
 
-        _scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
+        _scrollView = [[QPExpandedScrollView alloc] initWithFrame:CGRectZero];
         _scrollView.clipsToBounds = YES;
         _scrollView.showsHorizontalScrollIndicator = NO;
         _scrollView.delaysContentTouches = NO;
         _scrollView.canCancelContentTouches = YES;
         _scrollView.alwaysBounceVertical = YES;
         _scrollView.alwaysBounceHorizontal = NO;
+        [_scrollView.panGestureRecognizer addTarget:self action:@selector(onScrollPan:)];
         QPConfigurePlainExpandedScrollView(_scrollView);
         [_gridCard addSubview:_scrollView];
 
@@ -286,6 +297,14 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
         _scrollView.contentSize = CGSizeMake(W, y + rowH + 6.0);
         [CATransaction commit];
     }];
+}
+
+- (void)onScrollPan:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        _activeTouchCount = 0;
+        _pressedTag = NSNotFound;
+        _pressedCandidate = nil;
+    }
 }
 
 - (void)onTouchDown:(UIButton *)sender {

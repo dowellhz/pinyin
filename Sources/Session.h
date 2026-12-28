@@ -83,6 +83,7 @@ enum { MaxInlinePrefix = 128 };
 - (BOOL)canManage:(NSInteger)index;
 - (BOOL)manage:(NSInteger)index action:(WordPreference)action;
 - (void)resetContext;
+- (void)purgeIdleState;
 - (void)scheduleIdleCleanupIfNeeded;
 - (BOOL)needsCursorCheckIn:(id)client;
 - (void)checkCursor:(NSUInteger)cursor;

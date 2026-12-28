@@ -28,6 +28,18 @@
 }
 @end
 
+@interface QPCandidateScrollView : UIScrollView
+@end
+
+@implementation QPCandidateScrollView
+- (BOOL)touchesShouldCancelInContentView:(UIView *)view {
+    (void)view;
+    // Default UIScrollView returns NO for UIControl (UIButton), blocking horizontal drag-to-scroll
+    // when the finger lands on a candidate button with delaysContentTouches = NO.
+    return YES;
+}
+@end
+
 static void QPConfigurePlainScrollView(UIScrollView *sv) {
     sv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     sv.automaticallyAdjustsScrollIndicatorInsets = NO;
@@ -94,8 +106,8 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         _quickSymbols = @[@"，", @"。", @"？", @"！", @"、", @"：", @"“”"];
         _englishQuickSymbols = @[@",", @".", @"?", @"!", @"'", @"@", @"/"];
         _quickButtonPool = [NSMutableArray arrayWithCapacity:7];
-        _candidateButtonPool = [NSMutableArray arrayWithCapacity:40];
-        _candidateLongPressPool = [NSMutableArray arrayWithCapacity:40];
+        _candidateButtonPool = [NSMutableArray arrayWithCapacity:64];
+        _candidateLongPressPool = [NSMutableArray arrayWithCapacity:64];
 
         _backdropView = [[QPCandidateSliceView alloc] initWithFrame:CGRectZero];
         _backdropView.hidden = YES;
@@ -108,7 +120,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         _cardView.clipsToBounds = YES;
         [self addSubview:_cardView];
 
-        _scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
+        _scrollView = [[QPCandidateScrollView alloc] initWithFrame:CGRectZero];
         _scrollView.clipsToBounds = YES;
         _scrollView.showsHorizontalScrollIndicator = NO;
         _scrollView.showsVerticalScrollIndicator = NO;
@@ -117,6 +129,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         _scrollView.alwaysBounceHorizontal = YES;
         _scrollView.alwaysBounceVertical = NO;
         _scrollView.directionalLockEnabled = YES;
+        [_scrollView.panGestureRecognizer addTarget:self action:@selector(onScrollPan:)];
         QPConfigurePlainScrollView(_scrollView);
         [_cardView addSubview:_scrollView];
 
@@ -278,7 +291,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
                             _theme.identifier ?: @"default",
                             _theme.dark ? 1 : 0, _englishMode ? 1 : 0, predicting ? 1 : 0,
                             _themePickerOpen ? 1 : 0];
-    NSUInteger sigLimit = MIN(next.count, 40u);
+    NSUInteger sigLimit = MIN(next.count, 64u);
     for (NSUInteger i = 0; i < sigLimit; ++i) {
         [sig appendFormat:@"%@:%lu\x1F", next[i].text ?: @"", (unsigned long)next[i].consumed];
     }
@@ -378,7 +391,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         }
 
         if (_themeHeaderLabel) _themeHeaderLabel.hidden = YES;
-        NSUInteger limit = MIN(_candidates.count, 40u);
+        NSUInteger limit = MIN(_candidates.count, 64u);
         while (_candidateButtonPool.count < limit) {
             UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
             [btn addTarget:self action:@selector(onCandidateTouchDown:) forControlEvents:UIControlEventTouchDown];
@@ -388,6 +401,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
             UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
                 initWithTarget:self action:@selector(onCandidateLongPress:)];
             lp.minimumPressDuration = 0.42;
+            lp.allowableMovement = 8.0;
             [btn addGestureRecognizer:lp];
             [_scrollView addSubview:btn];
             [_candidateButtonPool addObject:btn];
@@ -398,20 +412,21 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         UIFont *secondaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
         NSDictionary *primaryAttrs = @{NSFontAttributeName: primaryFont};
         NSDictionary *secondaryAttrs = @{NSFontAttributeName: secondaryFont};
+        UIColor *candidateColor = _theme.candidatePrimaryTextColor;
+        UIColor *highlightColor = _theme.candidateSecondaryTextColor;
         CGFloat x = _theme.isTextured ? 8.0 : 4.0;
         for (NSUInteger i = 0; i < limit; ++i) {
             NSString *text = _candidates[i].text ?: @"";
             BOOL primary = (i == 0 && !_predicting);
             UIFont *font = primary ? primaryFont : secondaryFont;
-            UIColor *color = primary ? _theme.candidatePrimaryTextColor : _theme.candidateSecondaryTextColor;
             CGSize textSize = [text sizeWithAttributes:(primary ? primaryAttrs : secondaryAttrs)];
             CGFloat itemW = MAX(40.0, ceil(textSize.width) + 22.0);
 
             UIButton *btn = _candidateButtonPool[i];
             btn.frame = CGRectMake(x, 0, itemW, cardH);
             [btn setTitle:text forState:UIControlStateNormal];
-            [btn setTitleColor:color forState:UIControlStateNormal];
-            [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateHighlighted];
+            [btn setTitleColor:candidateColor forState:UIControlStateNormal];
+            [btn setTitleColor:highlightColor forState:UIControlStateHighlighted];
             btn.titleLabel.font = font;
             btn.tag = (NSInteger)i;
             btn.accessibilityIdentifier = [NSString stringWithFormat:@"cand_%lu", (unsigned long)i];
@@ -426,6 +441,14 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         _scrollView.contentSize = CGSizeMake(x + 10.0, cardH);
         [CATransaction commit];
     }];
+}
+
+- (void)onScrollPan:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        _activeTouchCount = 0;
+        _pressedTag = NSNotFound;
+        _pressedCandidate = nil;
+    }
 }
 
 - (void)onCandidateTouchDown:(UIButton *)sender {
