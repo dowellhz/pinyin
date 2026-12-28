@@ -95,6 +95,7 @@ enum { SessionRetiredClients = 8 };
         _markedClientLocation = NSNotFound;
         _markedClientFallbackCursor = NSNotFound;
         _markedClientFallbackLen = 0;
+        _markedClientRangeSupported = NO;
         [self clear];
     }
     return self;
@@ -446,6 +447,7 @@ static BOOL containsChineseText(NSString *text) {
     _markedClientLocation = NSNotFound;
     _markedClientFallbackCursor = NSNotFound;
     _markedClientFallbackLen = 0;
+    _markedClientRangeSupported = NO;
 }
 
 #if TARGET_OS_IOS
@@ -557,6 +559,10 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         return;
     }
     [self restoreRaw:@""];
+}
+
+- (void)restoreItems:(NSArray<Candidate *> *)items {
+    _items = items ?: @[];
 }
 #endif
 

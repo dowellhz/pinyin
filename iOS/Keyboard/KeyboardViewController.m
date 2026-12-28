@@ -153,7 +153,55 @@ static void QPUpdateMarkedAnchorPending(QPMarkedAnchorState *st, NSString *pendi
             if (!vc || vc->_englishMode || vc->_isDisappearing || !win || !vc->_session.raw.length) return;
             if (vc->_candidateBar.hasActiveCandidateTouch || vc->_expandedView.hasActiveCandidateTouch ||
                 vc->_candidateMenuOverlay != nil || [vc isSecureProxy]) return;
+            const BOOL isT9 = vc->_session.t9Mode;
+            NSArray<Candidate *> *prevItems = vc->_session.items;
+            NSString *prevPreedit = isT9 ? ([vc formattedInlinePreedit] ?: @"") : @"";
             apply();
+            if (isT9 && vc->_hasMarkedText && !vc->_needsUnmarkBeforeNextEdit) {
+                NSString *nextPreedit = [vc formattedInlinePreedit];
+                if (nextPreedit.length > 0 && ![nextPreedit isEqualToString:prevPreedit]) {
+                    id<UITextDocumentProxy> proxy = vc.textDocumentProxy;
+                    if (proxy) {
+                        NSUUID *beforeDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
+                        QPMarkedAnchorState savedAnchor = vc->_markedAnchor;
+                        BOOL savedReported = vc->_proxyReportedMarkedPresence;
+                        [vc markProxyEdited];
+                        QPUpdateMarkedAnchorPending(&vc->_markedAnchor, nextPreedit);
+                        @try {
+                            [proxy setMarkedText:nextPreedit selectedRange:NSMakeRange(nextPreedit.length, 0)];
+                            NSUUID *afterDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
+                            if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) {
+                                vc->_virtualCursor = 0;
+                                vc->_hasMarkedText = NO;
+                                vc->_needsUnmarkBeforeNextEdit = NO;
+                                vc->_lastDeliveredRaw = nil;
+                                vc->_lastDeliveredT9Filter = nil;
+                                vc->_lastSpaceTime = 0;
+                                vc->_lastDocumentID = afterDoc;
+                                [vc clearMarkedAnchors];
+                                [vc->_session clear];
+                                [vc->_session purgeIdleState];
+                                vc->_keyGrid.composing = NO;
+                                [vc collapseExpandedCandidates];
+                                [vc refreshCandidateUI];
+                                return;
+                            }
+                            vc->_lastDeliveredRaw = [vc->_session.raw copy];
+                            vc->_lastDeliveredT9Filter = [vc->_session.t9FilterSyllable copy];
+                            if (proxy.hasText || proxy.selectedText.length > 0) {
+                                vc->_proxyReportedMarkedPresence = YES;
+                            }
+                        } @catch (NSException *e) {
+                            (void)e;
+                            vc->_markedAnchor = savedAnchor;
+                            vc->_proxyReportedMarkedPresence = savedReported;
+                            [vc->_session restoreItems:prevItems];
+                            [vc refreshCandidateUI];
+                            return;
+                        }
+                    }
+                }
+            }
             [vc refreshCandidateUI];
         };
         if (NSThread.isMainThread) work();

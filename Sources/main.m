@@ -206,17 +206,9 @@ enum { NilFocusDisplacedCap = 8 };
 #endif
         if (!visible || controller.activeModes.useEnglish ||
             controllerSecureInputActive() || (!controller.isHeadlessTest && NSEvent.pressedMouseButtons)) return;
-        if (![controller currentClient]) {
-            if (controller->_handlingEvent || s.deliveringClient) return;
-            const NSUInteger lateGen = s.clientGeneration;
-            if (![s reconcileDeferredMarkInClient:current hasOrphanHostMark:NULL] ||
-                !s.clientActive || s.clientGeneration != lateGen ||
-                ![s isBoundToClient:current] || !s.raw.length) {
-                if (!s.hasActiveComposition) [controller clearNilFocusDisplaced];
-                [controller hidePalettes];
-                return;
-            }
-        }
+        // Never issue out-of-band host IPC in lateRanking when focus has never been confirmed:
+        // drop the late reorder while keeping the user's current preedit and candidates editable.
+        if (![controller currentClient]) return;
         apply();
         // Never query IMKTextInput attributesForCharacterIndex: out-of-band after handleEvent: returned;
         // reuse the cached inline caret so lateRanking cannot collide with an incoming client keystroke RPC.
@@ -458,17 +450,25 @@ enum { NilFocusDisplacedCap = 8 };
     if (!current || ![_session isBoundToClient:current]) { [self hidePalettes]; return; }
     if (_deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus) {
         const NSUInteger menuGen = _session.clientGeneration;
-        if ([self currentClient] == current) {
+        BOOL focusedNow = ([self currentClient] == current);
+        QPMarkReconcileState markState = [_session reconcileDeferredMarkInClient:current hasOrphanHostMark:NULL];
+        if (markState == QPMarkReconcileAborted ||
+            !_session.clientActive || _session.clientGeneration != menuGen ||
+            ![_session isBoundToClient:current]) {
+            [self hidePalettes];
+            return;
+        }
+        if (markState == QPMarkReconcileUnknown) {
+            if (focusedNow) _boundClientHadFocus = YES;
+            _deferredUnderNilFocus = YES;
+            return;
+        }
+        if (focusedNow) {
             _boundClientHadFocus = YES;
             _deferredUnderNilFocus = NO;
         }
-        if (![_session reconcileDeferredMarkInClient:current hasOrphanHostMark:NULL] ||
-            !_session.clientActive || _session.clientGeneration != menuGen ||
-            ![_session isBoundToClient:current] || !_session.hasActiveComposition) {
-            if (!_session.hasActiveComposition) {
-                [self clearNilFocusDisplaced];
-                [self hidePalettes];
-            }
+        if (!_session.hasActiveComposition) {
+            [self clearNilFocusDisplaced];
             [self hidePalettes];
             return;
         }
@@ -485,17 +485,25 @@ enum { NilFocusDisplacedCap = 8 };
         ![_session isBoundToClient:current]) return nil;
     if (_deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus) {
         const NSUInteger menuGen = _session.clientGeneration;
-        if ([self currentClient] == current) {
+        BOOL focusedNow = ([self currentClient] == current);
+        QPMarkReconcileState markState = [_session reconcileDeferredMarkInClient:current hasOrphanHostMark:NULL];
+        if (markState == QPMarkReconcileAborted ||
+            !_session.clientActive || _session.clientGeneration != menuGen ||
+            ![_session isBoundToClient:current]) {
+            [self hidePalettes];
+            return nil;
+        }
+        if (markState == QPMarkReconcileUnknown) {
+            if (focusedNow) _boundClientHadFocus = YES;
+            _deferredUnderNilFocus = YES;
+            return nil;
+        }
+        if (focusedNow) {
             _boundClientHadFocus = YES;
             _deferredUnderNilFocus = NO;
         }
-        if (![_session reconcileDeferredMarkInClient:current hasOrphanHostMark:NULL] ||
-            !_session.clientActive || _session.clientGeneration != menuGen ||
-            ![_session isBoundToClient:current] || !_session.hasActiveComposition) {
-            if (!_session.hasActiveComposition) {
-                [self clearNilFocusDisplaced];
-                [self hidePalettes];
-            }
+        if (!_session.hasActiveComposition) {
+            [self clearNilFocusDisplaced];
             [self hidePalettes];
             return nil;
         }
@@ -583,13 +591,10 @@ enum { NilFocusDisplacedCap = 8 };
         const NSUInteger clickGen = s.clientGeneration;
         BOOL focusedNow = ([controller currentClient] == clickClient);
         BOOL needClickReconcile = controller->_deferredUnderNilFocus || !focusedNow || !controller->_boundClientHadFocus;
-        if (focusedNow) {
-            controller->_boundClientHadFocus = YES;
-            controller->_deferredUnderNilFocus = NO;
-        }
         if (needClickReconcile && s.hasActiveComposition) {
             BOOL orphanHostMark = NO;
-            if (![s reconcileDeferredMarkInClient:clickClient hasOrphanHostMark:&orphanHostMark] ||
+            QPMarkReconcileState markState = [s reconcileDeferredMarkInClient:clickClient hasOrphanHostMark:&orphanHostMark];
+            if (markState == QPMarkReconcileAborted ||
                 !s.clientActive || s.clientGeneration != clickGen || ![s isBoundToClient:clickClient]) {
                 if (!s.clientActive || [s matchesBoundClient:clickClient]) {
                     [s clear];
@@ -598,12 +603,24 @@ enum { NilFocusDisplacedCap = 8 };
                 [controller hidePalettes];
                 return;
             }
+            if (markState == QPMarkReconcileUnknown) {
+                if (focusedNow) controller->_boundClientHadFocus = YES;
+                controller->_deferredUnderNilFocus = YES;
+                return;
+            }
+            if (focusedNow) {
+                controller->_boundClientHadFocus = YES;
+                controller->_deferredUnderNilFocus = NO;
+            }
             if (!s.hasActiveComposition) {
                 if (orphanHostMark) [s retractOrphanMarkInClient:clickClient];
                 [controller clearNilFocusDisplaced];
                 [controller hidePalettes];
                 return;
             }
+        } else if (focusedNow) {
+            controller->_boundClientHadFocus = YES;
+            controller->_deferredUnderNilFocus = NO;
         }
         if (s.predicting) {
             [s prepareContextIn:clickClient];
@@ -675,8 +692,8 @@ enum { NilFocusDisplacedCap = 8 };
             BOOL firstFocusConfirm = !_boundClientHadFocus;
             _boundClientHadFocus = YES;
             if (_deferredUnderNilFocus || firstFocusConfirm) {
-                _deferredUnderNilFocus = NO;
                 needDeferredReconcile = _session.hasActiveComposition;
+                if (!needDeferredReconcile) _deferredUnderNilFocus = NO;
             }
         } else if (_boundClientHadFocus) {
             // Client reference is currently unavailable (`currentClient == nil`) after having reported
@@ -733,10 +750,13 @@ enum { NilFocusDisplacedCap = 8 };
             return NO;
         }
         BOOL orphanHostMark = NO;
+        BOOL markUnconfirmed = NO;
         if (needDeferredReconcile) {
-            if (![_session reconcileDeferredMarkInClient:sender hasOrphanHostMark:&orphanHostMark] ||
+            QPMarkReconcileState markState = [_session reconcileDeferredMarkInClient:sender hasOrphanHostMark:&orphanHostMark];
+            if (markState == QPMarkReconcileAborted ||
                 !_session.clientActive || _session.clientGeneration != eventGen ||
                 ![_session isBoundToClient:sender]) {
+                _deferredUnderNilFocus = NO;
                 if (!_session.clientActive || [_session matchesBoundClient:sender]) {
                     [_session clear];
                     [_session resetClientState];
@@ -744,15 +764,22 @@ enum { NilFocusDisplacedCap = 8 };
                 [self hidePalettes];
                 return NO;
             }
-            if (!_session.hasActiveComposition) {
-                [self clearNilFocusDisplaced];
-                [self hidePalettes];
+            if (markState == QPMarkReconcileUnknown) {
+                markUnconfirmed = YES;
+                _deferredUnderNilFocus = YES;
+            } else {
+                _deferredUnderNilFocus = NO;
+                if (!_session.hasActiveComposition) {
+                    [self clearNilFocusDisplaced];
+                    [self hidePalettes];
+                }
             }
         }
         InputModes *activeModes = self.activeModes;
         if (event.type==NSEventTypeFlagsChanged) {
             if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
-            if (activeModes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
+            if (!markUnconfirmed && activeModes.tapEnabled &&
+                [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
                 !_session.raw.length && !_session.inlinePrefix.length) [self changeLanguageForClient:sender];
             return NO;
         }
@@ -765,8 +792,44 @@ enum { NilFocusDisplacedCap = 8 };
         NSEventModifierFlags flags = event.modifierFlags;
         if (activeModes.useEnglish) {
             if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
-            else if (_session.raw.length || _session.inlinePrefix.length) [self commitComposition:sender];
+            else if (!markUnconfirmed && (_session.raw.length || _session.inlinePrefix.length)) [self commitComposition:sender];
             return NO;
+        }
+        if (markUnconfirmed) {
+            if (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
+                         NSEventModifierFlagControl | NSEventModifierFlagCapsLock)) {
+                return NO;
+            }
+            if (key == kVK_Escape || key == kVK_Delete) {
+                [_session discardPendingChoices];
+                _session.inlinePrefix = nil;
+                [_session clear];
+                _deferredUnderNilFocus = NO;
+                [_session deliverTo:sender];
+                _hasCaret = NO;
+                [self clearNilFocusDisplaced];
+                [self hidePalettes];
+                return YES;
+            }
+            if (canStartCompositionEvent(event, NO)) {
+                [_session discardPendingChoices];
+                [_session clear];
+                [_session resetClientState];
+                [_session purgeIdleState];
+                _deferredUnderNilFocus = NO;
+                _hasCaret = NO;
+            } else {
+                NSString *chars = event.characters;
+                unichar ch = (chars.length == 1) ? [chars characterAtIndex:0] : 0;
+                BOOL wouldCommit = (ch == ' ') || (ch >= '1' && ch <= '0' + PageSize) ||
+                                   (key == kVK_Return) || (key == kVK_ANSI_KeypadEnter) || (key == kVK_Tab) ||
+                                   (ch && [@",.? !:;()[]<>\\" rangeOfString:chars].location != NSNotFound);
+                if (wouldCommit) {
+                    if (_session.items.count) [self showCandidates:sender queryCaret:NO];
+                    return YES;
+                }
+                return NO;
+            }
         }
         BOOL hadPrediction=_session.predicting;
         if (!self.isHeadlessTest) _session.predictionsEnabled=predictions;

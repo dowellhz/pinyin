@@ -1521,7 +1521,72 @@ int main(int argc, char *argv[]) {
                 assert(t9Sess.raw.length == 0 && proxy.markedRange.location == NSNotFound && proxy.storage.length >= 2);
 
                 // (b) Late ranking arriving in 6..60ms (~18ms) after 6ms sync timeout:
-                // set context "我喜欢吃" so rerankT9 promotes a contextual 'mi' word (changing top candidate in lateRanking!)
+                // verify lateRanking actually fires on the Session path, changes candidate #0 AND its Pinyin reading
+                // (e.g. '4826543': 'guan jie' <-> 'huan jie'), synchronizes host markedText, Return commit, and Backspace!
+                [t9Sess clear];
+                [proxy reset];
+                NSArray<Candidate *> *base4826543 = [t9Eng lookupT9:@"4826543"];
+                assert(base4826543.count >= 2);
+                NSString *lexTopWord = base4826543.firstObject.text;
+                NSString *lexTopPy = base4826543.firstObject.pinyin;
+                // Choose context opposing lexTopPy so 8M rerankT9 deterministically switches both word AND reading!
+                NSString *switchCtx = [lexTopPy hasPrefix:@"guan"] ? @"疼痛得到了" : @"膝盖";
+                for (int checkAction = 0; checkAction < 3; ++checkAction) {
+                    [t9Sess clear];
+                    [proxy reset];
+                    [proxy insertText:switchCtx];
+                    [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
+                    for (NSUInteger i = 0; i < 6; ++i) {
+                        NSString *d = [@"4826543" substringWithRange:NSMakeRange(i, 1)];
+                        tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                    }
+                    pumpRunLoop(0.03);
+                    // Hold worker queue 16ms on the 7th digit so sync returns lexTopWord/lexTopPy at 6ms,
+                    // and lateRanking fires at ~18..25ms switching top candidate AND reading!
+                    dispatch_async(rankQueue, ^{ usleep(16000); });
+                    tapGridKey(grid, @"key_t9_3");
+                    NSString *syncWord = [t9Sess.items.firstObject.text copy];
+                    NSString *syncMarked = [proxy.markedSubstring copy];
+                    assert([syncWord isEqualToString:lexTopWord] && [syncMarked isEqualToString:lexTopPy]);
+
+                    if (checkAction == 2) {
+                        // Simulate setMarkedText: failure during lateRanking preedit sync -> must roll back cleanly to sync state!
+                        proxy.failNextSetMarked = YES;
+                    }
+                    pumpRunLoop(0.045);
+                    if (checkAction == 2) {
+                        assert([t9Sess.items.firstObject.text isEqualToString:syncWord]);
+                        assert([proxy.markedSubstring isEqualToString:syncMarked]);
+                        assert([[(UIButton *)findByID(bar, @"cand_0") titleForState:UIControlStateNormal] isEqualToString:syncWord]);
+                        tapGridKey(grid, @"key_return");
+                        NSString *expectRaw = [syncMarked stringByReplacingOccurrencesOfString:@" " withString:@""];
+                        assert([proxy.storage isEqualToString:[switchCtx stringByAppendingString:expectRaw]]);
+                    } else {
+                        NSString *lateWord = [t9Sess.items.firstObject.text copy];
+                        NSString *latePreedit = [t9Sess.preedit copy];
+                        assert(![lateWord isEqualToString:syncWord]);
+                        assert(![latePreedit isEqualToString:syncMarked]);
+                        // Host markedText and candidate bar MUST both reflect the new reading & top candidate!
+                        assert([proxy.markedSubstring isEqualToString:latePreedit]);
+                        assert([[(UIButton *)findByID(bar, @"cand_0") titleForState:UIControlStateNormal] isEqualToString:lateWord]);
+                        if (checkAction == 0) {
+                            // Return commits exact space-stripped Pinyin matching the updated host markedText!
+                            tapGridKey(grid, @"key_return");
+                            NSString *expectRaw = [latePreedit stringByReplacingOccurrencesOfString:@" " withString:@""];
+                            assert([proxy.storage isEqualToString:[switchCtx stringByAppendingString:expectRaw]]);
+                            assert(proxy.markedRange.location == NSNotFound);
+                        } else {
+                            // Next Backspace steps down cleanly from 7 -> 6 digits with synchronized host markedText!
+                            tapGridKey(grid, @"key_backspace");
+                            assert([t9Sess.raw isEqualToString:@"482654"]);
+                            assert([proxy.markedSubstring isEqualToString:t9Sess.preedit]);
+                            [t9Sess clear];
+                        }
+                    }
+                }
+
+                // Also verify '64426' + filter 'mi' (`mi'426`) under 6..60ms lateRanking: consumed stays 5 (never 4)!
+                [t9Sess clear];
                 [proxy reset];
                 [proxy insertText:@"我喜欢吃"];
                 [t9Sess recordOutput:@"我喜欢吃" endingAt:4 client:nil];
@@ -1532,17 +1597,17 @@ int main(int argc, char *argv[]) {
                 pumpRunLoop(0.04);
                 tapUIButton(bar, @"cand_expand");
                 assert(!exp.hidden);
-                // Hold worker queue for 16ms so selectT9Syllable:@"mi" hits the 6ms sync timeout and delivers lateRanking at ~18..25ms!
                 dispatch_async(rankQueue, ^{ usleep(16000); });
                 tapUIButton(exp, @"exp_syl_mi");
-                // Immediately after 6ms sync return (before lateRanking runs on main queue):
+                NSString *miSyncTop = [t9Sess.items.firstObject.text copy];
                 assert(t9Sess.items.firstObject.consumed == 5);
                 for (Candidate *c in t9Sess.items) {
                     assert(c.consumed <= 5);
                 }
-                // Pump main runloop 45ms so lateRanking fires and updates candidates:
                 pumpRunLoop(0.045);
+                assert(![t9Sess.items.firstObject.text isEqualToString:miSyncTop]); // lateRanking genuinely fired & reordered!
                 assert(t9Sess.items.firstObject.consumed == 5);
+                assert([proxy.markedSubstring isEqualToString:t9Sess.preedit]);
                 for (Candidate *c in t9Sess.items) {
                     assert(c.consumed <= 5);
                 }

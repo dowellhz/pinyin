@@ -65,16 +65,22 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 @property(nonatomic) NSUInteger markedRangeCalls;
 @property(nonatomic) NSUInteger selectedRangeCalls;
 @property(nonatomic) NSUInteger caretQueryCalls;
+@property(nonatomic) NSUInteger attributedSubstringCalls;
 @property(nonatomic) NSUInteger turnMutations;
 @property(nonatomic) BOOL reenterOnQuery;
 @property(nonatomic) BOOL omitMarkedRange;
+@property(nonatomic) NSUInteger omitMarkedRangeCount;
 @property(nonatomic) BOOL throwNextMarkedRange;
+@property(nonatomic) NSUInteger throwMarkedRangeCount;
+@property(nonatomic) NSUInteger nilAttributedSubstringCount;
+@property(nonatomic) NSUInteger throwAttributedSubstringCount;
 @property(nonatomic) QueryLifecycleAction queryAction;
 @property(nonatomic) QueryLifecycleAction selectedRangeAction;
 @property(nonatomic) BOOL failNextSetMarked;
 @property(nonatomic) BOOL failNextInsert;
 @property(nonatomic) BOOL failAfterMutatingInsert;
 @property(nonatomic, copy) void (^onMarkedRangeQuery)(void);
+@property(nonatomic, copy) void (^onAttributedSubstringQuery)(void);
 @property(nonatomic, copy) void (^onSetMarkedText)(void);
 @property(nonatomic, copy) void (^onInsertText)(void);
 @property(nonatomic, copy) void (^onSelectedRangeQuery)(void);
@@ -128,12 +134,34 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
         _throwNextMarkedRange = NO;
         [NSException raise:@"SimulatedIPCError" format:@"markedRange failed"];
     }
+    if (_throwMarkedRangeCount > 0) {
+        --_throwMarkedRangeCount;
+        [NSException raise:@"SimulatedIPCError" format:@"markedRange count failure"];
+    }
+    if (_omitMarkedRangeCount > 0) {
+        --_omitMarkedRangeCount;
+        return NSMakeRange(NSNotFound, 0);
+    }
     if (_omitMarkedRange) return NSMakeRange(NSNotFound, 0);
     return self.marked.length ? NSMakeRange(self.text.length, self.marked.length) : NSMakeRange(NSNotFound, 0);
 }
 - (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
+    ++_attributedSubstringCalls;
     // Enforce privacy boundary: IME must ONLY ever inspect the active markedRange, never surrounding document text.
     assert(self.marked.length > 0 && NSEqualRanges(range, NSMakeRange(self.text.length, self.marked.length)));
+    if (_onAttributedSubstringQuery) {
+        void (^hook)(void) = _onAttributedSubstringQuery;
+        _onAttributedSubstringQuery = nil;
+        hook();
+    }
+    if (_throwAttributedSubstringCount > 0) {
+        --_throwAttributedSubstringCount;
+        [NSException raise:@"SimulatedIPCError" format:@"attributedSubstringFromRange failed"];
+    }
+    if (_nilAttributedSubstringCount > 0) {
+        --_nilAttributedSubstringCount;
+        return nil;
+    }
     return [[NSAttributedString alloc] initWithString:self.marked];
 }
 - (void)insertText:(id)rawText replacementRange:(NSRange)range {
@@ -188,6 +216,21 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
         hook();
     }
     if (_reentrantSession) [_reentrantSession finishIn:(id<IMKTextInput>)self];
+}
+@end
+
+// Proxy that forwards IMKTextInput methods EXCEPT attributedSubstringFromRange: to simulate hosts lacking text readback.
+@interface NoSubstringClientProxy : NSObject
+@property(nonatomic, strong) Document *target;
+@end
+@implementation NoSubstringClientProxy
+- (BOOL)respondsToSelector:(SEL)aSelector {
+    if (aSelector == @selector(attributedSubstringFromRange:)) return NO;
+    return [super respondsToSelector:aSelector] || [_target respondsToSelector:aSelector];
+}
+- (id)forwardingTargetForSelector:(SEL)aSelector {
+    if (aSelector == @selector(attributedSubstringFromRange:)) return nil;
+    return _target;
 }
 @end
 
@@ -1306,16 +1349,21 @@ static void checkController(Engine *engine) {
                         if (initMode == 0) {
                             initDoc.omitMarkedRange = YES;
                         } else if (initMode == 1) {
-                            initDoc.omitMarkedRange = YES;
-                            __weak Document *weakInitDoc = initDoc;
-                            initDoc.onMarkedRangeQuery = ^{ weakInitDoc.omitMarkedRange = NO; };
+                            // Genuinely omit ONLY the 1st markedRange query!
+                            initDoc.omitMarkedRangeCount = 1;
                         } else {
                             initDoc.throwNextMarkedRange = YES;
                         }
                         controllerType(initCtl, initDoc, typed);
+                        if (initMode == 1 && singleKey) {
+                            assert(!initCtl.session.markedClientRangeSupported);
+                        } else if (initMode == 1 && !singleKey) {
+                            assert(initCtl.session.markedClientRangeSupported);
+                        }
                         assert([initDoc.marked isEqual:typed]);
                         NSString *expectedTop = initCtl.session.items.firstObject.text;
                         assert(expectedTop.length > 0);
+                        BOOL hadRangeSupportBeforeBlur = initCtl.session.markedClientRangeSupported;
 
                         [initCtl setSimulatedFocusedClient:nil];
                         assert(![initCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.03) client:initDoc]);
@@ -1331,10 +1379,19 @@ static void checkController(Engine *engine) {
                         [initCtl setSimulatedFocusedClient:(id<IMKTextInput>)initDoc];
                         controllerType(initCtl, initDoc, @" ");
                         if (resumeState == 0) {
-                            assert([initDoc.text isEqual:@"A: "] && !initDoc.marked.length && !initCtl.session.raw.length);
                             assert(![initLearn rank:@[] input:typed].count);
-                            controllerType(initCtl, initDoc, @"shijie ");
-                            assert([initDoc.text isEqual:@"A: 世界"] && !initDoc.marked.length);
+                            if (hadRangeSupportBeforeBlur) {
+                                // Confirmed Gone: session cleared and Space passed through cleanly
+                                assert([initDoc.text isEqual:@"A: "] && !initDoc.marked.length && !initCtl.session.raw.length);
+                                controllerType(initCtl, initDoc, @"shijie ");
+                                assert([initDoc.text isEqual:@"A: 世界"] && !initDoc.marked.length);
+                            } else {
+                                // Host never reported markedRange before blur, so empty range is Unknown:
+                                // Space refuses blind commit without leaking stray space, and next word recovers cleanly!
+                                assert([initDoc.text isEqual:@"A:"] && !initDoc.marked.length);
+                                controllerType(initCtl, initDoc, @"shijie ");
+                                assert([initDoc.text isEqual:@"A:世界"] && !initDoc.marked.length && !initCtl.session.raw.length);
+                            }
                         } else if (resumeState == 1) {
                             assert([initDoc.text isEqual:@"A:x "] && !initDoc.marked.length && !initCtl.session.raw.length);
                             assert(![initLearn rank:@[] input:typed].count);
@@ -1521,13 +1578,24 @@ static void checkController(Engine *engine) {
                     }
                     uDocB.turnMutations = 0;
                     if (op == 0) {
-                        // Late ranking callback
+                        // Late ranking callback under unconfirmed focus (`currentClient == nil`):
+                        // dropped WITHOUT out-of-band host IPC, leaving B's active preedit editable!
+                        NSUInteger callsBeforeLate = uDocB.markedRangeCalls;
                         __block BOOL lateApplied = NO;
                         uCtl.session.refreshCandidates(^{ lateApplied = YES; });
+                        assert(!lateApplied && uDocB.markedRangeCalls == callsBeforeLate);
+                        assert(uCtl.candidatesVisible && [uCtl.session.raw isEqual:@"shijie"]);
                         if (!bLeft) {
-                            assert(lateApplied && uCtl.candidatesVisible);
+                            // Original pinyin remains editable after lateRanking was dropped!
+                            assert([uCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.04) client:uDocB]);
+                            assert([uDocB.marked isEqual:@"shiji"]);
+                            controllerType(uCtl, uDocB, @"e ");
+                            assert([uDocB.text isEqual:@"B:世界"] && !uDocB.marked.length);
                         } else {
-                            assert(!lateApplied && !uCtl.candidatesVisible && !uCtl.session.raw.length);
+                            // Once an actual key arrives after B left editing, mark reconciliation clears stale session!
+                            BOOL handled = [uCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.04) client:uDocB];
+                            assert(!handled && [uDocB.text isEqual:@"B:"] && !uCtl.candidatesVisible && !uCtl.session.raw.length);
+                            assert(![uLearn rank:@[] input:@"shijie"].count);
                         }
                     } else if (op == 1) {
                         // Mouse candidate click
@@ -1562,6 +1630,279 @@ static void checkController(Engine *engine) {
                         }
                     }
                 }
+            }
+
+            // (ix) Audit M1 Three-State Recovery Matrix:
+            // Profile 0: Single transient failure (`throwMarkedRangeCount = 1`)
+            // Profile 1: Repeated query failures (`throwMarkedRangeCount = 99`)
+            // Profile 2: Host NEVER reports markedRange (`omitMarkedRange = YES` permanently, including AFTER focus resume — LLDB case!)
+            // Verify Space, Digit 1, Mouse click, Backspace, Esc, and Next Word ("shijie "):
+            // - Never blindly commits unconfirmed "dan", never leaks stray space/digit while mark is active,
+            //   and NEVER leaves behind orphaned "dan" on the host that QingPin can no longer manage!
+            for (int profile = 0; profile < 3; ++profile) {
+                for (int act = 0; act < 6; ++act) {
+                    Document *mDoc = [Document new];
+                    mDoc.text = @"A:";
+                    if (profile == 2) mDoc.omitMarkedRange = YES; // stays YES permanently!
+                    LearnedWords *mLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                    QingInputController *mCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                               ranker:(SmartRanker *)[StubRanker new]
+                                                                                             learning:mLearn
+                                                                                                modes:nil
+                                                                                               client:(id<IMKTextInput>)mDoc];
+                    [mCtl activateServer:mDoc];
+                    controllerType(mCtl, mDoc, @"dan");
+                    assert([mDoc.marked isEqual:@"dan"]);
+                    NSString *wantDan = mCtl.session.items.firstObject.text;
+
+                    [mCtl setSimulatedFocusedClient:nil];
+                    assert(![mCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.03) client:mDoc]);
+                    // Host retains mark "dan"; focus returns to mDoc (profile == 2 keeps omitMarkedRange == YES!)
+                    if (profile == 0) mDoc.throwMarkedRangeCount = 1;
+                    else if (profile == 1) mDoc.throwMarkedRangeCount = 99;
+                    [mCtl setSimulatedFocusedClient:(id<IMKTextInput>)mDoc];
+
+                    if (act == 0) {
+                        // Space
+                        controllerType(mCtl, mDoc, @" ");
+                        assert([mDoc.text isEqual:@"A:"] && mDoc.insertCalls == 0 && [mDoc.marked isEqual:@"dan"]);
+                        assert([mCtl.session.raw isEqual:@"dan"]); // still managed, NOT orphaned!
+                        if (profile == 0) {
+                            // Transient failure recovered on 2nd Space -> commits "但"!
+                            controllerType(mCtl, mDoc, @" ");
+                            assert([mDoc.text isEqual:[@"A:" stringByAppendingString:wantDan]] && !mDoc.marked.length);
+                        } else {
+                            // Persistent Unknown: Esc or next word recovers cleanly with zero orphan "dan"!
+                            controllerType(mCtl, mDoc, @"shijie ");
+                            assert([mDoc.text isEqual:@"A:世界"] && !mDoc.marked.length && !mCtl.session.raw.length);
+                        }
+                    } else if (act == 1) {
+                        // Digit 1
+                        controllerType(mCtl, mDoc, @"1");
+                        assert([mDoc.text isEqual:@"A:"] && mDoc.insertCalls == 0 && [mDoc.marked isEqual:@"dan"]);
+                        if (profile == 0) {
+                            controllerType(mCtl, mDoc, @"1");
+                            assert([mDoc.text isEqual:[@"A:" stringByAppendingString:wantDan]] && !mDoc.marked.length);
+                        } else {
+                            assert([mCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.03) client:mDoc]);
+                            assert([mDoc.text isEqual:@"A:"] && !mDoc.marked.length && !mCtl.session.raw.length);
+                        }
+                    } else if (act == 2) {
+                        // First press Space (arms candidate window on resume), then Mouse click
+                        controllerType(mCtl, mDoc, @" ");
+                        assert(mCtl.candidatesVisible && mCtl.candidateClickHandler != nil);
+                        mDoc.turnMutations = 0;
+                        mCtl.candidateClickHandler(0);
+                        if (profile == 0) {
+                            // Space consumed the 1st failure, so Mouse click #2 succeeds!
+                            assert([mDoc.text isEqual:[@"A:" stringByAppendingString:wantDan]] && !mDoc.marked.length);
+                        } else {
+                            assert([mDoc.text isEqual:@"A:"] && mDoc.insertCalls == 0 && [mDoc.marked isEqual:@"dan"]);
+                            assert([mCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.03) client:mDoc]);
+                            assert([mDoc.text isEqual:@"A:"] && !mDoc.marked.length && !mCtl.session.raw.length);
+                        }
+                    } else if (act == 3) {
+                        // Backspace
+                        mDoc.turnMutations = 0;
+                        assert([mCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.03) client:mDoc]);
+                        assert([mDoc.text isEqual:@"A:"] && !mDoc.marked.length && !mCtl.session.raw.length);
+                        controllerType(mCtl, mDoc, @"shijie ");
+                        assert([mDoc.text isEqual:@"A:世界"] && !mDoc.marked.length);
+                    } else if (act == 4) {
+                        // Esc
+                        mDoc.turnMutations = 0;
+                        assert([mCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.03) client:mDoc]);
+                        assert([mDoc.text isEqual:@"A:"] && !mDoc.marked.length && !mCtl.session.raw.length);
+                        controllerType(mCtl, mDoc, @"shijie ");
+                        assert([mDoc.text isEqual:@"A:世界"] && !mDoc.marked.length);
+                    } else {
+                        // Direct Next Word ("shijie ", and also test same starting letter "dandu ")
+                        controllerType(mCtl, mDoc, @"dandu ");
+                        assert([mDoc.text isEqual:@"A:单独"] && !mDoc.marked.length && !mCtl.session.raw.length);
+                    }
+                }
+            }
+
+            // (x) Audit M2-1: Generation change mid-query inside finishIn: (`commitComposition:`, `deactivateServer:`,
+            // and `changeLanguage:`) across `onMarkedRangeQuery` and `onAttributedSubstringQuery`:
+            // immediately aborts stale write/retract so neither old nor newly activated session is mutated!
+            for (int finishEntry = 0; finishEntry < 3; ++finishEntry) {
+                for (int whichHook = 0; whichHook <= 1; ++whichHook) {
+                    for (int transition = 0; transition < 3; ++transition) {
+                        Document *fDocA = [Document new];
+                        fDocA.text = @"A:";
+                        Document *fDocB = [Document new];
+                        fDocB.text = @"B:";
+                        InputModes *fModes = [[InputModes alloc] initWithDefaults:nil];
+                        QingInputController *fCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                   ranker:(SmartRanker *)[StubRanker new]
+                                                                                                 learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                    modes:fModes
+                                                                                                   client:(id<IMKTextInput>)fDocA];
+                        [fCtl activateServer:fDocA];
+                        controllerType(fCtl, fDocA, @"dan");
+                        assert([fDocA.marked isEqual:@"dan"]);
+                        [fCtl setSimulatedFocusedClient:nil];
+                        NSUInteger aSetBefore = fDocA.setMarkedCalls;
+                        NSUInteger aInsBefore = fDocA.insertCalls;
+
+                        __weak QingInputController *weakFCtl = fCtl;
+                        __weak Document *weakFDocA = fDocA;
+                        void (^switchBlock)(void) = ^{
+                            QingInputController *c = weakFCtl;
+                            Document *da = weakFDocA;
+                            if (transition == 0) {
+                                [c activateServer:fDocB];
+                            } else if (transition == 1) {
+                                // Same proxy switches to new internal target holding its own mark
+                                da.marked = @"新选区";
+                                [c activateServer:da];
+                            } else {
+                                [c inputControllerWillClose];
+                            }
+                        };
+                        if (whichHook == 0) fDocA.onMarkedRangeQuery = switchBlock;
+                        else fDocA.onAttributedSubstringQuery = switchBlock;
+
+                        fDocA.turnMutations = 0;
+                        if (finishEntry == 0) {
+                            [fCtl commitComposition:fDocA];
+                        } else if (finishEntry == 1) {
+                            [fCtl deactivateServer:fDocA];
+                        } else {
+                            [fCtl performSelector:@selector(changeLanguageForClient:) withObject:fDocA];
+                        }
+                        assert(fDocA.insertCalls == aInsBefore && fDocA.setMarkedCalls == aSetBefore);
+                        assert(fDocB.insertCalls == 0 && fDocB.setMarkedCalls == 0);
+                        if (whichHook == 0) assert(fDocA.attributedSubstringCalls == 0);
+                        if (transition == 1) assert([fDocA.marked isEqual:@"新选区"]);
+                    }
+                }
+            }
+
+            // (xi) Audit M2-2: Same proxy switches from A ("dan" at {2,3}) to B ("shi" at {2,3}) when
+            // attributedSubstringFromRange: is unsupported, returns nil, throws, or returns "shi":
+            // A must NEVER commit "但"/"dan" or retract B's "shi"!
+            for (int subMode = 0; subMode < 4; ++subMode) {
+                for (int op = 0; op < 5; ++op) {
+                    Document *backing = [Document new];
+                    backing.text = @"A:";
+                    NoSubstringClientProxy *noSubProxy = [NoSubstringClientProxy new];
+                    noSubProxy.target = backing;
+                    id clientObj = (subMode == 0) ? (id)noSubProxy : (id)backing;
+                    QingInputController *pCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                               ranker:(SmartRanker *)[StubRanker new]
+                                                                                             learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                modes:nil
+                                                                                               client:(id<IMKTextInput>)clientObj];
+                    [pCtl activateServer:clientObj];
+                    for (NSUInteger i = 0; i < 3; ++i) {
+                        backing.turnMutations = 0;
+                        NSString *ch = [@"dan" substringWithRange:NSMakeRange(i, 1)];
+                        assert([pCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:clientObj]);
+                    }
+                    assert([backing.marked isEqual:@"dan"]);
+                    [pCtl setSimulatedFocusedClient:nil];
+                    assert(![pCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:clientObj]);
+
+                    // Switch internal target on same proxy to B ("B:", mark "shi" — identical {2, 3} range!)
+                    backing.text = @"B:";
+                    backing.marked = @"shi";
+                    if (subMode == 1) backing.nilAttributedSubstringCount = 99;
+                    else if (subMode == 2) backing.throwAttributedSubstringCount = 99;
+
+                    NSUInteger setBefore = backing.setMarkedCalls;
+                    NSUInteger insBefore = backing.insertCalls;
+                    [pCtl setSimulatedFocusedClient:(id<IMKTextInput>)clientObj];
+                    backing.turnMutations = 0;
+                    if (op == 0) {
+                        [pCtl commitComposition:clientObj];
+                    } else if (op == 1) {
+                        [pCtl deactivateServer:clientObj];
+                    } else if (op == 2) {
+                        [pCtl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.03) client:clientObj];
+                        [pCtl handleEvent:flagsEvent(kVK_Shift, 0, gSimEventClock + 0.06) client:clientObj];
+                    } else if (op == 3) {
+                        [pCtl handleEvent:keyDownEvent(kVK_LeftArrow, @"", 0, gSimEventClock + 0.03) client:clientObj];
+                    } else {
+                        [pCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.03) client:clientObj];
+                    }
+                    assert([backing.text isEqual:@"B:"] && [backing.marked isEqual:@"shi"]);
+                    assert(backing.setMarkedCalls == setBefore && backing.insertCalls == insBefore);
+                }
+            }
+
+            // (xii) Audit M2-3: Secure input or target switch occurring during `markedRange` MUST immediately stop
+            // before issuing `attributedSubstringFromRange:` (`attributedSubstringCalls == 0`) and never wipe a new target!
+            for (int secOrSwitch = 0; secOrSwitch < 2; ++secOrSwitch) {
+                Document *sDocA = [Document new];
+                sDocA.text = @"A:";
+                Document *sDocB = [Document new];
+                sDocB.text = @"B:";
+                sDocB.marked = @"shi";
+                QingInputController *sCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                           ranker:(SmartRanker *)[StubRanker new]
+                                                                                         learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                            modes:nil
+                                                                                           client:(id<IMKTextInput>)sDocA];
+                simulatedSecureInput = NO;
+                [sCtl activateServer:sDocA];
+                controllerType(sCtl, sDocA, @"dan");
+                [sCtl setSimulatedFocusedClient:nil];
+                assert(![sCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:sDocA]);
+                [sCtl setSimulatedFocusedClient:(id<IMKTextInput>)sDocA];
+                sDocA.attributedSubstringCalls = 0;
+                __weak QingInputController *weakSCtl = sCtl;
+                sDocA.onMarkedRangeQuery = ^{
+                    if (secOrSwitch == 0) {
+                        simulatedSecureInput = YES;
+                    } else {
+                        [weakSCtl activateServer:sDocB];
+                    }
+                };
+                sDocA.turnMutations = 0;
+                assert(![sCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.04) client:sDocA]);
+                assert(sDocA.attributedSubstringCalls == 0);
+                if (secOrSwitch == 0) {
+                    assert(!sDocA.marked.length && !sCtl.session.raw.length);
+                    simulatedSecureInput = NO;
+                } else {
+                    assert([sDocB.marked isEqual:@"shi"] && sDocB.setMarkedCalls == 0);
+                }
+            }
+
+            // (xiii) Audit M4 Three-Group Comparison (No Ranker vs Sync Ranker vs Dropped Late Ranking) under unconfirmed focus
+            // even when `omitMarkedRange = YES`: lateRanking makes 0 host IPC calls and preserves editable pinyin!
+            for (int rGroup = 0; rGroup < 3; ++rGroup) {
+                Document *m4DocA = [Document new];
+                m4DocA.text = @"A:";
+                Document *m4DocB = [Document new];
+                m4DocB.text = @"B:";
+                m4DocB.omitMarkedRange = YES;
+                StubRanker *m4Ranker = [StubRanker new];
+                m4Ranker.enabled = (rGroup != 0);
+                QingInputController *m4Ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                            ranker:(SmartRanker *)m4Ranker
+                                                                                          learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                             modes:nil
+                                                                                            client:(id<IMKTextInput>)m4DocA];
+                [m4Ctl activateServer:m4DocA];
+                [m4Ctl setSimulatedFocusedClient:nil];
+                assert([m4Ctl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock + 0.03) client:m4DocB]);
+                m4DocB.omitMarkedRange = NO; // allow active mark inspection on keystrokes while lateRanking stays 0-IPC
+                controllerType(m4Ctl, m4DocB, @"hijie");
+                assert([m4DocB.marked isEqual:@"shijie"] && m4Ctl.candidatesVisible);
+                if (rGroup == 2) {
+                    m4DocB.omitMarkedRange = YES; // even if range is unavailable when lateRanking fires, pinyin is NOT wiped!
+                    NSUInteger mrBefore = m4DocB.markedRangeCalls;
+                    __block BOOL lateRan = NO;
+                    m4Ctl.session.refreshCandidates(^{ lateRan = YES; });
+                    assert(!lateRan && m4DocB.markedRangeCalls == mrBefore);
+                    assert([m4Ctl.session.raw isEqual:@"shijie"] && [m4DocB.marked isEqual:@"shijie"]);
+                    m4DocB.omitMarkedRange = NO;
+                }
+                controllerType(m4Ctl, m4DocB, @" ");
+                assert([m4DocB.text isEqual:@"B:世界"] && !m4DocB.marked.length);
             }
         }
         docA.text = @"A:你好单独";

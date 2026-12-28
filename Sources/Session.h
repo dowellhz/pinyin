@@ -78,6 +78,7 @@ enum { MaxInlinePrefix = 128 };
 @property(nonatomic) NSUInteger markedClientLocation;
 @property(nonatomic) NSUInteger markedClientFallbackCursor;
 @property(nonatomic) NSUInteger markedClientFallbackLen;
+@property(nonatomic) BOOL markedClientRangeSupported;
 - (void)activateForClient:(id)client;
 - (BOOL)isBoundToClient:(id)client;
 - (BOOL)matchesBoundClient:(id)client;
@@ -111,6 +112,7 @@ enum { MaxInlinePrefix = 128 };
 - (void)restoreRaw:(NSString *)raw;
 #if TARGET_OS_IOS
 - (void)restoreRaw:(NSString *)raw t9Filter:(NSString *)filter;
+- (void)restoreItems:(NSArray<Candidate *> *)items;
 #endif
 - (void)clear;
 @end

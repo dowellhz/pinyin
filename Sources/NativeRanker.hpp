@@ -338,9 +338,9 @@ struct Norm {
         offset.clear();
         rmsOnly = true;
     }
-    void applyRms32(float __attribute__((ext_vector_type(16))) &lo,
-                    float __attribute__((ext_vector_type(16))) &hi) const {
-        using VecF32 = float __attribute__((ext_vector_type(16)));
+    using VecF32x16 = float __attribute__((ext_vector_type(16)));
+    void applyRms32(VecF32x16 &lo, VecF32x16 &hi) const {
+        using VecF32 = VecF32x16;
         VecF32 vsq = lo * lo + hi * hi;
         auto q8 = vsq.lo + vsq.hi;
         auto q4 = q8.lo + q8.hi;
