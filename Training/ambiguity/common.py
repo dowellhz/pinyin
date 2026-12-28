@@ -54,11 +54,10 @@ def unseen(key):
 
 def lexical():
     mapping=defaultdict(set)
-    for name in ("phrases","common","domains","spoken","rime-ice"):
+    for name in ("phrases","common","domains","spoken","base"):
         for line in (ROOT/"Data"/(name+".tsv")).read_text().splitlines():
             if not line or line.startswith("#"): continue
             t,k,_=line.split("\t")
-            if name=="rime-ice": t,k=k,t
             if len(t)==2: mapping[k.replace(" ","")].add(t)
     return {k:v for k,v in mapping.items() if len(v)>=2}
 

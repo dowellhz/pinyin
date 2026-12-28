@@ -449,7 +449,7 @@ int main(int argc, char **argv) {
         assert([s.context isEqual:@"请帮我"]);
         type(s,doc,@"jcyx");
         assert([s.items.firstObject.text isEqual:@"检查一下"] && s.items.firstObject.consumed==4);
-        assert([[s.items valueForKey:@"text"] containsObject:@"轿车一下"]);
+        assert([[s.items valueForKey:@"text"] containsObject:@"坚持一下"]);
         type(s,doc,@" ");
         assert(!s.raw.length && [s.context isEqual:@"请帮我检查一下"]);
         doc.cursor=0;

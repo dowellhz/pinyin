@@ -14,5 +14,5 @@ https://huggingface.co/datasets/HuggingFaceFW/fineweb-2
 Contains information from FineWeb-2, which is made available under the ODC Attribution License 1.0.
 https://opendatacommons.org/licenses/by/1-0/
 
-候选由轻拼公开词库生成。词库来源、修改说明和许可见 Data/NOTICE.md、Data/COPYING 和 Data/THUOCL-LICENSE。
+候选由轻拼公开词库生成。词库来源、修改说明和许可见 Data/NOTICE.md、Data/THUOCL-LICENSE、Data/jieba-LICENSE、Data/pypinyin-LICENSE 和 Data/phrase-pinyin-data-LICENSE。
 上游数据各自适用的许可见以上链接。仓库不分发原始语料、个人输入记录或第三方模型权重。

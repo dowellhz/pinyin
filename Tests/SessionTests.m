@@ -236,7 +236,9 @@ static void checkCharacters(Session *s) {
     assert([s.preedit isEqual:@"王小ming"] && !s.commit);
     assert([s key:kVK_Delete characters:@"" flags:0]);
     assert([s.preedit isEqual:@"王xiaoming"]);
-    type(s, @"51");
+    NSUInteger xiaoSlot = [[s.items valueForKey:@"text"] indexOfObject:@"晓"];
+    assert(xiaoSlot != NSNotFound && xiaoSlot < PageSize);
+    type(s, [NSString stringWithFormat:@"%lu1", (unsigned long)(xiaoSlot + 1)]);
     assert([s.commit isEqual:@"王晓明"] && !s.raw.length && !s.syllableLabel);
     type(s, @"xi'an");
     assert([s key:kVK_Tab characters:@"\t" flags:0]);

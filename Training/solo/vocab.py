@@ -13,11 +13,11 @@ def main():
             else: counts.update(raw)
     # Cover all public decoder entries first, then common characters from training sources.
     primary=set()
-    for name in ("common","phrases","rime-ice","spoken","domains","cities","places","given","surnames"):
+    for name in ("common","phrases","base","spoken","domains","cities","places","given","surnames"):
         with (ROOT/"Data"/(name+".tsv")).open() as f:
             for line in f:
                 if line.startswith("#") or not line.strip(): continue
-                primary.update(line.strip().split("\t")[int(name=="rime-ice")])
+                primary.update(line.strip().split("\t")[0])
     primary={c for c in primary if "一"<=c<="鿿"}
     chars=sorted((chr(i) for i in range(0x4e00,0xa000)),
                  key=lambda c:(-int(c in primary),-counts[c],ord(c)))

@@ -14,6 +14,7 @@
 简拼	jian pin	160000
 全拼	quan pin	160000
 编程	bian cheng	300000
+编译	bian yi	150000
 程序员	cheng xu yuan	240000
 人工智能	ren gong zhi neng	250000
 大模型	da mo xing	180000
@@ -107,7 +108,7 @@
 北京大学	bei jing da xue	730000
 语音输入	yu yin shu ru	300000
 # 开发和调试，明确多音字读法
-重构	chong gou	275000
+重构	chong gou	340000
 代码重构	dai ma chong gou	46000
 重构代码	chong gou dai ma	46000
 重试	chong shi	105000

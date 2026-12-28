@@ -22,9 +22,9 @@ def vocab():
     cs=dict.fromkeys(json.loads((OLD/"tokens.json").read_text()))
     for w,_ in entries(): cs.update(dict.fromkeys(w))
     freqs=Counter()
-    for s in (ROOT/"Data/rime-ice.tsv").read_text().splitlines():
+    for s in (ROOT/"Data/base.tsv").read_text().splitlines():
         if not s or s.startswith("#"): continue
-        k,w,n=s.split("\t")
+        w,k,n=s.split("\t")
         if len(w)==1: freqs[w]+=int(n)
     cs.update(dict.fromkeys(w for w,_ in freqs.most_common()))
     tokens=list(cs)[:8192]

@@ -67,8 +67,8 @@ class LexiconTests(unittest.TestCase):
 
     def test_spoken_and_city_readings(self):
         data = Path(__file__).parents[1] / "Data"
-        syllables = {row.split("\t")[0] for row in (data / "rime-ice.tsv").read_text().splitlines()
-                     if row and not row.startswith("#") and len(row.split("\t")[1]) == 1}
+        syllables = {row.split("\t")[1] for row in (data / "base.tsv").read_text().splitlines()
+                     if row and not row.startswith("#") and len(row.split("\t")[0]) == 1}
         for stem in ("spoken", "cities", "online", "colloquial"):
             rows = list(read_tsv(data / (stem + ".tsv")))
             self.assertEqual(len(rows), len({word for word, _, _ in rows}))

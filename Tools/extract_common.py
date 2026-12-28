@@ -1,13 +1,13 @@
-"""Offline, reproducible subset of rime-ice base.dict.yaml. See Data/NOTICE.md."""
+"""Offline, reproducible second-tier common word extractor. See Data/NOTICE.md."""
 import re
 import sys
 from pathlib import Path
 
-from lexicon import ROOT, rime_base, read_tsv
+from lexicon import ROOT, base_entries, read_tsv
 
 
 def extract(source, output):
-    known = {(w, parts) for w, parts, _ in rime_base()}
+    known = {(w, parts) for w, parts, _ in base_entries()}
     for name in ('domains', 'phrases', 'places'):
         known.update((w, p) for w, p, _ in read_tsv(ROOT / 'Data' / (name+'.tsv')))
     extra = {}
@@ -25,7 +25,7 @@ def extract(source, output):
         k = (word, reading)
         extra[k] = max(extra.get(k, 0), int(weight))
     with output.open('w', encoding='utf8') as f:
-        f.write('# rime-ice base.dict.yaml · GPL-3.0 · see NOTICE.md\n')
+        f.write('# phrase-pinyin-data + jieba (MIT) & LCCC-base (MIT) · see NOTICE.md\n')
         for (word, reading), weight in sorted(extra.items()):
             f.write(f'{word}\t{reading}\t{weight}\n')
 

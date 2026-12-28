@@ -6,7 +6,7 @@
 
 - 聊天取自 Wang 等人发布的 [LCCC-base](https://github.com/thu-coai/CDial-GPT)，通过 [silver/lccc](https://huggingface.co/datasets/silver/lccc/tree/5bd582fa28cd7143f2f9c852e08e23089d677c44) 的 lccc_base_train.jsonl.gz 获取。只读训练文件。数据卡标注 MIT，附项目原文 LCCC-LICENSE。聊天 ID 中的数字是该文件中从 0 开始的对话行号。
 - 网页取自 Hugging Face 的 [FineWeb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2/tree/af9c13333eb981300149d5ca60a8e9d659b276b9/data/cmn_Hani/train)。本数据库包含来自 FineWeb-2 的信息，数据库依 [ODC Attribution 1.0](https://opendatacommons.org/licenses/by/1-0/) 提供。本次仅使用 cmn_Hani/train/000_00000.parquet 的前 300 个行组作为抽样范围，按配额提前结束，代表性有限。保留原始文档 ID。文件片段及元数据各有独立 SHA-256。
-- 候选由轻拼公开版词库生成。相关来源和许可见 NOTICE.md、COPYING、THUOCL-LICENSE。credits.tsv 每行依次为样本 ID、来源和对话行号或网页文档 ID。原文和候选均可能包含错误、不当内容或个人信息，过滤不能保证完全清除。分发前另行审查原始内容、许可和署名。
+- 候选由轻拼公开版词库生成。相关来源和许可见 LICENSE、Data/NOTICE.md 及 Data/*-LICENSE。credits.tsv 每行依次为样本 ID、来源和对话行号或网页文档 ID。原文和候选均可能包含错误、不当内容或个人信息，过滤不能保证完全清除。分发前另行审查原始内容、许可和署名。
 
 ## 样本和限制
 

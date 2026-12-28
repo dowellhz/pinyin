@@ -70,33 +70,8 @@ def apple_words(path):
                 yield word
 
 
-def rime_base():
-    chars = defaultdict(list)
-    entries = []
-    for row in (ROOT / 'Data/rime-ice.tsv').read_text(encoding='utf8').splitlines():
-        if not row or row.startswith('#'):
-            continue
-        key, word, freq = row.split('\t')
-        if len(word) == 1:
-            chars[word].append((int(freq), key))
-        entries.append((key, word, int(freq)))
-    for choices in chars.values():
-        choices.sort(reverse=True)
-
-    def split(word, key):
-        if not word:
-            return () if not key else None
-        for _, sound in chars[word[0]]:
-            if key.startswith(sound):
-                tail = split(word[1:], key[len(sound):])
-                if tail is not None:
-                    return (sound,) + tail
-        return None
-
-    for key, word, freq in entries:
-        sounds = split(word, key)
-        if sounds:
-            yield word, sounds, freq
+def base_entries():
+    return read_tsv(ROOT / 'Data/base.tsv')
 
 
 def read_tsv(path):
@@ -191,7 +166,7 @@ def build(output, local, imports):
                 choices = short[alias]
                 choices[word] = min(choices.get(word, 65535), cost)
 
-    base = sorted(rime_base(), key=lambda r: r[2])
+    base = sorted(base_entries(), key=lambda r: r[2])
     for word, parts, freq in base + list(read_tsv(ROOT / 'Data/phrases.tsv')):
         known[word] = parts
         add(word, parts, freq, True)
@@ -256,8 +231,8 @@ def build(output, local, imports):
     for word, parts, freq in colloquial:
         add(word, parts, freq, word.startswith('都') and parts[0] == 'dou')
     # Include the polyphonic 都 in the seven readings explored per syllable,
-    # behind 度、独、毒、读. The model can then use both sides of the word.
-    add('都', ('du',), 280000)
+    # behind 度、读、毒、独. The model can then use both sides of the word.
+    add('都', ('du',), 140000)
     print('基础字词', len(rows), flush=True)
     if local:
         for name in ('sys.dic', 'supplement.dic'):

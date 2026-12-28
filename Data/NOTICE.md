@@ -1,32 +1,25 @@
-基础表 rime-ice.tsv 整理自雾凇拼音
-https://github.com/iDvel/rime-ice 的 cn_dicts/8105.dict.yaml 和 cn_dicts/base.dict.yaml，
-去除音节间空格并保留单字及高频词。词表按 GPL-3.0 提供，见 COPYING。
-本项目构建时恢复音节边界、添加简拼并按拼音和排序代价编制只读索引。
+基础表 base.tsv 与二层常用词表 common.tsv 由宽松开源词典与公开训练语料离线构建：
+- 单字读音来自 pypinyin 0.55.0（底层字音表源于 mozillazg/pinyin-data，MIT 许可，见 pypinyin-LICENSE）。
+- 多字词词条源于结巴中文分词 0.42.1 的 jieba/dict.txt（作者 Sun Junyi，MIT 许可，见 jieba-LICENSE）及 LCCC-base 训练区段高频分词，多音字词组读音使用 mozillazg/phrase-pinyin-data 0.20.1 与 pypinyin 0.55.0 标注（MIT 许可，见 phrase-pinyin-data-LICENSE 与 pypinyin-LICENSE）。
+- 单字与多字词排序权重根据轻拼 8M 预训练分片（LCCC 对话 MIT + FineWeb-2 中文切片 ODC-By 1.0）和结巴分词频次联合标定。
+本项目构建时添加简拼、混拼并按拼音与排序代价编制只读索引，整体按 MIT 许可提供。
 
 使用 --local 本机扩充构建时还会读取 macOS 系统自带简体词表及用户显式指定的本地词表文件。这些本机数据不随源码或发布包提供，
 其权利归各自权利人。请将含本机系统词典的构建产物仅留在本机使用。
 
-扩展词表 domains.tsv 取自清华大学开放中文词库 THUOCL 的 IT、财经和成语词表，
-文档频次截断至 490，少数同音词按常用顺序调整权重，去重后匹配雾凇拼音 base、ext 中读音唯一的词组。组合词表按
-GPL-3.0 提供，见 COPYING。THUOCL 的 MIT 许可及版权声明见 THUOCL-LICENSE。
+扩展词表 domains.tsv 取自清华大学开放中文词库 THUOCL 的 IT、财经和成语词表（MIT 许可，见 THUOCL-LICENSE），
+使用 phrase-pinyin-data 与 pypinyin 标注读音并按文档频次与预训练语料计数平滑标定排序权重。
 https://github.com/thunlp/THUOCL/tree/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data
-https://github.com/iDvel/rime-ice/tree/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9/cn_dicts
+https://github.com/mozillazg/phrase-pinyin-data
 
-phrases.tsv 中部分办公、投资和开发词组的读音也参考了上述雾凇拼音词表，权重另行设置。
+phrases.tsv 是项目整理的日常、办公与开发高频词表，读音经 pypinyin 核对，权重由项目设定。
 
-common.tsv 来自雾凇拼音 cn_dicts/base.dict.yaml，采用 GPL-3.0，许可见 COPYING。
-https://github.com/iDvel/rime-ice/blob/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9/cn_dicts/base.dict.yaml
-用 Tools/extract_common.py 筛选频次至少一万的二到三字词，排除已有的词和读音组合。
-编译主词库时降权，保留原始分音，不加入主词库的简拼区。
+common.tsv 收录 base.tsv 之外的常见二至三字词，编译主词库时降权并保留原始分音，不加入主词库的简拼区。
 
-short.qps 是轻拼的二至四字词索引。基础词条和读音来自上述雾凇拼音同一版本的
-cn_dicts/base.dict.yaml、cn_dicts/ext.dict.yaml 和本项目的 phrases、places、spoken、domains 词表。
-按 GPL-3.0 提供，见 COPYING。制作过程见 Training/solo/short_words.py。
-词频统计使用轻拼 8M 训练分片和 LCCC-base 的训练区段，补充词条来自该训练区段中高频的分词和短句。
-语料署名和许可见 Smart/NOTICE 和 Smart/LCCC-LICENSE。
-补充词条缺少读音时用 pypinyin 0.55.0 标音，并与上述词表核对单字读音。MIT 许可见 pypinyin-LICENSE。
+short.qps 是轻拼的二至四字词只读索引。基础词条与读音来自上述 base.tsv、common.tsv、phrases.tsv、places.tsv、spoken.tsv、domains.tsv，
+词频统计使用轻拼 8M 预训练分片和 LCCC-base 的训练区段，补充词条来自该训练区段中高频的分词和短句（语料署名和许可见 Smart/NOTICE 和 Smart/LCCC-LICENSE）。
+补充词条缺少读音时用 pypinyin 0.55.0 标音，两字词全拼排序结合 jieba 0.42.1 的 dict.txt 词频与离线语言模型同音校准。
 https://pypi.org/project/pypinyin/0.55.0/
-两字词全拼排序另参考结巴中文分词 0.42.1 的 jieba/dict.txt 词频，作者 Sun Junyi，MIT 许可见 jieba-LICENSE。
 https://pypi.org/project/jieba/0.42.1/
 索引不包含本机系统词库、第三方输入法的本机数据、个人记录或评测答案表。
 

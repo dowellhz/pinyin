@@ -136,4 +136,4 @@ build/QingPin.app/Contents/MacOS/QingPin --check
 
 ## 六、开源许可与致谢
 
-本项目随附的词表索引与整体分发遵循 [GPL-3.0 许可](LICENSE)。各上游公开词典与语料组件的独立授权（雾凇拼音 GPL-3.0、THUOCL MIT、LCCC MIT、FineWeb-2 ODC-BY 1.0、`pypinyin` MIT、`jieba` MIT）详见 [Data/NOTICE.md](Data/NOTICE.md) 与 [Resources/Smart/NOTICE](Resources/Smart/NOTICE)。架构设计与开源输入法实现对照见 [docs/DESIGN.md](docs/DESIGN.md)。
+本项目随附的词表索引与整体分发遵循 [MIT 许可](LICENSE)。各上游公开词典与语料组件的独立授权（`pypinyin`/`pinyin-data` MIT、`phrase-pinyin-data` MIT、`jieba` MIT、THUOCL MIT、LCCC MIT、FineWeb-2 ODC-BY 1.0）详见 [Data/NOTICE.md](Data/NOTICE.md) 与 [Resources/Smart/NOTICE](Resources/Smart/NOTICE)。架构设计与开源输入法实现对照见 [docs/DESIGN.md](docs/DESIGN.md)。

@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from Tools.lexicon import rime_base
+from Tools.lexicon import base_entries
 
 UD_BLOB = '4e0ba003ca267a21857185c73c2cab755ab6fe4f'
 
@@ -19,7 +19,7 @@ def prepare(source, output):
         raise ValueError('Expected the pinned UD Chinese GSDSimp test file')
     # Use the old, immutable pronunciation table, never a tested build's output.
     variants = defaultdict(set)
-    for word, sounds, _ in rime_base():
+    for word, sounds, _ in base_entries():
         variants[word].add(''.join(sounds))
     readings = {w: next(iter(v)) for w, v in variants.items() if len(v) == 1}
     excluded = set()
