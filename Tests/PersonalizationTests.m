@@ -4,6 +4,7 @@
 @interface TestEditor : NSObject
 @property(nonatomic) NSUInteger cursor;
 @property(nonatomic,copy) NSString *marked;
+@property(nonatomic,copy) NSAttributedString *markedAttr;
 @property(nonatomic) NSRange selection;
 @end
 @implementation TestEditor
@@ -12,11 +13,14 @@
 - (void)insertText:(NSString *)text replacementRange:(NSRange)range {
     assert(range.location==NSNotFound && text.length);
     self.marked=@"";
+    self.markedAttr=nil;
     self.cursor+=text.length;
 }
-- (void)setMarkedText:(NSString *)text selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+- (void)setMarkedText:(id)rawText selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+    NSString *text = [rawText isKindOfClass:NSAttributedString.class] ? [(NSAttributedString *)rawText string] : rawText;
     assert(range.location==NSNotFound && NSMaxRange(selection)<=text.length);
     self.marked=text;
+    self.markedAttr=[rawText isKindOfClass:NSAttributedString.class] ? [(NSAttributedString *)rawText copy] : nil;
     self.selection=selection;
 }
 @end
@@ -123,6 +127,8 @@ static void revision(Engine *engine) {
     type(s,doc,@"nihaoshijie");
     assert(press(s,doc,kVK_Tab,@"\t",NSEventModifierFlagShift));
     assert([doc.marked isEqual:@"你好世界"] && NSEqualRanges(doc.selection,NSMakeRange(3,1)));
+    assert([[doc.markedAttr attribute:NSUnderlineStyleAttributeName atIndex:3 effectiveRange:NULL] integerValue] == NSUnderlineStyleThick);
+    assert([[doc.markedAttr attribute:NSUnderlineStyleAttributeName atIndex:0 effectiveRange:NULL] integerValue] == NSUnderlineStyleSingle);
     assert(press(s,doc,kVK_LeftArrow,@"",0) && doc.selection.location==2);
     type(s,doc,@"1");
     assert([doc.marked isEqual:@"你好是界"] && doc.cursor==0);

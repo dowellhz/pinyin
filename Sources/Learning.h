@@ -8,6 +8,7 @@ typedef NS_ENUM(NSInteger, WordPreference) {
 @interface LearnedWords : NSObject
 @property(nonatomic) BOOL paused;
 @property(nonatomic, readonly) NSUInteger generation;
+@property(nonatomic, readonly) NSUInteger epoch;
 + (instancetype)localStore;
 - (instancetype)initWithPath:(NSString *)path;
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input;
@@ -19,6 +20,7 @@ typedef NS_ENUM(NSInteger, WordPreference) {
                    application:(NSString *)app previous:(NSString *)previous strongContext:(BOOL)strong;
 - (void)record:(NSDictionary<NSString *,NSString *> *)entries code:(NSString *)code
    application:(NSString *)app previous:(NSString *)previous;
+- (BOOL)performBatch:(void (^)(void))block;
 - (NSString *)predictionAfter:(NSString *)word application:(NSString *)app;
 - (BOOL)setPreference:(WordPreference)action code:(NSString *)code word:(NSString *)word;
 - (BOOL)erase;

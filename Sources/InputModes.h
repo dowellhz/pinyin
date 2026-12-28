@@ -15,6 +15,7 @@ static inline BOOL QPIsTerminal(NSString *identifier) {
 - (void)enter:(NSString *)identifier;
 - (void)forget;
 - (BOOL)shouldRestore:(NSString *)identifier current:(NSString *)source secure:(BOOL)secure;
+- (BOOL)shouldRestore:(NSString *)identifier current:(NSString *)source secure:(BOOL)secure sourceChanged:(BOOL)changed;
 @end
 
 @interface ShiftTap : NSObject

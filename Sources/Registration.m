@@ -6,7 +6,8 @@ static NSString *const modeID = @"local.inputmethod.QingPin.pinyin";
 
 static NSArray *sources(BOOL all) {
     NSDictionary *filter = @{(__bridge NSString *)kTISPropertyBundleID: bundleID};
-    return CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, all));
+    CFArrayRef list = TISCreateInputSourceList((__bridge CFDictionaryRef)filter, all);
+    return list ? CFBridgingRelease(list) : @[];
 }
 
 static BOOL enable(NSString *identifier) {

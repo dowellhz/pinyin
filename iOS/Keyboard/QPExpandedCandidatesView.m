@@ -226,10 +226,11 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
         CGFloat x = curCols * unitCol;
         CGFloat cellW = (curCols + span == 5) ? (W - x) : (span * unitCol);
 
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
         btn.frame = CGRectMake(x, y, cellW, rowH);
         [btn setTitle:text forState:UIControlStateNormal];
         [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateNormal];
+        [btn setTitleColor:_theme.candidateSecondaryTextColor forState:UIControlStateHighlighted];
         btn.titleLabel.font = (i == 0) ? primaryFont : font;
         btn.tag = (NSInteger)i;
         btn.accessibilityIdentifier = [NSString stringWithFormat:@"exp_cand_%lu", (unsigned long)i];

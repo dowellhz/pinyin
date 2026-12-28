@@ -55,12 +55,14 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     UIView *_rightSeparator;
     NSArray<Candidate *> *_candidates;
     NSArray<NSString *> *_quickSymbols;
+    NSArray<NSString *> *_englishQuickSymbols;
     NSMutableArray<UIButton *> *_quickButtonPool;
     NSMutableArray<UIButton *> *_candidateButtonPool;
     NSMutableArray<UILongPressGestureRecognizer *> *_candidateLongPressPool;
     UILabel *_themeHeaderLabel;
     NSString *_lastRenderSignature;
     CGFloat _lastRenderedWidth;
+    CGFloat _lastRenderedCardHeight;
     BOOL _predicting;
 }
 
@@ -69,6 +71,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         self.opaque = NO;
         _theme = [QPKeyboardTheme themeForDark:NO];
         _quickSymbols = @[@"，", @"。", @"？", @"！", @"、", @"：", @"“”"];
+        _englishQuickSymbols = @[@",", @".", @"?", @"!", @"'", @"@", @"/"];
         _quickButtonPool = [NSMutableArray arrayWithCapacity:7];
         _candidateButtonPool = [NSMutableArray arrayWithCapacity:40];
         _candidateLongPressPool = [NSMutableArray arrayWithCapacity:40];
@@ -99,13 +102,13 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         _rightSeparator = [[UIView alloc] initWithFrame:CGRectZero];
         [_cardView addSubview:_rightSeparator];
 
-        _expandButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _expandButton = [UIButton buttonWithType:UIButtonTypeCustom];
         [_expandButton addTarget:self action:@selector(onExpandTap) forControlEvents:UIControlEventTouchUpInside];
         _expandButton.accessibilityLabel = @"展开候选词";
         _expandButton.accessibilityIdentifier = @"cand_expand";
         [_cardView addSubview:_expandButton];
 
-        _themeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _themeButton = [UIButton buttonWithType:UIButtonTypeCustom];
         [_themeButton addTarget:self action:@selector(onThemeTap) forControlEvents:UIControlEventTouchUpInside];
         _themeButton.accessibilityLabel = @"切换键盘主题";
         _themeButton.accessibilityIdentifier = @"cand_theme";
@@ -157,26 +160,30 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
 }
 
 - (void)updateChevronIcon {
-    NSString *sym = _expanded ? @"chevron.up" : @"chevron.down";
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13.5
-                                                                                      weight:UIFontWeightMedium];
-    UIImage *img = [UIImage systemImageNamed:sym withConfiguration:cfg];
-    [_expandButton setImage:img forState:UIControlStateNormal];
-    _expandButton.tintColor = _theme.candidatePrimaryTextColor;
+    [UIView performWithoutAnimation:^{
+        NSString *sym = _expanded ? @"chevron.up" : @"chevron.down";
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13.5
+                                                                                          weight:UIFontWeightMedium];
+        UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg]
+                        imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        [_expandButton setImage:img forState:UIControlStateNormal];
+        _expandButton.tintColor = _theme.candidatePrimaryTextColor;
 
-    if (_themePickerOpen) {
-        [_themeButton setImage:nil forState:UIControlStateNormal];
-        [_themeButton setTitle:@"完成" forState:UIControlStateNormal];
-        [_themeButton setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateNormal];
-        _themeButton.titleLabel.font = [_theme fontOfSize:14.5 weight:UIFontWeightSemibold];
-    } else {
-        [_themeButton setTitle:nil forState:UIControlStateNormal];
-        UIImageSymbolConfiguration *tcfg = [UIImageSymbolConfiguration configurationWithPointSize:14.0
-                                                                                           weight:UIFontWeightRegular];
-        UIImage *timg = [UIImage systemImageNamed:@"paintpalette" withConfiguration:tcfg];
-        [_themeButton setImage:timg forState:UIControlStateNormal];
-        _themeButton.tintColor = _theme.candidateSecondaryTextColor;
-    }
+        if (_themePickerOpen) {
+            [_themeButton setImage:nil forState:UIControlStateNormal];
+            [_themeButton setTitle:@"完成" forState:UIControlStateNormal];
+            [_themeButton setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateNormal];
+            _themeButton.titleLabel.font = [_theme fontOfSize:14.5 weight:UIFontWeightSemibold];
+        } else {
+            [_themeButton setTitle:nil forState:UIControlStateNormal];
+            UIImageSymbolConfiguration *tcfg = [UIImageSymbolConfiguration configurationWithPointSize:14.0
+                                                                                               weight:UIFontWeightRegular];
+            UIImage *timg = [[UIImage systemImageNamed:@"paintpalette" withConfiguration:tcfg]
+                             imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            [_themeButton setImage:timg forState:UIControlStateNormal];
+            _themeButton.tintColor = _theme.candidateSecondaryTextColor;
+        }
+    }];
 }
 
 - (void)refreshAppearance {
@@ -228,11 +235,17 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     CGFloat btnW = showExpand ? expandW : (showTheme ? themeW : 0.0);
     _expandButton.hidden = !showExpand;
     _themeButton.hidden = !showTheme;
-    _rightSeparator.hidden = !(showExpand || (showTheme && (!_englishMode || _themePickerOpen)));
+    _rightSeparator.hidden = !(showExpand || showTheme);
     _expandButton.frame = CGRectMake(cW - expandW, 0, expandW, cardH);
     _themeButton.frame = CGRectMake(cW - themeW, 0, themeW, cardH);
     _rightSeparator.frame = CGRectMake(cW - btnW - 0.5, 8.0, 0.5, MAX(0, cardH - 16.0));
     _scrollView.frame = CGRectMake(0, 0, MAX(0, cW - btnW), cardH);
+
+    if (W > 1.0 && (fabs(W - _lastRenderedWidth) > 0.5 || fabs(cardH - _lastRenderedCardHeight) > 0.5)) {
+        _lastRenderedWidth = W;
+        _lastRenderedCardHeight = cardH;
+        [self rebuildButtons];
+    }
 }
 
 - (void)updateWithCandidates:(NSArray<Candidate *> *)candidates
@@ -240,127 +253,155 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
                      preedit:(NSString *)preedit {
     (void)preedit;
     NSArray<Candidate *> *next = candidates ?: @[];
-    NSMutableString *sig = [NSMutableString stringWithFormat:@"%@|%d|%d|%d|",
+    NSMutableString *sig = [NSMutableString stringWithFormat:@"%@|%d|%d|%d|%d|",
                             _theme.identifier ?: @"default",
-                            _theme.dark ? 1 : 0, _englishMode ? 1 : 0, predicting ? 1 : 0];
+                            _theme.dark ? 1 : 0, _englishMode ? 1 : 0, predicting ? 1 : 0,
+                            _themePickerOpen ? 1 : 0];
     NSUInteger sigLimit = MIN(next.count, 40u);
     for (NSUInteger i = 0; i < sigLimit; ++i) {
         [sig appendString:next[i].text ?: @""];
         [sig appendString:@"\x1F"];
     }
     CGFloat curW = CGRectGetWidth(self.bounds);
+    CGFloat curCardH = MAX(28.0, CGRectGetHeight(self.bounds) - 16.0);
     if (_lastRenderSignature && [sig isEqualToString:_lastRenderSignature] &&
-        fabs(curW - _lastRenderedWidth) < 0.5 && _scrollView.subviews.count > 0) {
+        curW > 1.0 && fabs(curW - _lastRenderedWidth) < 0.5 &&
+        fabs(curCardH - _lastRenderedCardHeight) < 0.5 && _scrollView.subviews.count > 0) {
         return;
     }
     _lastRenderSignature = [sig copy];
-    _lastRenderedWidth = curW;
     _candidates = [next copy];
     _predicting = predicting;
-    [self setNeedsLayout];
-    [self layoutIfNeeded];
-    [self rebuildButtons];
-    [_scrollView setContentOffset:CGPointZero animated:NO];
+    [UIView performWithoutAnimation:^{
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+        _lastRenderedWidth = CGRectGetWidth(self.bounds);
+        _lastRenderedCardHeight = CGRectGetHeight(_cardView.bounds);
+        [self rebuildButtons];
+        [_scrollView setContentOffset:CGPointZero animated:NO];
+    }];
 }
 
-- (void)hideAllPooledItems {
-    if (_themeHeaderLabel) _themeHeaderLabel.hidden = YES;
-    for (UIButton *b in _quickButtonPool) {
-        b.hidden = YES;
-    }
-    for (UIButton *b in _candidateButtonPool) {
-        b.hidden = YES;
+- (void)hideCandidatePoolFrom:(NSUInteger)startIndex {
+    for (NSUInteger i = startIndex; i < _candidateButtonPool.count; ++i) {
+        UIButton *b = _candidateButtonPool[i];
+        if (!b.hidden) b.hidden = YES;
         b.accessibilityIdentifier = nil;
     }
 }
 
+- (void)hideQuickPoolFrom:(NSUInteger)startIndex {
+    for (NSUInteger i = startIndex; i < _quickButtonPool.count; ++i) {
+        UIButton *b = _quickButtonPool[i];
+        if (!b.hidden) b.hidden = YES;
+    }
+}
+
 - (void)rebuildButtons {
-    [self hideAllPooledItems];
-    CGFloat cardH = CGRectGetHeight(_cardView.bounds);
-    if (cardH < 20.0) cardH = 35.0;
+    // Disable implicit UIKit/CoreAnimation title fade transitions so existing items update
+    // strictly in-place in the same frame without ever flashing blank between keystrokes.
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        CGFloat cardH = CGRectGetHeight(_cardView.bounds);
+        if (cardH < 20.0) cardH = 35.0;
 
-    if (!_candidates.count) {
-        if (_themePickerOpen) {
-            if (!_themeHeaderLabel) {
-                _themeHeaderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-                [_scrollView addSubview:_themeHeaderLabel];
+        if (!_candidates.count) {
+            [self hideCandidatePoolFrom:0];
+            if (_themePickerOpen) {
+                [self hideQuickPoolFrom:0];
+                if (!_themeHeaderLabel) {
+                    _themeHeaderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+                    [_scrollView addSubview:_themeHeaderLabel];
+                }
+                _themeHeaderLabel.frame = CGRectMake(14.0, 0, MAX(120.0, CGRectGetWidth(_scrollView.bounds) - 20.0), cardH);
+                _themeHeaderLabel.text = @"选择键盘样式";
+                _themeHeaderLabel.font = [_theme fontOfSize:14.5 weight:UIFontWeightMedium];
+                _themeHeaderLabel.textColor = _theme.candidatePrimaryTextColor;
+                _themeHeaderLabel.hidden = NO;
+                _scrollView.contentSize = CGSizeMake(CGRectGetWidth(_scrollView.bounds), cardH);
+                [CATransaction commit];
+                return;
             }
-            _themeHeaderLabel.frame = CGRectMake(14.0, 0, MAX(120.0, CGRectGetWidth(_scrollView.bounds) - 20.0), cardH);
-            _themeHeaderLabel.text = @"选择键盘样式";
-            _themeHeaderLabel.font = [_theme fontOfSize:14.5 weight:UIFontWeightMedium];
-            _themeHeaderLabel.textColor = _theme.candidatePrimaryTextColor;
-            _themeHeaderLabel.hidden = NO;
-            _scrollView.contentSize = CGSizeMake(CGRectGetWidth(_scrollView.bounds), cardH);
+            if (_themeHeaderLabel) _themeHeaderLabel.hidden = YES;
+            NSArray<NSString *> *symbols = _englishMode ? _englishQuickSymbols : _quickSymbols;
+            CGFloat x = _theme.isTextured ? 9.0 : 6.0;
+            UIFont *font = [_theme fontOfSize:16.5 weight:UIFontWeightRegular];
+            while (_quickButtonPool.count < symbols.count) {
+                NSUInteger idx = _quickButtonPool.count;
+                // UIButtonTypeCustom avoids UIButtonTypeSystem's 0.25s alpha-fade on title updates.
+                UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+                btn.tag = (NSInteger)idx;
+                btn.accessibilityIdentifier = [NSString stringWithFormat:@"quick_%lu", (unsigned long)idx];
+                [btn addTarget:self action:@selector(onQuickSymbolTap:) forControlEvents:UIControlEventTouchUpInside];
+                [_scrollView addSubview:btn];
+                [_quickButtonPool addObject:btn];
+            }
+            for (NSUInteger i = 0; i < symbols.count; ++i) {
+                UIButton *btn = _quickButtonPool[i];
+                [btn setTitle:symbols[i] forState:UIControlStateNormal];
+                [btn setTitleColor:_theme.candidateSecondaryTextColor forState:UIControlStateNormal];
+                [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateHighlighted];
+                btn.titleLabel.font = font;
+                CGFloat w = 48.0;
+                BOOL leftWeighted = (i < 6);
+                btn.frame = CGRectMake(x + (leftWeighted ? 4.0 : 0.0), 0, w, cardH);
+                btn.hidden = NO;
+                [btn layoutIfNeeded];
+                x += w;
+            }
+            [self hideQuickPoolFrom:symbols.count];
+            _scrollView.contentSize = CGSizeMake(x + 8.0, cardH);
+            [CATransaction commit];
             return;
         }
-        if (_englishMode) {
-            _scrollView.contentSize = CGSizeZero;
-            return;
-        }
-        CGFloat x = _theme.isTextured ? 9.0 : 6.0;
-        UIFont *font = [_theme fontOfSize:16.5 weight:UIFontWeightRegular];
-        while (_quickButtonPool.count < _quickSymbols.count) {
-            NSUInteger idx = _quickButtonPool.count;
-            UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-            [btn setTitle:_quickSymbols[idx] forState:UIControlStateNormal];
-            btn.tag = (NSInteger)idx;
-            btn.accessibilityIdentifier = [NSString stringWithFormat:@"quick_%lu", (unsigned long)idx];
-            [btn addTarget:self action:@selector(onQuickSymbolTap:) forControlEvents:UIControlEventTouchUpInside];
+
+        if (_themeHeaderLabel) _themeHeaderLabel.hidden = YES;
+        NSUInteger limit = MIN(_candidates.count, 40u);
+        while (_candidateButtonPool.count < limit) {
+            UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+            [btn addTarget:self action:@selector(onCandidateTap:) forControlEvents:UIControlEventTouchUpInside];
+            UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+                initWithTarget:self action:@selector(onCandidateLongPress:)];
+            lp.minimumPressDuration = 0.42;
+            [btn addGestureRecognizer:lp];
             [_scrollView addSubview:btn];
-            [_quickButtonPool addObject:btn];
+            [_candidateButtonPool addObject:btn];
+            [_candidateLongPressPool addObject:lp];
         }
-        for (NSUInteger i = 0; i < _quickSymbols.count; ++i) {
-            UIButton *btn = _quickButtonPool[i];
-            [btn setTitleColor:_theme.candidateSecondaryTextColor forState:UIControlStateNormal];
+
+        UIFont *primaryFont = [_theme fontOfSize:18.0 weight:UIFontWeightMedium];
+        UIFont *secondaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
+        NSDictionary *primaryAttrs = @{NSFontAttributeName: primaryFont};
+        NSDictionary *secondaryAttrs = @{NSFontAttributeName: secondaryFont};
+        CGFloat x = _theme.isTextured ? 8.0 : 4.0;
+        for (NSUInteger i = 0; i < limit; ++i) {
+            NSString *text = _candidates[i].text ?: @"";
+            BOOL primary = (i == 0 && !_predicting);
+            UIFont *font = primary ? primaryFont : secondaryFont;
+            UIColor *color = primary ? _theme.candidatePrimaryTextColor : _theme.candidateSecondaryTextColor;
+            CGSize textSize = [text sizeWithAttributes:(primary ? primaryAttrs : secondaryAttrs)];
+            CGFloat itemW = MAX(40.0, ceil(textSize.width) + 22.0);
+
+            UIButton *btn = _candidateButtonPool[i];
+            btn.frame = CGRectMake(x, 0, itemW, cardH);
+            [btn setTitle:text forState:UIControlStateNormal];
+            [btn setTitleColor:color forState:UIControlStateNormal];
+            [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateHighlighted];
             btn.titleLabel.font = font;
-            CGFloat w = 48.0;
-            BOOL leftWeighted = (i < 6);
-            btn.frame = CGRectMake(x + (leftWeighted ? 4.0 : 0.0), 0, w, cardH);
+            btn.tag = (NSInteger)i;
+            btn.accessibilityIdentifier = [NSString stringWithFormat:@"cand_%lu", (unsigned long)i];
+            _candidateLongPressPool[i].enabled = !_predicting;
             btn.hidden = NO;
-            x += w;
+            [btn layoutIfNeeded];
+            x += itemW + (primary ? 2.0 : 0.0);
         }
-        _scrollView.contentSize = CGSizeMake(x + 8.0, cardH);
-        return;
-    }
-
-    NSUInteger limit = MIN(_candidates.count, 40u);
-    while (_candidateButtonPool.count < limit) {
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-        [btn addTarget:self action:@selector(onCandidateTap:) forControlEvents:UIControlEventTouchUpInside];
-        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
-            initWithTarget:self action:@selector(onCandidateLongPress:)];
-        lp.minimumPressDuration = 0.42;
-        [btn addGestureRecognizer:lp];
-        [_scrollView addSubview:btn];
-        [_candidateButtonPool addObject:btn];
-        [_candidateLongPressPool addObject:lp];
-    }
-
-    UIFont *primaryFont = [_theme fontOfSize:18.0 weight:UIFontWeightMedium];
-    UIFont *secondaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
-    NSDictionary *primaryAttrs = @{NSFontAttributeName: primaryFont};
-    NSDictionary *secondaryAttrs = @{NSFontAttributeName: secondaryFont};
-    CGFloat x = _theme.isTextured ? 8.0 : 4.0;
-    for (NSUInteger i = 0; i < limit; ++i) {
-        NSString *text = _candidates[i].text ?: @"";
-        BOOL primary = (i == 0 && !_predicting);
-        UIFont *font = primary ? primaryFont : secondaryFont;
-        UIColor *color = primary ? _theme.candidatePrimaryTextColor : _theme.candidateSecondaryTextColor;
-        CGSize textSize = [text sizeWithAttributes:(primary ? primaryAttrs : secondaryAttrs)];
-        CGFloat itemW = MAX(40.0, ceil(textSize.width) + 22.0);
-
-        UIButton *btn = _candidateButtonPool[i];
-        btn.frame = CGRectMake(x, 0, itemW, cardH);
-        [btn setTitle:text forState:UIControlStateNormal];
-        [btn setTitleColor:color forState:UIControlStateNormal];
-        btn.titleLabel.font = font;
-        btn.tag = (NSInteger)i;
-        btn.accessibilityIdentifier = [NSString stringWithFormat:@"cand_%lu", (unsigned long)i];
-        _candidateLongPressPool[i].enabled = !_predicting;
-        btn.hidden = NO;
-        x += itemW + (primary ? 2.0 : 0.0);
-    }
-    _scrollView.contentSize = CGSizeMake(x + 10.0, cardH);
+        // Only hide surplus buttons AFTER new candidates are already placed and visible.
+        [self hideCandidatePoolFrom:limit];
+        [self hideQuickPoolFrom:0];
+        _scrollView.contentSize = CGSizeMake(x + 10.0, cardH);
+        [CATransaction commit];
+    }];
 }
 
 - (void)onCandidateTap:(UIButton *)sender {
@@ -376,8 +417,9 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
 
 - (void)onQuickSymbolTap:(UIButton *)sender {
     NSUInteger idx = (NSUInteger)sender.tag;
-    if (idx >= _quickSymbols.count) return;
-    [self.delegate candidateBar:self didTapQuickPunctuation:_quickSymbols[idx]];
+    NSArray<NSString *> *symbols = _englishMode ? _englishQuickSymbols : _quickSymbols;
+    if (idx >= symbols.count) return;
+    [self.delegate candidateBar:self didTapQuickPunctuation:symbols[idx]];
 }
 
 - (void)onExpandTap {

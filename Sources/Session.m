@@ -49,6 +49,8 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     return priority;
 }
 
+enum { SessionRetiredClients = 8 };
+
 @implementation Session {
     Engine *_engine;
     QPRankState *_rankState;
@@ -56,13 +58,22 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     BOOL _afterDigit, _tip;
     NSString *_chosenKey, *_chosenWord;
     NSMutableArray<NSArray<NSString *> *> *_recent;
+    NSMutableArray<NSDictionary *> *_pendingChoices;
+    BOOL _pendingJoinBroken;
     NSUInteger _nextLocation, _generation;
     NSTimeInterval _lastChoice;
     BOOL _continued, _shortcut;
     NSString *_context;
     const void *_terminalClient; // Identity only. Never retain or message a client.
+    const void *_boundClient;    // Identity only. Single source of active client ownership.
+    const void *_markedClient;   // Identity only. Client currently holding active markedText.
+    const void *_retiredClients[SessionRetiredClients]; // Identity only. Superseded clients.
+    NSUInteger _retiredWriteIndex;
     NSUInteger _contextEnd, _contextGeneration;
     NSTimeInterval _contextTime;
+    NSTimeInterval _contextIdleTimeout;
+    uint64_t _contextStamp;
+    dispatch_source_t _contextTimer;
     // In character mode the original input stays intact until the final pick.
     NSArray<NSString *> *_parts;
     NSArray<NSArray<Candidate *> *> *_lists;
@@ -74,9 +85,70 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
 - (instancetype)initWithEngine:(Engine *)engine {
     if ((self = [super init])) {
         _engine = engine;
+        _clientActive = YES;
+        _clientGeneration = 1;
+        _contextIdleTimeout = 15.0;
         [self clear];
     }
     return self;
+}
+- (void)dealloc {
+    if (_contextTimer) {
+        dispatch_source_cancel(_contextTimer);
+        _contextTimer = nil;
+    }
+}
+- (void)rememberRetiredPointer:(const void *)ptr {
+    if (!ptr) return;
+    for (NSUInteger i = 0; i < SessionRetiredClients; ++i) {
+        if (_retiredClients[i] == ptr) return;
+    }
+    _retiredClients[_retiredWriteIndex % SessionRetiredClients] = ptr;
+    ++_retiredWriteIndex;
+}
+- (void)forgetRetiredPointer:(const void *)ptr {
+    if (!ptr) return;
+    for (NSUInteger i = 0; i < SessionRetiredClients; ++i) {
+        if (_retiredClients[i] == ptr) _retiredClients[i] = NULL;
+    }
+}
+- (BOOL)hasActiveComposition {
+    return _raw.length > 0 || _inlinePrefix.length > 0 || _clientMarked;
+}
+- (void)activateForClient:(id)client {
+    const void *ptr = (__bridge const void *)client;
+    if (_boundClient && _boundClient != ptr) [self rememberRetiredPointer:_boundClient];
+    [self forgetRetiredPointer:ptr];
+    _clientActive = YES;
+    _boundClient = ptr;
+    ++_clientGeneration;
+    [self clear];
+    [self resetClientState];
+}
+- (BOOL)isBoundToClient:(id)client {
+    return _clientActive && client && _boundClient == (__bridge const void *)client;
+}
+- (BOOL)matchesBoundClient:(id)client {
+    return client && (!_boundClient || _boundClient == (__bridge const void *)client);
+}
+- (BOOL)isRetiredClient:(id)client {
+    const void *ptr = (__bridge const void *)client;
+    if (!ptr) return NO;
+    for (NSUInteger i = 0; i < SessionRetiredClients; ++i) {
+        if (_retiredClients[i] == ptr) return YES;
+    }
+    return NO;
+}
+- (void)recordMarkOwner:(id)client {
+    _markedClient = (__bridge const void *)client;
+}
+- (BOOL)ownsMarkInClient:(id)client {
+    return client && _clientMarked && _markedClient != NULL && _markedClient == (__bridge const void *)client;
+}
+- (void)invalidateClientSession {
+    if (_boundClient) [self rememberRetiredPointer:_boundClient];
+    _clientActive = NO;
+    ++_clientGeneration;
 }
 - (void)setApplication:(NSString *)app {
     if ([_application isEqual:app]) return;
@@ -93,7 +165,34 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     _selection=0;
 }
 
+- (void)cancelContextTimer {
+    ++_contextStamp;
+    if (_contextTimer) {
+        dispatch_source_cancel(_contextTimer);
+        _contextTimer = nil;
+    }
+}
+
+- (void)scheduleContextExpiry {
+    [self cancelContextTimer];
+    NSTimeInterval timeout = _contextIdleTimeout > 0 ? _contextIdleTimeout : 15.0;
+    uint64_t stamp = _contextStamp;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!timer) return;
+    _contextTimer = timer;
+    int64_t delayNs = (int64_t)(timeout * (double)NSEC_PER_SEC);
+    uint64_t leewayNs = delayNs > (int64_t)(200 * NSEC_PER_MSEC) ? 50 * NSEC_PER_MSEC : 2 * NSEC_PER_MSEC;
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, delayNs), DISPATCH_TIME_FOREVER, leewayNs);
+    __weak Session *weakSelf = self;
+    dispatch_source_set_event_handler(timer, ^{
+        Session *s = weakSelf;
+        if (s && s->_contextStamp == stamp) [s resetContext];
+    });
+    dispatch_resume(timer);
+}
+
 - (void)forgetOutput {
+    [self cancelContextTimer];
     [self cancelRanking];
     _rankState=nil;
     _context=nil;
@@ -105,8 +204,9 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     [self dismissPrediction];
 }
 - (NSString *)context {
+    NSTimeInterval limit = _contextIdleTimeout > 0 ? _contextIdleTimeout : 15.0;
     if (_context.length && (!_ranker.enabled || _ranker.generation!=_contextGeneration ||
-        NSProcessInfo.processInfo.systemUptime-_contextTime>15)) [self resetContext];
+        NSProcessInfo.processInfo.systemUptime-_contextTime>limit)) [self resetContext];
     return _context ?: @"";
 }
 - (BOOL)needsCursorCheckIn:(id)client {
@@ -135,10 +235,18 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
     if (!text.length) return nil;
     for (NSUInteger i=0; i<text.length; ++i) {
         unichar c=[text characterAtIndex:i];
-        if ((c<0x4e00 || c>0x9fff) && ![@"，。？！：；、" containsString:[text substringWithRange:NSMakeRange(i,1)]]) return nil;
+        if (c<0x4e00 || c>0x9fff) return nil;
     }
     NSString *combined=[context stringByAppendingString:text];
     return combined.length>64 ? [combined substringFromIndex:combined.length-64] : combined;
+}
+
+static BOOL containsChineseText(NSString *text) {
+    for (NSUInteger i = 0; i < text.length; ++i) {
+        unichar c = [text characterAtIndex:i];
+        if (c >= 0x4e00 && c <= 0x9fff) return YES;
+    }
+    return NO;
 }
 
 - (void)recordOutput:(NSString *)text endingAt:(NSUInteger)cursor client:(id)client {
@@ -151,6 +259,7 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
     _contextEnd=cursor;
     _contextTime=NSProcessInfo.processInfo.systemUptime;
     _contextGeneration=_ranker.generation;
+    [self scheduleContextExpiry];
 }
 
 - (void)breakPhrase {
@@ -159,6 +268,12 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
     _recent = nil;
     _continued = NO;
     _nextLocation = NSNotFound;
+    if (_pendingChoices.count) _pendingJoinBroken = YES;
+}
+
+- (void)discardPendingChoices {
+    [_pendingChoices removeAllObjects];
+    _pendingJoinBroken = NO;
 }
 
 - (void)confirmChoice:(Candidate *)item {
@@ -175,13 +290,17 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
 }
 
 // Only record committed candidates. Never infer phrases by reading a document.
-- (void)confirmedAt:(NSUInteger)location {
-    if (!_chosenWord || !_chosenKey.length || _learning.paused) { [self breakPhrase]; return; }
+// `_continued` marks that the PREVIOUS segment left remaining pinyin in the same
+// inline composition, allowing the next segment to join even when markedRange is
+// unavailable; `hasMore` marks whether THIS segment leaves remaining pinyin.
+- (void)recordChoiceKey:(NSString *)chosenKey word:(NSString *)chosenWord
+                     at:(NSUInteger)location continued:(BOOL)hasMore allowPredict:(BOOL)allowPredict {
+    if (!chosenWord || !chosenKey.length || _learning.paused) { [self breakPhrase]; return; }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     BOOL adjacent = location != NSNotFound && location == _nextLocation;
     if ((!adjacent && !_continued) || now-_lastChoice > 8 || _generation != _learning.generation)
         _recent = nil;
-    NSString *key = _chosenKey, *word = _chosenWord;
+    NSString *key = chosenKey, *word = chosenWord;
     NSMutableDictionary *records = [NSMutableDictionary dictionaryWithObject:word forKey:key];
     for (NSArray<NSString *> *piece in _recent.reverseObjectEnumerator) {
         if (piece[1].length + word.length > 6) break;
@@ -189,17 +308,17 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
         word = [piece[1] stringByAppendingString:word];
         records[key] = word;
     }
-    [_learning record:records code:_chosenKey application:_application previous:_recent.lastObject.lastObject];
-    if (![_commit isEqual:_chosenWord]) { [self breakPhrase]; return; }
+    [_learning record:records code:chosenKey application:_application previous:_recent.lastObject.lastObject];
+    if (!allowPredict && !hasMore) { [self breakPhrase]; return; }
     if (!_recent) _recent = [NSMutableArray array];
-    [_recent addObject:@[_chosenKey,_chosenWord]];
+    [_recent addObject:@[chosenKey,chosenWord]];
     if (_recent.count > 2) [_recent removeObjectAtIndex:0];
-    _nextLocation = location>=NSNotFound-_chosenWord.length ? NSNotFound : location+_chosenWord.length;
+    _nextLocation = location>=NSNotFound-chosenWord.length ? NSNotFound : location+chosenWord.length;
     _lastChoice = now;
     _generation = _learning.generation;
-    _continued = _raw.length > 0;
-    if (_predictionsEnabled && !_continued && !_shortcut && _nextLocation!=NSNotFound && _chosenWord.length>=2) {
-        NSString *next=[_learning predictionAfter:_chosenWord application:_application];
+    _continued = hasMore;
+    if (allowPredict && _predictionsEnabled && !hasMore && !_shortcut && _nextLocation!=NSNotFound && chosenWord.length>=2) {
+        NSString *next=[_learning predictionAfter:chosenWord application:_application];
         if (!next) {
             static NSDictionary *phrases;
             static dispatch_once_t once;
@@ -209,7 +328,7 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
                           @"会议":@"纪要", @"有问题":@"随时联系", @"明天":@"上午",
                           @"代码":@"审查", @"单元":@"测试", @"稍后":@"回复"};
             });
-            next=phrases[_chosenWord];
+            next=phrases[chosenWord];
         }
         if (next) {
             Candidate *item=[Candidate new];
@@ -219,8 +338,68 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
             _predictionTime=now;
         }
     }
+}
+
+- (void)stageConfirmedAt:(NSUInteger)location {
+    if (!_chosenWord || !_chosenKey.length || _learning.paused || ![_commit isEqual:_chosenWord]) {
+        [self breakPhrase];
+        return;
+    }
+    if (!_pendingChoices) _pendingChoices = [NSMutableArray array];
+    [_pendingChoices addObject:@{
+        @"key": _chosenKey,
+        @"word": _chosenWord,
+        @"location": @(location),
+        @"continued": @(_raw.length > 0),
+        @"resetRecent": @(_pendingJoinBroken),
+        @"epoch": @(_learning.epoch)
+    }];
+    _pendingJoinBroken = NO;
     _chosenKey = nil;
     _chosenWord = nil;
+}
+
+- (void)flushPendingChoices {
+    if (!_pendingChoices.count) { _pendingJoinBroken = NO; return; }
+    if (!_learning || _learning.paused) { [self discardPendingChoices]; return; }
+    NSArray<NSDictionary *> *staged = [_pendingChoices copy];
+    BOOL brokenAfter = _pendingJoinBroken;
+    [_pendingChoices removeAllObjects];
+    _pendingJoinBroken = NO;
+    NSUInteger currentEpoch = _learning.epoch;
+    for (NSDictionary *entry in staged) {
+        if ([entry[@"epoch"] unsignedIntegerValue] != currentEpoch) {
+            _recent = nil;
+            _continued = NO;
+            _nextLocation = NSNotFound;
+            continue;
+        }
+        if ([entry[@"resetRecent"] boolValue]) {
+            _recent = nil;
+            _continued = NO;
+            _nextLocation = NSNotFound;
+        }
+        [self recordChoiceKey:entry[@"key"]
+                         word:entry[@"word"]
+                           at:[entry[@"location"] unsignedIntegerValue]
+                    continued:[entry[@"continued"] boolValue]
+                 allowPredict:NO];
+    }
+    if (brokenAfter) {
+        _recent = nil;
+        _continued = NO;
+        _nextLocation = NSNotFound;
+    }
+}
+
+- (void)confirmedAt:(NSUInteger)location {
+    if (!_chosenWord || !_chosenKey.length || _learning.paused) { [self breakPhrase]; return; }
+    NSString *key = _chosenKey, *word = _chosenWord;
+    BOOL exactCommit = [_commit isEqual:word];
+    BOOL continued = exactCommit && _raw.length > 0;
+    _chosenKey = nil;
+    _chosenWord = nil;
+    [self recordChoiceKey:key word:word at:location continued:continued allowPredict:exactCommit];
 }
 
 - (void)endCharacterMode {
@@ -231,7 +410,9 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
 }
 
 - (void)resetClientState {
+    [self discardPendingChoices];
     _clientMarked = NO;
+    _markedClient = NULL;
     _inlinePrefix = nil;
     _markedClientText = nil;
     _markedClientSelection = NSMakeRange(0, 0);
@@ -241,6 +422,7 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
     [self resetContext];
     _shortcut=NO;
     [self endCharacterMode];
+    [self discardPendingChoices];
     [self breakPhrase];
     _afterDigit = NO;
     _tip = NO;
@@ -292,15 +474,31 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
     _items = [_engine lookup:raw];
     NSString *previous=nil;
     if (_learning) {
-        previous=_generation==_learning.generation &&
-            NSProcessInfo.processInfo.systemUptime-_lastChoice<=8 ? _recent.lastObject.lastObject : nil;
+        NSDictionary *lastStaged = _pendingChoices.lastObject;
+        if (lastStaged && !_pendingJoinBroken && !_learning.paused &&
+            [lastStaged[@"epoch"] unsignedIntegerValue] == _learning.epoch) {
+            previous = lastStaged[@"word"];
+        } else {
+            previous=_generation==_learning.generation &&
+                NSProcessInfo.processInfo.systemUptime-_lastChoice<=8 ? _recent.lastObject.lastObject : nil;
+        }
         if (prefix.length) previous=_shortcut ? nil : _chosenWord;
     }
     if (raw.length && _ranker.enabled) {
-        NSString *context=self.context; // May clear expired context and its state.
-        // A partial pick ranks its remainder before deliverTo: inserts the
-        // prefix. Use that prefix here, but append to history only on delivery.
-        if (prefix.length) context=_shortcut ? @"" : (appendingOutput(context,prefix) ?: @"");
+        NSString *context=self.context; // Only committed pure-Chinese history; expires on idle.
+        // Uncommitted partial-pick prefixes participate in ranking the remainder of this
+        // composition, without mutating committed session context before final insertText:.
+        NSString *uncommitted = _inlinePrefix.length
+            ? (prefix.length ? [_inlinePrefix stringByAppendingString:prefix] : _inlinePrefix)
+            : prefix;
+        if (uncommitted.length) {
+            if (_shortcut) {
+                context = @"";
+            } else {
+                NSString *merged = appendingOutput(context, uncommitted);
+                context = merged ?: (appendingOutput(@"", uncommitted) ?: @"");
+            }
+        }
         if (!_rankState || _rankGeneration!=_ranker.generation) {
             _rankState=[_ranker newCompositionState];
             _rankGeneration=_ranker.generation;
@@ -566,18 +764,42 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
     if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z' && _raw.length && !_engine.disableEnglish && ![_raw hasPrefix:@";"]) || (c == '\'' && _raw.length)) {
         NSString *rest=_raw;
         if (_picks.count) {
+            if (_inlinePrefix.length >= MaxInlinePrefix) {
+                if (_onLimitReached) _onLimitReached();
+                return YES;
+            }
             // Continue typing after an explicit prefix without losing it.
             Candidate *prefix = self.pickedPrefix;
             [self confirmChoice:prefix];
             _commit = prefix.text;
             rest=[_raw substringFromIndex:prefix.consumed];
         }
+        NSUInteger effPrefixLen = _inlinePrefix.length + _commit.length;
         if (rest.length == MaxInput) {
-            // Do not silently discard keystrokes on long input.
             Candidate *item = _items.firstObject;
-            _commit = [_raw hasPrefix:@";"] ? self.preedit : item.consumed == _raw.length ? item.text : _raw;
+            BOOL fullPinyin = ![_raw hasPrefix:@";"] && item && item.consumed == _raw.length;
+            NSString *seg = [_raw hasPrefix:@";"] ? self.preedit : (fullPinyin ? item.text : _raw);
+            BOOL chineseSeg = fullPinyin && containsChineseText(seg);
+            if (effPrefixLen + seg.length > MaxInlinePrefix) {
+                if (!chineseSeg || c == '\'') {
+                    // Flush raw/non-Chinese run (plus current key) in one insertText: with empty pending,
+                    // preserving 100% of characters while keeping at most 1 host mutation per keystroke.
+                    NSString *tail = c == '\'' ? @"" : characters;
+                    _commit = _commit.length ? [[_commit stringByAppendingString:seg] stringByAppendingString:tail]
+                                             : [seg stringByAppendingString:tail];
+                    [self update:@"" committing:_commit];
+                } else {
+                    if (_onLimitReached) _onLimitReached();
+                }
+                return YES;
+            }
+            _commit = _commit.length ? [_commit stringByAppendingString:seg] : seg;
             [self update:c == '\'' ? @"" : characters committing:_commit];
         } else if (!(c == '\'' && [rest hasSuffix:@"'"])) {
+            if (effPrefixLen + rest.length >= MaxInlinePrefix + MaxInput) {
+                if (_onLimitReached) _onLimitReached();
+                return YES;
+            }
             [self update:[rest stringByAppendingString:characters] committing:_commit];
         } else if (_commit.length) {
             [self update:rest committing:_commit];

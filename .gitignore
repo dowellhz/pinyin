@@ -2,8 +2,6 @@
 /Experiments/
 /AccuracyBench/
 /Tools/retain_backup.swift
-/Training/solo/short_confirm.tsv
-/Training/solo/usage_positions.tsv
 .DS_Store
 __pycache__/
 xcuserdata/

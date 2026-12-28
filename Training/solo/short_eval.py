@@ -22,7 +22,10 @@ POSITIONS = "59ee3b1421e7dc16eb843365451f71317ca71530fabd84d7a5dd57ff9b8f2022"
 WEB = "3e43fefabc3ee500f9874655ece1776f96b81568cf33e0a6376835425ce42598"
 FRESH = "7d1d433b48243ed89902806a517cbdba1bb7fe417819c529dc58d10f9fe762a3"
 PAIRS = "6d916fd61b5603958fdb20aaa737d4adebd4bb7ca213ca56fdc4cf7f79625569"
+CONFIRM = "ca594998d4ad8c5ae3d1374c46095f758fd6944dc0f64f5caf0de2746ea79f55"
+USAGE = "9b7eee1e2a19c92d57ff024cac72679e06188e40e4054c70be74e1fc6a3054e3"
 INPUTS = {
+    "usage": "44c0f30bd164d06943a50c4ca957ebc58dfb98dbdf10220b973ea766707d29f7",
     "dev": "5be03a13af4731af7c5a273d0e2e72db9eac6a819807dfe6de23ef82f2e94ab9",
     "test": "1d717581fb95705f0b0679de60b3d57127841666c807aa7ff049b184bbc26169",
     "extra": "32ec7bdead20b8b91e7139417a1835c538e2dac7b5efebc65fcb0ade88928f89",
@@ -31,8 +34,12 @@ INPUTS = {
     "frequent": "75efd6bd8d950952cccb2ea1f4fa446308ec4eb7400ae63612bcd6ccdb1e67c8",
     "unique": "b677c06e792dfc49cf7b765eaf0892838c7bdf1dc5d967a965339f42142dd8ed",
     "mistakes": "4a183ae9a4bf1777b84cc7cf3565f8f1172c8800d25f71259218d51dd17ea544",
+    "confirm-frequent": "01a1e97360589d1967960c034df33ac55fde75c33976a638f459305f48a74af7",
+    "confirm-unique": "2a0d44ab977fbc56982301a4a1c841bc5a0800c5807351d623a1144b24b8b508",
+    "confirm-mistakes": "c1c72581adeb43ad7e1da68acfa1d759f46311fa501f9381501ee928933cf880",
 }
 LABELS = {
+    "usage": "589df2b59b3a55101d6f553cd38f03e52c0483a82073d49fb2438c3b51bedd31",
     "dev": "f4f745673e14b180e5c2ff1daf6337dffba10fb837fb6f30d191f2a40fa5ceb5",
     "test": "ffd0e3670900d188d2fbc460516278a8f6675112d430bfe3fe62cb067892b50f",
     "extra": "42b8d8bcb5e464b840c215499f0ed09a647d2fed8ffa0d534b8b1da1a44bc7d6",
@@ -41,6 +48,9 @@ LABELS = {
     "frequent": "0eb4b2b2b083b643c7b08214a37c72cb3581c0e6fcd37ce524deb2f41d16e30f",
     "unique": "c6cdfe82b2ea9692a58e8e563ea5dbaaf3a4fcac60661e0c448bd5c1ebc978dd",
     "mistakes": "35a8d9ae90ee32387cd99d09f885fa5cc7dcd97d2b6c62727d782c2840ad3bcc",
+    "confirm-frequent": "381637a74c6a6060834826475d14a798d4b1272a791bd63955adbe76f51fdfd9",
+    "confirm-unique": "cd34547165afe5eaf2879761629462dcb742bcf42af4ea04834c338d25278c18",
+    "confirm-mistakes": "f5161d26efddb0e0d91163bb6ba324a1f79d1b2bdf633e1363d54f95d2519650",
 }
 
 
@@ -167,7 +177,8 @@ def prepare(args):
     write_splits(args.out, splits)
 
 
-def fresh_sources(chat, web, *, residues=(9,), groups=range(1945, 1955)):
+def fresh_sources(chat, web, *, residues=(9,), groups=range(1945, 1955),
+                  chat_rows=(6_640_000, 6_818_000), web_chars=300, selected=None):
     """Yield stable raw positions in the two held-out sources, before sampling."""
     import pyarrow.parquet as pq
     from opencc import OpenCC
@@ -175,8 +186,8 @@ def fresh_sources(chat, web, *, residues=(9,), groups=range(1945, 1955)):
     if digest(chat) != CHAT or digest(web) != WEB:
         raise ValueError("Unexpected short-word evaluation source")
     with gzip.open(chat, "rb") as f:
-        for i, line in enumerate(islice(f, 6_640_000, 6_818_000), 6_640_000):
-            if i % 13 in residues:
+        for i, line in enumerate(islice(f, *chat_rows), chat_rows[0]):
+            if i % 13 in residues and (selected is None or f"d{i}" in selected):
                 turns = json.loads(line)
                 text = "|".join(t.replace(" ", "") for t in turns)
                 yield f"d{i}", f"dialog/{i}", ("chat" if i % 2 else "phrase"), text
@@ -187,10 +198,45 @@ def fresh_sources(chat, web, *, residues=(9,), groups=range(1945, 1955)):
                                    columns=["id", "text", "language", "language_score",
                                             "minhash_cluster_size"], use_threads=False):
         for r in batch.to_pylist():
-            if r["language"] == "cmn" and r["language_score"] >= .90 and r["minhash_cluster_size"] <= 10:
-                text = converter.convert(r["text"][:300])
+            if ((selected is None or f"w{index}" in selected) and r["language"] == "cmn"
+                    and r["language_score"] >= .90 and r["minhash_cluster_size"] <= 10):
+                text = converter.convert(r["text"][:web_chars])
                 yield f"w{index}", "page/" + r["id"], "web", text
             index += 1
+
+
+def usage_keys(word, sounds, style):
+    """Pair an adverb reading with exactly one omitted o. Leave genuine du intact."""
+    if style != "dou":
+        yield style, "".join(sounds)
+        return
+    if word.count("都") != 1 or len(word) != len(sounds):
+        raise ValueError("Expected one adverb and one syllable per character")
+    i = word.index("都")
+    for tag, syllable in (("dou", "dou"), ("omit", "du")):
+        yield tag, "".join(sounds[:i]) + syllable + "".join(sounds[i+1:])
+
+
+def usage(args):
+    """Rebuild the everyday and online language check from held-out positions."""
+    from pypinyin import lazy_pinyin
+
+    path = Path(__file__).with_name("usage_positions.tsv")
+    if digest(path) != USAGE:
+        raise ValueError("Unexpected list of usage positions")
+    picks = [line.split("\t") for line in path.read_text().splitlines()]
+    raw = fresh_sources(args.chat, args.web, chat_rows=(6_400_000, 6_560_000),
+                        residues=(0, 1, 3, 4, 7, 10, 11, 12), groups=range(1770, 1810),
+                        web_chars=800, selected={row[0] for row in picks})
+    sources = {doc: (unit, text) for doc, unit, _, text in raw}
+    rows = []
+    for doc, start, length, group in picks:
+        unit, text = sources[doc]
+        word = text[int(start):int(start) + int(length)]
+        for style, keys in usage_keys(word, lazy_pinyin(word), group):
+            rows.append(dict(id=f"daily{len(rows):05d}", kind="chat" if doc.startswith("d") else "web",
+                             style=style, context="", target=word, keys=keys, unit=unit))
+    write_splits(args.out, {"usage": rows})
 
 
 def fresh(args):
@@ -254,16 +300,18 @@ def edits(sounds, uid):
             yield kind, rng.choice(choices[kind])
 
 
-def pairs(args):
+def pairs(args, *, confirm=False):
     """Rebuild two-character spelling controls and their synthetic errors."""
     from pypinyin import lazy_pinyin
 
-    path = Path(__file__).with_name("short_pairs.tsv")
-    if digest(path) != PAIRS:
+    prefix = "confirm-" if confirm else ""
+    path = Path(__file__).with_name("short_confirm.tsv" if confirm else "short_pairs.tsv")
+    if digest(path) != (CONFIRM if confirm else PAIRS):
         raise ValueError("Unexpected two-character positions")
     picks = [line.split("\t") for line in path.read_text().splitlines()]
     selected = {p[0] for p in picks}
-    raw = fresh_sources(args.chat, args.web, residues=(10, 11, 12), groups=range(1890, 1940))
+    residues, groups = ((2, 5, 6, 8), range(1955, 1973)) if confirm else ((10, 11, 12), range(1890, 1940))
+    raw = fresh_sources(args.chat, args.web, residues=residues, groups=groups)
     sources = {key: (uid, kind, text) for key, uid, kind, text in raw if key in selected}
     reserved = json.loads((ROOT / "Resources/name-scores.json").read_text())["readings"]
     splits = {}
@@ -282,8 +330,8 @@ def pairs(args):
                 if not any(k in keys for k in reserved):
                     mistakes.append(dict(row, id=f"M{len(mistakes):05d}", keys=keys,
                                          clean=clean, perturb=perturb))
-        splits[name] = rows
-    splits["mistakes"] = mistakes
+        splits[prefix + name] = rows
+    splits[prefix + "mistakes"] = mistakes
     write_splits(args.out, splits)
 
 
@@ -348,7 +396,8 @@ def main():
     for option in ("ud-test", "chat", "out"):
         extra.add_argument("--" + option, required=True, type=Path)
     extra.set_defaults(run=challenge)
-    for name, func in (("fresh", fresh), ("pairs", pairs)):
+    for name, func in (("fresh", fresh), ("pairs", pairs), ("confirm", lambda a: pairs(a, confirm=True)),
+                       ("usage", usage)):
         held = commands.add_parser(name)
         for option in ("web", "chat", "out"):
             held.add_argument("--" + option, required=True, type=Path)

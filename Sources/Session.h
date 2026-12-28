@@ -38,6 +38,8 @@ enum {
 @property(nonatomic, readonly) NSString *syllableLabel;
 @end
 
+enum { MaxInlinePrefix = 128 };
+
 // One composition per client, one shared read-only engine per process.
 @interface Session : NSObject <CandidateSource>
 @property(nonatomic, readonly) NSString *raw;
@@ -53,6 +55,7 @@ enum {
 @property(nonatomic,strong) SmartRanker *ranker;
 // The visible, focused panel decides whether it is safe to apply a late result.
 @property(nonatomic,copy) void (^refreshCandidates)(dispatch_block_t apply);
+@property(nonatomic,copy) void (^onLimitReached)(void);
 - (void)cancelRanking;
 @property(nonatomic,readonly) NSString *context;
 @property(nonatomic,copy) NSString *application;
@@ -60,9 +63,19 @@ enum {
 @property(nonatomic) BOOL predictionsEnabled;
 @property(nonatomic) BOOL clientMarked;
 @property(nonatomic) BOOL deliveringClient;
+@property(nonatomic, readonly) BOOL clientActive;
+@property(nonatomic, readonly) NSUInteger clientGeneration;
+@property(nonatomic, readonly) BOOL hasActiveComposition;
 @property(nonatomic,copy) NSString *inlinePrefix;
 @property(nonatomic,copy) NSString *markedClientText;
 @property(nonatomic) NSRange markedClientSelection;
+- (void)activateForClient:(id)client;
+- (BOOL)isBoundToClient:(id)client;
+- (BOOL)matchesBoundClient:(id)client;
+- (BOOL)isRetiredClient:(id)client;
+- (void)recordMarkOwner:(id)client;
+- (BOOL)ownsMarkInClient:(id)client;
+- (void)invalidateClientSession;
 - (void)resetClientState;
 @property(nonatomic,readonly) BOOL predicting;
 @property(nonatomic,readonly) NSRange preeditSelection;
@@ -76,6 +89,9 @@ enum {
 - (void)recordOutput:(NSString *)text endingAt:(NSUInteger)cursor client:(id)client;
 - (void)breakPhrase;
 - (void)confirmedAt:(NSUInteger)location;
+- (void)stageConfirmedAt:(NSUInteger)location;
+- (void)flushPendingChoices;
+- (void)discardPendingChoices;
 - (instancetype)initWithEngine:(Engine *)engine;
 - (BOOL)key:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags;
 - (BOOL)turnPage:(NSInteger)direction;

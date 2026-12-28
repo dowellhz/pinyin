@@ -5,7 +5,11 @@
     sqlite3 *_db;
     sqlite3_stmt *_read, *_write, *_associate, *_predict, *_frequent, *_prefStmts[4];
     NSMutableSet<NSString *> *_knownCodes;
+    NSMutableSet<NSString *> *_batchCodes;
     NSUInteger _transactions;
+    NSUInteger _batchDepth;
+    BOOL _batchFailed;
+    BOOL _batchPruned;
 }
 
 + (instancetype)localStore {
@@ -25,7 +29,8 @@
                         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK)
         return nil;
     if (sqlite3_exec(_db,
-        "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=15; PRAGMA journal_size_limit=1048576;"
+        "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=4; PRAGMA wal_autocheckpoint=256;"
+        "PRAGMA journal_size_limit=1048576;"
         "PRAGMA cache_size=-256; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA synchronous=NORMAL;"
         "CREATE TABLE IF NOT EXISTS words (code TEXT, word TEXT, uses INTEGER,"
         " UNIQUE(code,word));"
@@ -74,6 +79,7 @@
         if (sqlite3_prepare_v2(_db, prefSQL[i], -1, &_prefStmts[i], NULL) != SQLITE_OK) return nil;
     }
     _knownCodes = [NSMutableSet set];
+    _batchCodes = [NSMutableSet set];
     [self reloadKnownCodes];
     return self;
 }
@@ -101,7 +107,10 @@
 }
 
 - (void)setPaused:(BOOL)value {
-    if (_paused != value) ++_generation;
+    if (_paused != value) {
+        ++_generation;
+        ++_epoch;
+    }
     _paused = value;
 }
 
@@ -131,9 +140,41 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
     sqlite3_bind_text(stmt,index,text.UTF8String ?: "",-1,SQLITE_TRANSIENT);
 }
 
+- (BOOL)performBatch:(void (^)(void))block {
+    if (!block || _paused) return NO;
+    if (_batchDepth > 0) {
+        ++_batchDepth;
+        block();
+        --_batchDepth;
+        return !_batchFailed;
+    }
+    if (sqlite3_exec(_db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) return NO;
+    _batchDepth = 1;
+    _batchFailed = NO;
+    _batchPruned = NO;
+    [_batchCodes removeAllObjects];
+    block();
+    _batchDepth = 0;
+    if (_batchFailed || sqlite3_exec(_db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+        sqlite3_exec(_db, "ROLLBACK", NULL, NULL, NULL);
+        [_batchCodes removeAllObjects];
+        return NO;
+    }
+    if (_batchPruned) [self reloadKnownCodes];
+    else [_knownCodes unionSet:_batchCodes];
+    [_batchCodes removeAllObjects];
+    return YES;
+}
+
 - (void)record:(NSDictionary<NSString *,NSString *> *)entries code:(NSString *)chosen
    application:(NSString *)app previous:(NSString *)previous {
-    if (_paused || !entries.count || sqlite3_exec(_db,"BEGIN IMMEDIATE",NULL,NULL,NULL) != SQLITE_OK) return;
+    if (_paused || !entries.count) return;
+    BOOL inBatch = _batchDepth > 0;
+    if (inBatch) {
+        if (_batchFailed) return;
+    } else if (sqlite3_exec(_db,"BEGIN IMMEDIATE",NULL,NULL,NULL) != SQLITE_OK) {
+        return;
+    }
     BOOL ok = YES;
     for (NSString *code in entries) {
         NSString *word = entries[code];
@@ -152,21 +193,32 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
         ok=sqlite3_step(_associate)==SQLITE_DONE;
         sqlite3_reset(_associate);
     }
-    BOOL pruned = NO;
+    BOOL prunedWords = NO;
     // Replacing a word gives it a new rowid. Drop oldest entries in small
     // batches, without storing timestamps or a per-keystroke event log.
-    if ((_transactions++ % 32) == 0) {
-        pruned = YES;
+    if ((++_transactions % 64) == 0) {
+        int beforeWords = sqlite3_total_changes(_db);
         ok = ok && sqlite3_exec(_db,
-           "DELETE FROM words WHERE rowid <= (SELECT rowid FROM words ORDER BY rowid DESC LIMIT 1 OFFSET 4000);"
+           "DELETE FROM words WHERE rowid <= (SELECT rowid FROM words ORDER BY rowid DESC LIMIT 1 OFFSET 4000)",
+           NULL,NULL,NULL) == SQLITE_OK;
+        prunedWords = ok && (sqlite3_total_changes(_db) > beforeWords);
+        ok = ok && sqlite3_exec(_db,
            "DELETE FROM links WHERE rowid <= (SELECT rowid FROM links ORDER BY rowid DESC LIMIT 1 OFFSET 4096)",
            NULL,NULL,NULL) == SQLITE_OK;
+    }
+    if (inBatch) {
+        if (!ok) { _batchFailed = YES; return; }
+        if (prunedWords) _batchPruned = YES;
+        for (NSString *code in entries) {
+            if (valid(code, entries[code])) [_batchCodes addObject:code];
+        }
+        return;
     }
     if (!ok || sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL) != SQLITE_OK) {
         sqlite3_exec(_db,"ROLLBACK",NULL,NULL,NULL);
         return;
     }
-    if (pruned) {
+    if (prunedWords) {
         [self reloadKnownCodes];
     } else {
         for (NSString *code in entries) {
@@ -292,6 +344,7 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
     [_knownCodes removeAllObjects];
     sqlite3_wal_checkpoint_v2(_db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
     ++_generation;
+    ++_epoch;
     return YES;
 }
 @end

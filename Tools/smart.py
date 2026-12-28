@@ -27,7 +27,7 @@ GRAPH_8M = "da7ee8c7511d633fcc68fb4f2016e1993f3f11b4640ffe060205ddc1f6092010"
 NAMES_8M = "7b91fce11dc7766541ddd693b356944a962399eefcadd945965e40f1ce542573"
 VOCAB_8M = "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289"
 PAIRS_8M = "51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"
-SHORT_WORDS = "b6df0c84cf7949da5a8b90f7cd7ae07191bdd03113b3dcdb180826417f3faa62"
+SHORT_WORDS = "796f797bb09e0853712727ad0d4946c9ebd11b5cd97a895ada761c57f7ff0c2f"
 VARIANTS = "ace386e00ea766b1b4638a7c6a969c2877e21427fad3717e0bd85192fa7a9474"
 
 
@@ -156,7 +156,7 @@ def checked_names(resources):
 
 def checked_short_words(resources):
     path = resources / "short.qps"
-    if (not path.is_file() or path.stat().st_size != 2021572 or
+    if (not path.is_file() or path.stat().st_size != 2184652 or
             hashlib.sha256(path.read_bytes()).hexdigest() != SHORT_WORDS):
         raise ValueError("Missing or invalid QingPin short-word index")
     return path

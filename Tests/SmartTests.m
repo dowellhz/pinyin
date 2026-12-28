@@ -29,7 +29,8 @@
     self.cursor+=text.length;
     self.marked=0;
 }
-- (void)setMarkedText:(NSString *)text selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+- (void)setMarkedText:(id)rawText selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+    NSString *text = [rawText isKindOfClass:NSAttributedString.class] ? [(NSAttributedString *)rawText string] : rawText;
     assert(selection.location==text.length && range.location==NSNotFound);
     self.marked=text.length;
 }
@@ -95,15 +96,25 @@ static void checkOutputHistory(Engine *engine, SmartRanker *smart) {
         assert(index!=NSNotFound && [s choose:index]);
         assert(!s.context.length && [s.raw isEqual:@"bianyi"] && [s.items.firstObject.text isEqual:@"变异"]);
         [s deliverTo:(id<IMKTextInput>)doc];
-        assert([s.context isEqual:@"病毒"]);
+        // Partial preedit uses `inlinePrefix` to rank the remainder without entering committed `s.context` early.
+        assert(!s.context.length && [s.inlinePrefix isEqual:@"病毒"] && [s.items.firstObject.text isEqual:@"变异"]);
         type(s,doc,@" ");
         assert([s.context isEqual:@"病毒变异"]);
+        // Aborting after a partial pick must never leak the uncommitted prefix into committed `s.context`.
         [s clear];
+        type(s,doc,@"bingdubianyi");
+        index=[[s.items valueForKey:@"text"] indexOfObject:@"病毒"];
+        assert(index!=NSNotFound && [s choose:index]);
+        [s deliverTo:(id<IMKTextInput>)doc];
+        assert(!s.context.length && [s.inlinePrefix isEqual:@"病毒"]);
+        [s activateForClient:doc];
+        assert(!s.context.length && !s.inlinePrefix.length);
+        doc.marked=0;
         type(s,doc,@"bingdufashenglebianyi");
         assert([s.items.firstObject.text isEqual:@"病毒发生了变异"]);
         assert([s.items[1].text isEqual:@"病毒"] && s.items[1].consumed==6);
         type(s,doc,@"2");
-        assert([s.context isEqual:@"病毒"] && [s.raw isEqual:@"fashenglebianyi"]);
+        assert(!s.context.length && [s.inlinePrefix isEqual:@"病毒"] && [s.raw isEqual:@"fashenglebianyi"]);
         assert(doc.marked==s.inlinePrefix.length+s.raw.length);
         type(s,doc,@" ");
         assert([s.context isEqual:@"病毒发生了变异"] && !doc.marked);
@@ -144,6 +155,31 @@ static void checkOutputHistory(Engine *engine, SmartRanker *smart) {
     type(s,doc,@"bingdu ");
     [s recordOutput:@"ASCII" endingAt:NSNotFound client:doc];
     assert(!s.context.length);
+    // Chinese punctuation acts strictly as a clause-break signal and never enters pure-Chinese `s.context`.
+    type(s,doc,@"bingdu ");
+    assert([s.context isEqual:@"病毒"]);
+    type(s,doc,@",");
+    assert(!s.context.length);
+    type(s,doc,@"nihao!");
+    assert(!s.context.length);
+    // Active idle timer purges `_context` from memory during sustained idle WITHOUT reading `s.context`,
+    // and an older timer task cannot wipe newer committed text.
+    [s setValue:@0.05 forKey:@"contextIdleTimeout"];
+    type(s,doc,@"bingdu ");
+    assert([[s valueForKey:@"_context"] isEqual:@"病毒"]);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
+    assert([s valueForKey:@"_context"] == nil);
+    [s setValue:@0.07 forKey:@"contextIdleTimeout"];
+    type(s,doc,@"bingdu ");
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
+    [s setValue:@0.22 forKey:@"contextIdleTimeout"];
+    type(s,doc,@"fashengle ");
+    assert([[s valueForKey:@"_context"] isEqual:@"病毒发生了"]);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.07]];
+    assert([[s valueForKey:@"_context"] isEqual:@"病毒发生了"]);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+    assert([s valueForKey:@"_context"] == nil);
+    [s setValue:@15.0 forKey:@"contextIdleTimeout"];
     s.learning=[[LearnedWords alloc] initWithPath:@":memory:"];
     s.learning.paused=YES;
     type(s,doc,@"bingdu bianyi");

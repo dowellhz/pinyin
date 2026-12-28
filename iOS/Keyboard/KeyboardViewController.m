@@ -49,6 +49,10 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     UISelectionFeedbackGenerator *_hapticSelect;
     BOOL _englishMode;
     BOOL _hasMarkedText;
+    BOOL _proxyReportedMarkedPresence;
+    NSString *_markedOriginBefore;
+    NSString *_markedOriginAfter;
+    NSString *_markedActiveText;
     NSTimeInterval _lastProxyEditTime;
     NSUInteger _virtualCursor;
     NSTimeInterval _lastSpaceTime;
@@ -84,7 +88,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     _session.refreshCandidates = ^(dispatch_block_t apply) {
         dispatch_block_t work = ^{
             KeyboardViewController *vc = weakSelf;
-            if (!vc || vc->_englishMode || vc->_isDisappearing || !vc.view.window) return;
+            if (!vc || vc->_englishMode || vc->_isDisappearing || !vc.view.window || !vc->_session.raw.length) return;
             apply();
             [vc refreshCandidateUI];
         };
@@ -392,23 +396,41 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     BOOL docChanged = (docID && _lastDocumentID && ![docID isEqual:_lastDocumentID]);
     if (docID) _lastDocumentID = docID;
 
+    if (!docChanged && _hasMarkedText && (proxy.hasText || proxy.selectedText.length > 0)) {
+        _proxyReportedMarkedPresence = YES;
+    }
+
     NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - _lastProxyEditTime;
     // Ignore asynchronous XPC echoes from the same text field (heavy apps/WKWebView can take 150-350ms).
     if (!docChanged && elapsed < 0.42) {
         return;
     }
     if (!docChanged && _session.raw.length && _hasMarkedText) {
-        // Streaming web pages (e.g. ChatGPT ProseMirror in Chrome/Safari WKWebView) fire textDidChange:
-        // continuously while the user pauses mid-pinyin. Never orphan an active IME composition unless
-        // the host field was actually wiped empty (e.g. tapping a clear 'x' button).
-        BOOL fieldWiped = !proxy.hasText && !proxy.documentContextBeforeInput.length;
-        if (!fieldWiped) {
+        NSString *nowBefore = proxy.documentContextBeforeInput ?: @"";
+        NSString *nowAfter = proxy.documentContextAfterInput ?: @"";
+        NSString *origBefore = _markedOriginBefore ?: @"";
+        NSString *origAfter = _markedOriginAfter ?: @"";
+        NSString *withMarkBefore = _markedActiveText.length
+            ? [origBefore stringByAppendingString:_markedActiveText]
+            : origBefore;
+        BOOL sameBefore = [nowBefore isEqualToString:origBefore] || [nowBefore isEqualToString:withMarkBefore];
+        BOOL sameAfter = [nowAfter isEqualToString:origAfter];
+        BOOL nowHasAnyText = proxy.hasText || proxy.selectedText.length > 0 ||
+                             nowBefore.length > 0 || nowAfter.length > 0;
+        BOOL wiped = (_proxyReportedMarkedPresence || origBefore.length > 0 || origAfter.length > 0) && !nowHasAnyText;
+        // Streaming web pages fire textDidChange: while the user pauses mid-pinyin without changing
+        // the focused field's surrounding context; clear button taps or cursor moves alter `wiped` or anchors.
+        if (!wiped && sameBefore && sameAfter) {
             return;
         }
     }
     // External cursor jump, field wipe, or field switch: close any active composition cleanly before reset.
     _hasCachedSecureProxy = NO;
     _virtualCursor = 0;
+    _proxyReportedMarkedPresence = NO;
+    _markedOriginBefore = nil;
+    _markedOriginAfter = nil;
+    _markedActiveText = nil;
     if (_hasMarkedText) {
         if (!docChanged) {
             @try {
@@ -483,6 +505,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             [proxy insertText:text];
         }
         _hasMarkedText = NO;
+        _proxyReportedMarkedPresence = NO;
+        _markedOriginBefore = nil;
+        _markedOriginAfter = nil;
+        _markedActiveText = nil;
     } else {
         [proxy insertText:text];
     }
@@ -514,9 +540,18 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     }
 
     if (pending.length) {
+        if (!_hasMarkedText) {
+            _markedOriginBefore = [(proxy.documentContextBeforeInput ?: @"") copy];
+            _markedOriginAfter = [(proxy.documentContextAfterInput ?: @"") copy];
+            _proxyReportedMarkedPresence = NO;
+        }
+        _markedActiveText = [pending copy];
         @try {
             [proxy setMarkedText:pending selectedRange:NSMakeRange(pending.length, 0)];
             _hasMarkedText = YES;
+            if (proxy.hasText || proxy.selectedText.length > 0) {
+                _proxyReportedMarkedPresence = YES;
+            }
         } @catch (NSException *e) { (void)e; }
     } else if (_hasMarkedText) {
         @try {
@@ -524,6 +559,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             [proxy unmarkText];
         } @catch (NSException *e) { (void)e; }
         _hasMarkedText = NO;
+        _proxyReportedMarkedPresence = NO;
+        _markedOriginBefore = nil;
+        _markedOriginAfter = nil;
+        _markedActiveText = nil;
     }
 
     _keyGrid.composing = (_session.raw.length > 0);
@@ -555,6 +594,19 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [self refreshCandidateUI];
 }
 
+- (NSArray<Candidate *> *)effectiveCandidates {
+    if (_englishMode) return @[];
+    NSArray<Candidate *> *items = _session.items ?: @[];
+    if (items.count || !_session.raw.length) return items;
+    NSString *literalText = [_session.raw hasPrefix:@";xm"] ? [_session.raw substringFromIndex:3] : _session.raw;
+    if (!literalText.length) literalText = _session.preedit;
+    if (!literalText.length) return @[];
+    Candidate *literal = [Candidate new];
+    literal.text = literalText;
+    literal.consumed = _session.raw.length;
+    return @[literal];
+}
+
 - (void)refreshCandidateUI {
     [self dismissCandidateActionMenu];
     NSMutableString *tail = [NSMutableString stringWithCapacity:2];
@@ -570,13 +622,13 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     }
     _keyGrid.pinyinTail = tail;
 
-    NSArray<Candidate *> *items = _englishMode ? @[] : (_session.items ?: @[]);
+    NSArray<Candidate *> *items = [self effectiveCandidates];
     if (items.count && _themePickerView && !_themePickerView.hidden) {
         [self collapseThemePicker];
     }
     [_candidateBar updateWithCandidates:items predicting:_session.predicting preedit:_session.preedit];
     if (!_expandedView.hidden) {
-        if (!items.count || _session.predicting) [self collapseExpandedCandidates];
+        if (items.count <= 1 || _session.predicting) [self collapseExpandedCandidates];
         else [_expandedView reloadWithCandidates:items];
     }
 }
@@ -881,6 +933,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [UIDevice.currentDevice playInputClick];
     if ([_session choose:(NSInteger)index]) {
         [self deliverSessionToProxy];
+        return;
+    }
+    if (_session.raw.length && !_session.items.count && index == 0) {
+        [self commitRawPreedit];
     }
 }
 
@@ -897,8 +953,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [UIDevice.currentDevice playInputClick];
     [self collapseThemePicker];
     if (_expandedView.hidden) {
-        if (!_session.items.count || _session.predicting) return;
-        [_expandedView reloadWithCandidates:_session.items];
+        NSArray<Candidate *> *items = [self effectiveCandidates];
+        if (items.count <= 1 || _session.predicting) return;
+        [_expandedView reloadWithCandidates:items];
         _expandedView.hidden = NO;
         _keyGrid.hidden = YES;
         _candidateBar.expanded = YES;

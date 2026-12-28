@@ -28,13 +28,13 @@ for lang in zh-Hans en; do
 done
 ranker=("$out/SmartRanker.o" -lc++ -framework Accelerate)
 python3 Tools/smart.py --output "$out" ${model_args[@]+"${model_args[@]}"}
-clang -O3 -fno-math-errno -fobjc-arc -Wall -Wextra -Wno-unused-parameter -framework Cocoa -framework InputMethodKit -framework Security -framework Carbon -lsqlite3 \
+clang -O3 -fno-math-errno -fobjc-arc -Wall -Wextra -Werror -framework Cocoa -framework InputMethodKit -framework Security -framework Carbon -lsqlite3 \
     Sources/*.m "${ranker[@]}" -o "$app/MacOS/QingPin"
-clang -Os -fobjc-arc -framework CoreGraphics -framework ImageIO -framework Foundation Tools/icon.m -o "$out/icon"
+clang -Os -fobjc-arc -Wall -Wextra -Werror -framework CoreGraphics -framework ImageIO -framework Foundation Tools/icon.m -o "$out/icon"
 mkdir -p "$out/QingPin.iconset"
 "$out/icon" "$res/Menu.pdf" "$out/QingPin.iconset"
 python3 Tools/icns.py "$out/QingPin.iconset" "$res/QingPin.icns"
-clang -Os -fobjc-arc -framework Foundation -framework Carbon -ISources Sources/Registration.m Tools/register.m -o "$out/register"
+clang -Os -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Carbon -ISources Sources/Registration.m Tools/register.m -o "$out/register"
 cp Data/THUOCL-LICENSE Data/jieba-LICENSE Data/pypinyin-LICENSE Data/phrase-pinyin-data-LICENSE "$res/"
 python3 Tools/lexicon.py "$out/words.next" "$@"
 mv "$out/words.next" "$res/words.bin"

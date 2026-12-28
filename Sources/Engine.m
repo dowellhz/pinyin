@@ -797,7 +797,7 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
 typedef struct { const char *from, *to; BOOL initial; } Rule;
 typedef struct { int at; const Rule *rule; } Edit;
 typedef struct {
-    int score;
+    int score, edits;
     BOOL single, wholeWord;
     NSString *__strong text;
     uint32_t homophoneIndex;
@@ -861,6 +861,7 @@ static const Rule rules[] = {
     int score = path.costs[end] + 180*count;
     if (score >= best->score) return;
     best->score = score;
+    best->edits = count;
     best->single = single;
     best->wholeWord = !single && path.prev[end] == 0;
     best->text = sentence(&path,end);
@@ -977,7 +978,7 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
                    (weakReading(path,n,best.score) ||
                     (best.score<1000 && path->costs[n]>=950 && best.score+275<=path->costs[n]));
     if (!breaks && (promote || (!path->best[n] && best.wholeWord)) &&
-        preferLiteral(&_short, literal, PhoneticPenalty, [self row:best.homophoneIndex], choice, out))
+        preferLiteral(&_short, literal, PhoneticPenalty * MAX(1, best.edits), [self row:best.homophoneIndex], choice, out))
         promote = NO;
     if (path->best[n] && !promote) {
         slot = !best.single && best.score <= path->costs[n]+100 ? 1 : PageSize-1;

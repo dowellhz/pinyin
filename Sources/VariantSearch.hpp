@@ -14,9 +14,8 @@ inline bool acceptable(NSString *s) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         noise = [NSRegularExpression regularExpressionWithPattern:
-           @"(.)\\1\\1|(.{2,4})\\2\\2|转发|回复|抽奖|互粉|微博|链接|点击|扫码|加群|求粉|网页|加微|网盘|"
-            "私信|地址|联系|学号|银行卡|密码|验证|车牌|账号|电话|手机号码|微信号|身份证|收货|关注我|"
-            "广告|操你|傻逼|煞笔|你妈|去死|我操|我艹|卧槽|尼玛|妈的|滚蛋|妈逼|色情|裸聊|"
+           @"(.)\\1\\1|(.{2,4})\\2\\2|抽奖|互粉|加群|求粉|加微|微博号|微信号|同城交友|上车群|私信我|关注我|"
+            "操你|傻逼|傻比|煞笔|你妈|去死|我操|我艹|卧槽|尼玛|妈的|滚蛋|妈逼|色情|裸聊|"
             "[一二三四五六七八九〇零]{4}" options:0 error:nil];
     });
     return noise && ![noise firstMatchInString:s options:0 range:NSMakeRange(0, s.length)];

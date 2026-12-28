@@ -1,19 +1,56 @@
 #import "Client.h"
 #import <Carbon/Carbon.h>
+#import <sqlite3.h>
 
 // A document with a movable cursor. The learner gets a marked range, never text.
+@interface StubLearnRankState : NSObject
+@property(nonatomic) BOOL disableCorrections;
+@property(nonatomic, readonly) BOOL strongContext;
+@property(nonatomic, copy) void (^lateRanking)(NSArray<Candidate *> *, BOOL);
+- (void)cancelPending;
+@end
+@implementation StubLearnRankState
+- (void)cancelPending {}
+@end
+
+@interface StubLearnRanker : NSObject
+@property(nonatomic) BOOL enabled;
+@property(nonatomic, readonly) NSUInteger generation;
+@property(atomic, readonly) BOOL supportsVariants;
+- (id)newCompositionState;
+- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items
+                         input:(NSString *)input context:(NSString *)context state:(id)state;
+@end
+@implementation StubLearnRanker
+- (instancetype)init {
+    if ((self = [super init])) { _enabled = YES; _generation = 1; }
+    return self;
+}
+- (id)newCompositionState { return [StubLearnRankState new]; }
+- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items
+                         input:(NSString *)input context:(NSString *)context state:(id)state {
+    (void)input; (void)context; (void)state;
+    return items;
+}
+@end
+
 @interface Field : NSObject
 @property(nonatomic) NSUInteger cursor;
 @property(nonatomic,copy) NSString *marked;
+@property(nonatomic) BOOL omitMarkedRange;
 @end
 @implementation Field
-- (NSRange)markedRange { return NSMakeRange(self.cursor,self.marked.length); }
+- (NSRange)selectedRange { return NSMakeRange(self.cursor, 0); }
+- (NSRange)markedRange {
+    return self.omitMarkedRange ? NSMakeRange(NSNotFound, 0) : NSMakeRange(self.cursor,self.marked.length);
+}
 - (void)insertText:(NSString *)text replacementRange:(NSRange)range {
     assert(range.location == NSNotFound);
     self.marked = @"";
     self.cursor += text.length;
 }
-- (void)setMarkedText:(NSString *)text selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+- (void)setMarkedText:(id)rawText selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+    NSString *text = [rawText isKindOfClass:NSAttributedString.class] ? [(NSAttributedString *)rawText string] : rawText;
     assert(range.location == NSNotFound && selection.location == text.length);
     self.marked = text;
 }
@@ -34,6 +71,15 @@ static void pick(Session *s, Field *doc, NSString *word) {
 
 static NSArray *words(Session *s, Engine *e, NSString *key) {
     return [[s.learning rank:[e lookup:key] input:key] valueForKey:@"text"];
+}
+
+static int queryDataVersion(sqlite3 *db) {
+    sqlite3_stmt *stmt = NULL;
+    assert(sqlite3_prepare_v2(db, "PRAGMA data_version;", -1, &stmt, NULL) == SQLITE_OK);
+    assert(sqlite3_step(stmt) == SQLITE_ROW);
+    int v = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return v;
 }
 
 int main(int argc, char **argv) {
@@ -103,8 +149,118 @@ int main(int argc, char **argv) {
         }
         assert([[s.learning rank:@[] input:@"linshan"] count] == 0);
         assert([s.learning erase]);
-        type(s,doc,@"lin'shan"); pick(s,doc,@"琳"); pick(s,doc,@"珊");
+        // Partial pick must not persist to SQLite until final insertText: succeeds; aborting drops staged records.
+        type(s,doc,@"lin'shan"); pick(s,doc,@"琳");
+        assert([doc.marked isEqual:@"琳shan"]);
+        assert(![s.learning rank:@[] input:@"lin"].count);
+        assert([s key:kVK_Escape characters:@"" flags:0]);
+        [s deliverTo:(id<IMKTextInput>)doc];
+        assert(![s.learning rank:@[] input:@"lin"].count);
+        doc.cursor = 0;
+        type(s,doc,@"lin'shan"); pick(s,doc,@"琳");
+        assert(![s.learning rank:@[] input:@"lin"].count);
+        pick(s,doc,@"珊");
+        assert([[[s.learning rank:@[] input:@"lin"] firstObject].text isEqual:@"琳"]);
         assert([[[s.learning rank:@[] input:@"linshan"] firstObject].text isEqual:@"琳珊"]);
+        [s clear];
+
+        // 4. Multi-segment staged picks + final commit must flush in ONE single SQLite transaction.
+        assert([s.learning erase]);
+        sqlite3 *observer = NULL;
+        assert(sqlite3_open_v2(file.fileSystemRepresentation, &observer, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+        int dv0 = queryDataVersion(observer);
+        doc.cursor = 0;
+        type(s, doc, @"jin'tian'wan'shang");
+        pick(s, doc, @"今");
+        pick(s, doc, @"天");
+        pick(s, doc, @"晚");
+        assert(queryDataVersion(observer) == dv0); // Zero DB commits during partial picks.
+        pick(s, doc, @"上");
+        int dv1 = queryDataVersion(observer);
+        assert(dv1 == dv0 + 1); // Exactly ONE SQLite transaction committed all 4 segments + joins!
+        sqlite3_close(observer);
+        assert([[[s.learning rank:@[] input:@"jintianwan"] firstObject].text isEqual:@"今天晚"]);
+        assert([[[s.learning rank:@[] input:@"tianwanshang"] firstObject].text isEqual:@"天晚上"]);
+
+        // 5a. Erasing personal lexicon mid-composition must invalidate pre-erase staged prefixes.
+        assert([s.learning erase]);
+        doc.cursor = 0;
+        type(s, doc, @"lin'shan");
+        pick(s, doc, @"琳");
+        assert([doc.marked isEqual:@"琳shan"]);
+        assert([s.learning erase]);
+        pick(s, doc, @"珊");
+        assert(![s.learning rank:@[] input:@"lin"].count);
+        assert(![s.learning rank:@[] input:@"linshan"].count);
+        assert([[[s.learning rank:@[] input:@"shan"] firstObject].text isEqual:@"珊"]);
+
+        // 5b. Pausing and resuming mid-composition must invalidate pre-pause staged prefixes.
+        assert([s.learning erase]);
+        doc.cursor = 0;
+        type(s, doc, @"lin'shan");
+        pick(s, doc, @"琳");
+        s.learning.paused = YES;
+        s.learning.paused = NO;
+        pick(s, doc, @"珊");
+        assert(![s.learning rank:@[] input:@"lin"].count);
+        assert(![s.learning rank:@[] input:@"linshan"].count);
+        assert([[[s.learning rank:@[] input:@"shan"] firstObject].text isEqual:@"珊"]);
+
+        // 5c. Shared LearnedWords across two Sessions: erase in Session B invalidates staged prefix in Session A.
+        assert([s.learning erase]);
+        Session *s2 = [[Session alloc] initWithEngine:e];
+        s2.learning = s.learning;
+        doc.cursor = 0;
+        type(s, doc, @"lin'shan");
+        pick(s, doc, @"琳");
+        assert([s2.learning erase]);
+        pick(s, doc, @"珊");
+        s.learning = nil;
+        s2.learning = nil;
+        s.learning = [[LearnedWords alloc] initWithPath:file];
+        assert(![s.learning rank:@[] input:@"lin"].count);
+        assert(![s.learning rank:@[] input:@"linshan"].count);
+        assert([[[s.learning rank:@[] input:@"shan"] firstObject].text isEqual:@"珊"]);
+        [s clear];
+        // 6. SQLite write-lock contention during commit: text commits once, context still updates,
+        // staged choices break cleanly without hanging, and subsequent commit succeeds after unlock.
+        assert([s.learning erase]);
+        s.ranker = (SmartRanker *)[StubLearnRanker new];
+        doc.cursor = 0;
+        sqlite3 *locker = NULL;
+        assert(sqlite3_open_v2(file.fileSystemRepresentation, &locker, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+        sqlite3_busy_timeout(locker, 0);
+        assert(sqlite3_exec(locker, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == SQLITE_OK);
+        type(s, doc, @"lin'shan");
+        pick(s, doc, @"琳");
+        assert([doc.marked isEqual:@"琳shan"]);
+        NSTimeInterval t0 = NSProcessInfo.processInfo.systemUptime;
+        pick(s, doc, @"珊");
+        NSTimeInterval elapsedMs = (NSProcessInfo.processInfo.systemUptime - t0) * 1000.0;
+        assert(elapsedMs < 150.0);
+        assert(doc.cursor == 2 && !doc.marked.length);
+        assert([s.context isEqual:@"琳珊"]); // Context updated even though SQLite BEGIN IMMEDIATE timed out.
+        assert(sqlite3_exec(locker, "ROLLBACK;", NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(locker);
+        assert(![s.learning rank:@[] input:@"lin"].count && ![s.learning rank:@[] input:@"linshan"].count);
+        type(s, doc, @"nihao ");
+        assert(doc.cursor == 4 && [s.context isEqual:@"琳珊你好"]);
+        assert([[[s.learning rank:@[] input:@"nihao"] firstObject].text isEqual:@"你好"]);
+        assert(![s.learning rank:@[] input:@"shannihao"].count && ![s.learning rank:@[] input:@"linshannihao"].count);
+        s.ranker = nil;
+        // 7. Partial-pick phrase join when editor cannot report markedRange:
+        // joins segments within the same composition (`lin'shan` -> `琳珊`), without joining onto an earlier word.
+        assert([s.learning erase]);
+        doc.omitMarkedRange = YES;
+        doc.cursor = 0;
+        type(s, doc, @"shi"); pick(s, doc, @"事");
+        doc.cursor += 10;
+        type(s, doc, @"lin'shan");
+        pick(s, doc, @"琳");
+        pick(s, doc, @"珊");
+        assert([[[s.learning rank:@[] input:@"linshan"] firstObject].text isEqual:@"琳珊"]);
+        assert(![s.learning rank:@[] input:@"shilin"].count && ![s.learning rank:@[] input:@"shilinshan"].count);
+        doc.omitMarkedRange = NO;
         [s clear];
         type(s,doc,@"hello");
         assert([s key:kVK_Return characters:@"" flags:0]);

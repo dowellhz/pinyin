@@ -17,33 +17,29 @@ import struct
 
 from .transitions import ROOT, VOCAB, digest, schedule
 
-RIME = {
-    "base": "1de30492140ebe050d221f29af612f8ec3c1e8045487c8777c89c131c8e715cb",
-    "ext": "028f95be1ebfbbcb7984d5bd8db593e47b754623a35371172e46e36f2d12da27",
-}
 CHAT = "2162e0ed923fba62329cabf7e1493fbe59248afc94a62508e4abdea61e624627"
 JIEBA = "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8"
+DATA_TABLES = ("base", "common", "phrases", "places", "spoken", "domains", "online", "colloquial")
 HAN = re.compile("[一-鿿]{2,4}")
 SOUND = re.compile("[a-z]{1,6}")
 BREAK = re.compile("[^一-鿿]+")
 CHAT_ROWS = 6_400_000
-# Filter social-media boilerplate, contact invitations, repeated characters
-# and insults from the additional suggestions. Never query user history.
+# Filter social-media spam invitations, repeated characters and insults from
+# unattested corpus supplements while keeping everyday vocabulary intact.
 NOISE = re.compile(
-    r"(.)\1\1|回复|转发|扫码|加群|求粉|互粉|微博号|手机号|身份证|联系方式|银行卡|验证码|密码|车牌|同城交友|"
-    r"网址|私信我|上车群|微信号|操你|傻逼|傻比|煞笔|你妈的|你麻痹|妈逼|滚你|去死|卧槽|我操|我艹|艹尼玛|"
-    r"妈蛋|尼玛|他妈|屌丝|妈呀操"
+    r"(.)\1\1|抽奖|加群|求粉|互粉|微博号|同城交友|私信我|上车群|微信号|关注我|"
+    r"操你|傻逼|傻比|煞笔|你妈的|你麻痹|妈逼|滚你|去死|卧槽|我操|我艹|艹尼玛|"
+    r"妈蛋|尼玛|他妈|屌丝|妈呀操|色情|裸聊"
 )
 
 
-def entries(folder):
-    for name, checksum in RIME.items():
-        path = folder / (name + ".dict.yaml")
-        if digest(path) != checksum:
-            raise ValueError(f"Unexpected Rime dictionary: {path}")
+def entries(folder=None):
+    base_dir = Path(folder) if folder is not None else (ROOT / "Data")
+    for name in DATA_TABLES:
+        path = base_dir / (name + ".tsv")
+        if not path.is_file():
+            raise ValueError(f"Missing open lexicon table: {path}")
         yield path
-    for name in ("phrases", "places", "spoken", "domains"):
-        yield ROOT / "Data" / (name + ".tsv")
 
 
 def readings(files):
@@ -262,19 +258,65 @@ def pack(rows):
     return bytes(output + records)
 
 
+def calibrate_homophones(rows, lm_scores, clauses=None, alpha=0.38):
+    """Calibrate 2-character exact full-pinyin scores among homophones using offline LM log-probs."""
+    rows = list(rows)
+    if not lm_scores:
+        return rows
+    clauses = clauses or {}
+    rows_map = {}
+    by_reading = defaultdict(list)
+    for word, sounds, score, exact in rows:
+        key = (word, sounds)
+        rows_map[key] = [score, exact]
+        if len(word) == 2:
+            by_reading[sounds].append(key)
+    for sounds, keys in by_reading.items():
+        scored = [k for k in keys if k[0] in lm_scores and rows_map[k][1] > 0]
+        if len(scored) < 2:
+            continue
+        orig_max = max(rows_map[k][1] for k in scored)
+        raw_vals = {}
+        for k in scored:
+            w = k[0]
+            cc = clauses.get(w, 0)
+            bonus = 2.6 * math.log1p(cc / 45.0) if cc >= 90 else 0.0
+            raw_vals[k] = (1.0 - alpha) * float(rows_map[k][1]) + alpha * (32.0 * lm_scores[w]) + bonus
+        shift = float(orig_max) - max(raw_vals.values())
+        for k in scored:
+            rows_map[k][1] = max(1, min(255, round(raw_vals[k] + shift)))
+    return [(w, s, v[0], v[1]) for (w, s), v in rows_map.items()]
+
+
+def load_lm_scores(path):
+    scores = {}
+    with Path(path).open(encoding="utf-8") as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 3:
+                scores[parts[0]] = 0.45 * float(parts[1]) + 0.55 * float(parts[2])
+            elif len(parts) == 2:
+                scores[parts[0]] = float(parts[1])
+    return scores
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rime", type=Path, required=True)
+    parser.add_argument("--data-dir", type=Path, default=ROOT / "Data", help="Open MIT lexicon directory")
     parser.add_argument("--root", type=Path, required=True, help="8M pretraining shard directory")
     parser.add_argument("--chat", type=Path, required=True, help="LCCC-base training gz")
     parser.add_argument("--jieba", type=Path, required=True, help="jieba 0.42.1 dict.txt")
+    parser.add_argument("--lm-scores", type=Path, help="Optional offline pretraining LM score table")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    lexicon = readings(entries(args.rime))
+    lexicon = readings(entries(args.data_dir))
     written = frequencies(args.jieba)
     counts, dialogue = train(args.root, args.chat, sorted({word for word, _ in lexicon}))
     base = select(lexicon, counts, written)
-    data = pack(supplemented(base, lexicon, *dialogue))
+    rows = list(supplemented(base, lexicon, *dialogue))
+    if args.lm_scores:
+        rows = calibrate_homophones(rows, load_lm_scores(args.lm_scores), dialogue[1])
+    data = pack(rows)
     with args.out.open("xb") as f:
         f.write(data)
     print(f"{len(data)} bytes, {digest(args.out)}")

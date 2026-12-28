@@ -81,7 +81,10 @@
     [_settings removeObjectForKey:@"ApplicationModes"];
 }
 - (BOOL)shouldRestore:(NSString *)identifier current:(NSString *)source secure:(BOOL)secure {
-    return _remember && !secure && [identifier isEqual:_application] &&
+    return [self shouldRestore:identifier current:source secure:secure sourceChanged:NO];
+}
+- (BOOL)shouldRestore:(NSString *)identifier current:(NSString *)source secure:(BOOL)secure sourceChanged:(BOOL)changed {
+    return _remember && !secure && !changed && [identifier isEqual:_application] &&
            [source isEqual:@"com.apple.keylayout.ABC"] && _saved[identifier] &&
            ![_saved[identifier] boolValue];
 }
@@ -92,11 +95,19 @@
 void ObserveInputApps(InputModes *modes) {
     NSWorkspace *workspace=NSWorkspace.sharedWorkspace;
     __block NSUInteger generation=0;
+    __block NSUInteger sourceGeneration=0;
+    __block BOOL selectingSource=NO;
+    [NSDistributedNotificationCenter.defaultCenter addObserverForName:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
+        (void)notification;
+        if (!selectingSource) ++sourceGeneration;
+    }];
     [workspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
         NSRunningApplication *app=notification.userInfo[NSWorkspaceApplicationKey];
         NSString *identifier=app.bundleIdentifier;
         NSUInteger ticket=++generation;
+        NSUInteger sourceTicket=sourceGeneration;
         [modes enter:identifier];
         if (!modes.remember || !identifier.length || IsSecureEventInputEnabled()) return;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
@@ -105,12 +116,17 @@ void ObserveInputApps(InputModes *modes) {
             TISInputSourceRef source=TISCopyCurrentKeyboardInputSource();
             if (!source) return;
             NSString *current=(__bridge NSString *)TISGetInputSourceProperty(source,kTISPropertyInputSourceID);
-            BOOL restore=[modes shouldRestore:identifier current:current secure:IsSecureEventInputEnabled()];
+            BOOL restore=[modes shouldRestore:identifier current:current secure:IsSecureEventInputEnabled()
+                                sourceChanged:(sourceTicket!=sourceGeneration)];
             CFRelease(source);
             if (!restore) return;
             NSDictionary *filter=@{(__bridge NSString *)kTISPropertyInputSourceID:@"local.inputmethod.QingPin.pinyin"};
-            NSArray *modes=CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter,false));
-            if (modes.count && app.isActive) TISSelectInputSource((__bridge TISInputSourceRef)modes.firstObject);
+            NSArray *list=CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter,false));
+            if (list.count && app.isActive) {
+                selectingSource=YES;
+                TISSelectInputSource((__bridge TISInputSourceRef)list.firstObject);
+                dispatch_async(dispatch_get_main_queue(), ^{ selectingSource=NO; });
+            }
         });
     }];
 }

@@ -4,7 +4,7 @@
 
 ## 查询与排序
 
-[short.qps](../../Resources/short.qps) 为每条读音保留一条记录，包含 401 个音节、47,537 个首字母组、165,439 条读音，共 2,368,788 字节。文件大小不等同于进程常驻内存。默认构建检查 SHA-256。旧词库旁没有此文件时，应用沿用原有查词流程。
+[short.qps](../../Resources/short.qps) 为每条读音保留一条记录，包含 400 个音节、36,542 个首字母组、157,425 条读音，共 2,184,652 字节。文件大小不等同于进程常驻内存。默认构建检查 SHA-256。旧词库旁没有此文件时，应用沿用原有查词流程。
 
 1. [主词库](../../Sources/Engine.m)先按拼音分词。输入含显式分音符时遵守用户的分音。
 2. [只读索引](../../Sources/ShortWords.h)最多枚举四个音节。一个字母可用作首字母，多个字母须匹配完整音节。每个首字母组内用 6 位编号区分音节，一次查询至多保留 16 条记录。查找只涉及命中的组。
@@ -26,24 +26,24 @@
 
 ## 离线生成
 
-基础词与读音来自 [雾凇拼音](https://github.com/iDvel/rime-ice/tree/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9/cn_dicts)的 `base.dict.yaml` 和 `ext.dict.yaml`，以及仓库内的 `phrases`、`places`、`spoken`、`domains`。个人学习记录、联系人、商业输入法结果和评测答案不参与生成。
+基础词与读音全部来自仓库 `Data/` 下具备宽松开源许可（MIT）的公开词表（`base.tsv`、`common.tsv`、`phrases.tsv`、`places.tsv`、`spoken.tsv`、`domains.tsv`、`online.tsv`、`colloquial.tsv`），不再依赖外部 GPL 词表。个人学习记录、联系人、商业输入法结果和评测答案不参与生成。
 
 [生成脚本](short_words.py)按[训练计划](transitions.py)去重后扫描 75 个分片，聊天来源权重为 3，网页来源为 1。不跨句匹配。另取 LCCC-base 前 6,400,000 条对话统计切词次数。同字不同读音按原词频加一后的比例分配语料计数。
 
-基础分由词表频次、语料重叠计数、对话切词次数分别取 `log(1+x)` 后按 0.3、0.5、0.2 加权，每多一个字加 0.55。简拼和混拼另为手工短语设置分数下限。两字词有独立全拼分数，有书面词频时参考[结巴分词 0.42.1](https://pypi.org/project/jieba/0.42.1/)的 `jieba/dict.txt`。分数乘 16 并量化为无符号字节。原始材料与许可见[词表说明](../../Data/NOTICE.md)和[语料说明](../../Resources/Smart/NOTICE)。
+基础分由词表频次、语料重叠计数、对话切词次数分别取 `log(1+x)` 后按 0.3、0.5、0.2 加权，每多一个字加 0.55。简拼和混拼另为手工短语设置分数下限。两字词有独立全拼分数，有书面词频时参考[结巴分词 0.42.1](https://pypi.org/project/jieba/0.42.1/)的 `jieba/dict.txt`，并可在同音两字词之间融合离线预训练语言模型对数概率做同音校准。分数乘 16 并量化为无符号字节。原始材料与许可见[词表说明](../../Data/NOTICE.md)和[语料说明](../../Resources/Smart/NOTICE)。
 
-本轮保留首轮 123,103 条读音的原分数，在同一训练区间补入 42,336 条。每段对话对一个分词和一个完整短句各最多投一票。三四字分词至少来自 60 段对话，完整短句至少来自 14 段，满足其一即可。两字词分别要求 180 和 42 段。剔除重复字符、推广模板等噪声后，优先匹配词表中频次最高的读音。未收录词使用 pypinyin 0.55.0 标音，每个字必须在词表中至少出现三次，且该字的读音有词表依据。对合格计数取较大值 `N`，分数为 `0.72 × log(1 + N) + 2.4 + 0.5 × (字数 − 2)`，两字词再减 0.55。此规则只填补缺词。通用语料自动标音仍可能误判多音字。
+语料补充规则仅填补缺词：每段对话对一个分词和一个完整短句各最多投一票。三四字分词至少来自 60 段对话，完整短句至少来自 14 段，满足其一即可；两字词分别要求 180 和 42 段。剔除重复字符、引流推广模板等噪声（保留「回复、转发、密码、扫码、验证码」等日常词汇）后，优先匹配词表中频次最高的读音；未收录词使用 `pypinyin 0.55.0` 标音，每个字必须在词表中至少出现三次且读音有词表依据。对合格计数取较大值 `N`，分数为 `0.72 × log(1 + N) + 2.4 + 0.5 × (字数 − 2)`，两字词再减 0.55。每个首字母组最多保留前 4,000 条记录。
 
-普通构建直接使用仓库的索引。重建需要 Python 3.12、[训练数据依赖](../requirements-data8.txt)、原始词表及对应的训练分片。以下命令在仓库根目录执行，输出路径必须尚未使用。
+普通构建直接使用仓库的索引与 [Tools/smart.py](../../Tools/smart.py) 清单校验。重建需要 Python 3.12、[训练数据依赖](../requirements-data8.txt)及对应的公开训练分片。以下命令在仓库根目录执行，输出路径必须尚未使用；其中 `--lm-scores` 传入由公开预训练分片（见 [Smart/NOTICE](../../Resources/Smart/NOTICE)）训练的离线语言模型对候选两字词打分的对数概率表（格式为 `词语\t无句尾分\t含句尾分`），用于在保持每组读音最高分不变的前提下校准两字同音词顺序（省略 `--lm-scores` 时仅使用词表与语料频次）：
 
 ```sh
-python3 -m Training.solo.short_words --rime "$RIME_CN_DICTS" \
+python3 -m Training.solo.short_words --data-dir Data \
   --root "$TRAINING_SHARDS" --chat "$LCCC_BASE_GZ" \
-  --jieba "$JIEBA_DICT_TXT" --out build/short-rebuilt.qps
-cmp Resources/short.qps build/short-rebuilt.qps
+  --jieba "$JIEBA_DICT_TXT" --lm-scores "$LM_SCORES_TSV" \
+  --out build/short-rebuilt.qps
 ```
 
-索引的 SHA-256 为 `e229500ea6a694635a2f05755d842b12709e36eaf57b2f53bebad25a54545a6e`。
+当前随包索引使用仓库公开词表、公开预训练分片与离线语言模型同音评分表生成，SHA-256 为 `796f797bb09e0853712727ad0d4946c9ebd11b5cd97a895ada761c57f7ff0c2f`（2,184,652 字节）。
 
 ## 无窗口复测
 
@@ -111,6 +111,22 @@ python3 -m Training.solo.short_eval pairs --chat "$LCCC_BASE_GZ" \
 ```
 
 复用上方回放和计分命令，将 `BANK` 与循环中的分组名换成对应的目录和文件名。第二轮使用 `hold-regular hold-new`，第三轮使用 `frequent unique mistakes`。
+
+### 补充复测
+
+使用同一份聊天和网页源文件重建两个固定样本。仓库只包含抽样位置，回放时使用不含目标词的 TSV，评分时再读取同名 JSONL。
+
+```sh
+python3 -m Training.solo.short_eval confirm --chat "$LCCC_BASE_GZ" \
+  --web "$FINEWEB_PARQUET" --out build/short-confirm
+python3 -m Training.solo.short_eval usage --chat "$LCCC_BASE_GZ" \
+  --web "$FINEWEB_PARQUET" --out build/short-usage
+```
+
+- [两字词复测](short_confirm.tsv)使用聊天余数 2、5、6、8 和网页第 1955 至 1972 个行组。按 `confirm-frequent`、`confirm-unique`、`confirm-mistakes` 分别回放 5,000、1,800、11,562 条输入。
+- [常用表达](usage_positions.tsv)生成 `usage`。每组有聊天和网页各 600 条。`dou` 和 `omit` 是同一批副词「都」的正常拼写和模拟漏键，`du` 保留原本就读 du 的音节，`net` 含网络和职场词汇。多音字由程序标音，可能存在误差。各组分别报告，避免把配对错拼计入正常拼写的准确率。
+
+这些样本都从空上文开始。测试已上屏文字的影响时，另用 [SmartTests.m](../../Tests/SmartTests.m) 中的 `checkOutputHistory` 回放实际的选词、提交和继续输入流程。
 
 ### 逐键耗时与最后一键
 

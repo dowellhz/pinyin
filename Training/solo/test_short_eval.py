@@ -12,9 +12,40 @@ from . import short_eval as se
 
 
 class ShortEvalTests(unittest.TestCase):
+    def test_usage_positions(self):
+        path = Path(se.__file__).with_name("usage_positions.tsv")
+        self.assertEqual(se.digest(path), se.USAGE)
+        rows = [line.split("\t") for line in path.read_text().splitlines()]
+        self.assertEqual(len(rows), 3600)
+        self.assertEqual(len({r[0] for r in rows}), len(rows))
+        counts = Counter()
+        for doc, offset, length, group in rows:
+            index = int(doc[1:])
+            if doc.startswith("d"):
+                self.assertTrue(6_400_000 <= index < 6_560_000)
+            else:
+                self.assertEqual(doc[0], "w")
+                self.assertTrue(0 <= index < 40_000)
+            self.assertTrue(int(offset) >= 0 and 4 <= int(length) <= 12)
+            counts[doc[0], group] += 1
+        self.assertEqual(counts, {(s, t): 600 for s in "dw" for t in ("dou", "du", "net")})
+
+    def test_only_drop_the_adverb_vowel(self):
+        sounds = ["du", "zhe", "du", "xi", "huan"]
+        self.assertEqual(list(se.usage_keys("读者都喜欢", sounds, "dou")),
+                         [("dou", "duzhedouxihuan"), ("omit", "duzheduxihuan")])
+        self.assertEqual(list(se.usage_keys("都市生活", ["du", "shi", "sheng", "huo"], "du")),
+                         [("du", "dushishenghuo")])
+        with self.assertRaises(ValueError):
+            list(se.usage_keys("大家好", ["da", "jia", "hao"], "dou"))
+
     def test_pair_positions(self):
-        path = Path(se.__file__).with_name("short_pairs.tsv")
-        self.assertEqual(se.digest(path), se.PAIRS)
+        self.check_positions("short_pairs.tsv", se.PAIRS, (10, 11, 12), 50_000)
+        self.check_positions("short_confirm.tsv", se.CONFIRM, (2, 5, 6, 8), 18_000)
+
+    def check_positions(self, filename, expected_digest, residues, web_count):
+        path = Path(se.__file__).with_name(filename)
+        self.assertEqual(se.digest(path), expected_digest)
         rows = [s.split("\t") for s in path.read_text().splitlines()]
         self.assertEqual(len(rows), 6800)
         self.assertEqual(len({s for s, _ in rows}), 6800)
@@ -24,10 +55,10 @@ class ShortEvalTests(unittest.TestCase):
             for source, start in batch:
                 i = int(source[1:])
                 if source[0] == "d":
-                    self.assertTrue(6_640_000 <= i < 6_818_000 and i % 13 in (10, 11, 12))
+                    self.assertTrue(6_640_000 <= i < 6_818_000 and i % 13 in residues)
                     counts["chat" if i % 2 else "phrase"] += 1
                 else:
-                    self.assertTrue(source[0] == "w" and 0 <= i < 50_000)
+                    self.assertTrue(source[0] == "w" and 0 <= i < web_count)
                     counts["web"] += 1
                 self.assertGreaterEqual(int(start), 0)
             self.assertEqual(counts, expected)

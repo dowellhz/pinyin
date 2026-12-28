@@ -20,18 +20,10 @@ static NSURL *vocabularyFile(void) {
     return [dir URLByAppendingPathComponent:@"QingPin/vocabulary.tsv"];
 }
 
-static NSRect caretFor(id<IMKTextInput> client) {
-    NSRect caret=NSZeroRect;
-    @try { [client attributesForCharacterIndex:0 lineHeightRectangle:&caret]; }
-    @catch (NSException *exception) { caret=NSZeroRect; }
-    return caret;
-}
-
-static void modeTip(id<IMKTextInput> client, NSRect cachedCaret, BOOL hasCachedCaret) {
+static void modeTip(NSRect caret, BOOL hasCaret, BOOL useEnglish) {
     static NSPanel *tip;
     static NSUInteger stamp;
-    NSRect caret = hasCachedCaret ? cachedCaret : (client ? caretFor(client) : NSZeroRect);
-    if (NSHeight(caret)<=0) caret.origin=NSEvent.mouseLocation;
+    if (!hasCaret || NSHeight(caret)<=0) caret.origin=NSEvent.mouseLocation;
     if (!tip) {
         tip=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,44,34)
             styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
@@ -52,7 +44,7 @@ static void modeTip(id<IMKTextInput> client, NSRect cachedCaret, BOOL hasCachedC
         tip.contentView.layer.backgroundColor=[NSColor colorWithSRGBRed:.90 green:.97 blue:.93 alpha:1].CGColor;
         [tip.contentView addSubview:label];
     }
-    [(NSTextField *)tip.contentView.subviews.firstObject setStringValue:modes.useEnglish ? @"英" : @"中"];
+    [(NSTextField *)tip.contentView.subviews.firstObject setStringValue:useEnglish ? @"英" : @"中"];
     NSRect frame=NSMakeRect(NSMinX(caret),NSMinY(caret)-39,44,34);
     for (NSScreen *screen in NSScreen.screens)
         if (NSPointInRect(caret.origin,screen.frame)) frame=[tip constrainFrameRect:frame toScreen:screen];
@@ -64,9 +56,19 @@ static void modeTip(id<IMKTextInput> client, NSRect cachedCaret, BOOL hasCachedC
     });
 }
 
-
 @interface QingInputController : IMKInputController
 @end
+
+#ifdef QINGPIN_TESTING
+extern BOOL (*QPTestSecureInputHook)(void);
+#endif
+
+static BOOL controllerSecureInputActive(void) {
+#ifdef QINGPIN_TESTING
+    if (QPTestSecureInputHook) return QPTestSecureInputHook();
+#endif
+    return IsSecureEventInputEnabled();
+}
 
 static __weak QingInputController *owner;
 
@@ -76,41 +78,119 @@ static __weak QingInputController *owner;
     NSRect _caret;
     BOOL _hasCaret;
     BOOL _handlingEvent;
+    BOOL _hasIMKServer;
+#ifdef QINGPIN_TESTING
+    InputModes *_testModes;
+    __weak id<IMKTextInput> _testClient;
+    BOOL _headlessTest;
+    BOOL _manualFocusOverride;
+    BOOL _candidatesVisible;
+    void (^_candidateClickHandler)(NSInteger index);
+#endif
 }
-- (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
-    if ((self = [super initWithServer:server delegate:delegate client:client]))
-        _session = [[Session alloc] initWithEngine:engine];
-    _session.learning = learning;
-    _session.ranker = smart;
-    __weak QingInputController *weakSelf=self;
-    _session.refreshCandidates=^(dispatch_block_t apply) {
-        QingInputController *controller=weakSelf;
-        if (!controller || controller!=owner || !panel.isVisible ||
-            modes.useEnglish || IsSecureEventInputEnabled() || NSEvent.pressedMouseButtons) return;
+
+- (InputModes *)activeModes {
+#ifdef QINGPIN_TESTING
+    if (_testModes) return _testModes;
+#endif
+    return modes;
+}
+
+- (id<IMKTextInput>)currentClient {
+#ifdef QINGPIN_TESTING
+    if (_headlessTest) return _testClient;
+#endif
+    return self.client;
+}
+
+- (BOOL)isHeadlessTest {
+#ifdef QINGPIN_TESTING
+    return _headlessTest;
+#else
+    return NO;
+#endif
+}
+
+- (void)configureSessionWithEngine:(Engine *)eng
+                            ranker:(SmartRanker *)rk
+                          learning:(LearnedWords *)lrn
+                            client:(id)client {
+    _session = [[Session alloc] initWithEngine:eng];
+    [_session activateForClient:client];
+    if (!self.isHeadlessTest) {
+        _session.onLimitReached = ^{ NSBeep(); };
+    }
+    _session.learning = lrn;
+    _session.ranker = rk;
+    __weak QingInputController *weakSelf = self;
+    _session.refreshCandidates = ^(dispatch_block_t apply) {
+        QingInputController *controller = weakSelf;
+        if (!controller || controller != owner) return;
+        BOOL visible = panel.isVisible;
+#ifdef QINGPIN_TESTING
+        if (controller->_headlessTest) visible = controller->_candidatesVisible;
+#endif
+        if (!visible || controller.activeModes.useEnglish ||
+            controllerSecureInputActive() || (!controller.isHeadlessTest && NSEvent.pressedMouseButtons)) return;
         apply();
         // Never query IMKTextInput attributesForCharacterIndex: out-of-band after handleEvent: returned;
         // reuse the cached inline caret so lateRanking cannot collide with an incoming client keystroke RPC.
-        [controller showCandidates:controller.client queryCaret:NO];
+        [controller showCandidates:[controller currentClient] queryCaret:NO];
     };
     _session.quickText = shortcuts;
-    _shift=[ShiftTap new];
+    _shift = [ShiftTap new];
+}
+
+#ifdef QINGPIN_TESTING
+- (Session *)session { return _session; }
+- (BOOL)candidatesVisible { return _candidatesVisible; }
+- (void (^)(NSInteger))candidateClickHandler { return _candidateClickHandler; }
+- (void)setSimulatedFocusedClient:(id<IMKTextInput>)client {
+    _manualFocusOverride = YES;
+    _testClient = client;
+}
+- (instancetype)initForTestingWithEngine:(Engine *)testEngine
+                                  ranker:(SmartRanker *)testRanker
+                                learning:(LearnedWords *)testLearning
+                                   modes:(InputModes *)testModes
+                                  client:(id<IMKTextInput>)testClient {
+    if ((self = [super init])) {
+        _headlessTest = YES;
+        _hasIMKServer = NO;
+        _testModes = testModes ?: [[InputModes alloc] initWithDefaults:nil];
+        _testClient = testClient;
+        [self configureSessionWithEngine:testEngine ranker:testRanker learning:testLearning client:testClient];
+    }
     return self;
 }
-- (void)activateServer:(id)sender {
-    [super activateServer:sender];
-    _hasCaret = NO;
-    if (_session.raw.length || _session.inlinePrefix.length || owner == self) {
-        [_session clear];
-        [self hidePalettes];
+#endif
+
+- (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
+    if ((self = [super initWithServer:server delegate:delegate client:client])) {
+        _hasIMKServer = (server != nil);
+        [self configureSessionWithEngine:engine ranker:smart learning:learning client:client];
     }
-    [_session resetClientState];
-    [_session resetContext];
-    [_session breakPhrase];
+    return self;
+}
+
+- (void)activateServer:(id)sender {
+    if (_hasIMKServer) [super activateServer:sender];
+#ifdef QINGPIN_TESTING
+    if (_headlessTest) {
+        _manualFocusOverride = NO;
+        _testClient = sender;
+    }
+#endif
+    _hasCaret = NO;
+    if (owner == self) [self hidePalettes];
+    [_session activateForClient:sender];
     [_shift cancel];
-    _session.application=NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
-    _session.predictionsEnabled=predictions;
-    [modes enter:_session.application];
-    if (!modes.useEnglish) [smart warmUp];
+    if (!self.isHeadlessTest) {
+        _session.application = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
+        _session.predictionsEnabled = predictions;
+        [modes enter:_session.application];
+        if (!modes.useEnglish) [smart warmUp];
+    }
 }
 - (void)addOption:(NSString *)title menu:(NSMenu *)menu action:(SEL)action checked:(BOOL)value {
     NSMenuItem *item=[menu addItemWithTitle:title action:action keyEquivalent:@""];
@@ -120,33 +200,44 @@ static __weak QingInputController *owner;
 - (void)changeLanguageForClient:(id<IMKTextInput>)tipClient {
     NSRect savedCaret = _caret;
     BOOL hadCaret = _hasCaret;
-    if (_session.raw.length) [_session finishIn:tipClient ?: self.client];
+    id<IMKTextInput> target = tipClient ?: [self currentClient];
+    if (_session.raw.length || _session.inlinePrefix.length)
+        [_session finishIn:target secure:controllerSecureInputActive()];
     [_session resetContext];
     [_session breakPhrase];
     [self hidePalettes];
-    modes.useEnglish=!modes.useEnglish;
-    modeTip(tipClient, savedCaret, hadCaret);
+    InputModes *activeModes = self.activeModes;
+    activeModes.useEnglish = !activeModes.useEnglish;
+    if (!self.isHeadlessTest) {
+        NSRect caret = hadCaret ? savedCaret : NSZeroRect;
+        BOOL resolved = hadCaret;
+        if (!resolved && tipClient) resolved = [_session queryCaretRect:&caret inClient:tipClient];
+        modeTip(caret, resolved, activeModes.useEnglish);
+    }
 }
 - (void)changeLanguage:(id)sender {
     (void)sender;
     // Menu item clicks run outside handleEvent:; position near mouse without out-of-band client IPC.
     [self changeLanguageForClient:nil];
 }
-- (void)toggleShift:(id)sender { modes.tapEnabled=!modes.tapEnabled; [_shift cancel]; }
+- (void)toggleShift:(id)sender { (void)sender; self.activeModes.tapEnabled=!self.activeModes.tapEnabled; [_shift cancel]; }
 - (void)toggleEnglish:(id)sender {
+    (void)sender;
     engine.disableEnglish=!engine.disableEnglish;
     [NSUserDefaults.standardUserDefaults setBool:engine.disableEnglish forKey:@"DisableEnglish"];
 }
-- (void)toggleApps:(id)sender { modes.remember=!modes.remember; }
-- (void)resetApps:(id)sender { [modes forget]; }
-- (void)editPhrases:(id)sender { if (![shortcuts edit]) NSBeep(); }
+- (void)toggleApps:(id)sender { (void)sender; self.activeModes.remember=!self.activeModes.remember; }
+- (void)resetApps:(id)sender { (void)sender; [self.activeModes forget]; }
+- (void)editPhrases:(id)sender { (void)sender; if (![shortcuts edit]) NSBeep(); }
 - (void)togglePredictions:(id)sender {
+    (void)sender;
     predictions=!predictions;
     [NSUserDefaults.standardUserDefaults setBool:predictions forKey:@"PredictNext"];
     _session.predictionsEnabled=predictions;
     if (_session.predicting) [self hidePalettes];
 }
 - (void)editVocabulary:(id)sender {
+    (void)sender;
     NSFileManager *fm=NSFileManager.defaultManager;
     NSURL *file=vocabularyFile();
     if (![fm fileExistsAtPath:file.path]) {
@@ -162,6 +253,7 @@ static __weak QingInputController *owner;
          configuration:NSWorkspaceOpenConfiguration.configuration completionHandler:nil];
 }
 - (void)reloadVocabulary:(id)sender {
+    (void)sender;
     NSError *error=nil;
     if (![engine loadVocabulary:vocabularyFile() error:&error]) {
         NSBeep();
@@ -182,13 +274,15 @@ static __weak QingInputController *owner;
     }
 }
 - (void)toggleHistory:(id)sender {
+    (void)sender;
     shortcuts.historyEnabled=!shortcuts.historyEnabled;
     [NSUserDefaults.standardUserDefaults setBool:shortcuts.historyEnabled forKey:@"ClipboardHistory"];
-    if ([_session.raw isEqual:@";jt"]) { [_session clear]; [_session deliverTo:self.client]; [self hidePalettes]; }
+    if ([_session.raw isEqual:@";jt"]) { [_session clear]; [_session deliverTo:[self currentClient]]; [self hidePalettes]; }
 }
 - (void)clearHistory:(id)sender {
+    (void)sender;
     [shortcuts clearHistory];
-    if ([_session.raw isEqual:@";jt"]) { [_session clear]; [_session deliverTo:self.client]; [self hidePalettes]; }
+    if ([_session.raw isEqual:@";jt"]) { [_session clear]; [_session deliverTo:[self currentClient]]; [self hidePalettes]; }
 }
 - (NSMenu *)menu {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"轻拼"];
@@ -221,50 +315,60 @@ static __weak QingInputController *owner;
     return menu;
 }
 - (void)toggleSmart:(id)sender {
+    (void)sender;
     if (_session.predicting) [self hidePalettes];
     smart.enabled=!smart.enabled;
     [_session resetContext];
     [NSUserDefaults.standardUserDefaults setBool:!smart.enabled forKey:@"DisableSmartRanking"];
 }
 - (void)toggleCorrections:(id)sender {
+    (void)sender;
     engine.disableCorrections = !engine.disableCorrections;
     [NSUserDefaults.standardUserDefaults setBool:engine.disableCorrections forKey:@"DisableCorrections"];
 }
 - (void)toggleLearning:(id)sender {
+    (void)sender;
     if (!learning) { NSBeep(); return; }
     if (_session.predicting) [self hidePalettes];
     learning.paused = !learning.paused;
     [NSUserDefaults.standardUserDefaults setBool:learning.paused forKey:@"PauseLearning"];
+    [_session discardPendingChoices];
     [_session resetContext];
     [_session breakPhrase];
 }
 - (void)resetLearning:(id)sender {
+    (void)sender;
     if (_session.predicting) [self hidePalettes];
     if (![learning erase]) NSBeep();
+    [_session discardPendingChoices];
     [_session resetContext];
     [_session breakPhrase];
 }
-- (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown | NSEventMaskFlagsChanged; }
+- (NSUInteger)recognizedEvents:(id)sender { (void)sender; return NSEventMaskKeyDown | NSEventMaskFlagsChanged; }
 - (void)hidePalettes {
     [_session cancelRanking];
     [_session dismissPrediction];
     _hasCaret = NO;
+#ifdef QINGPIN_TESTING
+    _candidatesVisible = NO;
+    _candidateClickHandler = nil;
+#endif
     if (owner == self) {
-        [panel orderOut:nil];
+        if (!self.isHeadlessTest) [panel orderOut:nil];
         owner = nil;
     }
-    [super hidePalettes];
+    if (_hasIMKServer) [super hidePalettes];
 }
 - (void)manageWord:(NSMenuItem *)sender {
-    if (owner!=self || IsSecureEventInputEnabled()) return;
+    if (owner!=self || controllerSecureInputActive()) return;
     NSUInteger index=[_session.items indexOfObjectIdenticalTo:sender.representedObject];
     if (index==NSNotFound || ![_session manage:index action:sender.tag]) { NSBeep(); return; }
-    [self showCandidates:self.client queryCaret:NO];
+    [self showCandidates:[self currentClient] queryCaret:NO];
 }
 
 - (NSMenu *)wordMenu:(NSInteger)index {
     [_session cancelRanking];
-    if (owner!=self || IsSecureEventInputEnabled() || ![_session canManage:index]) return nil;
+    if (owner!=self || controllerSecureInputActive() || ![_session canManage:index]) return nil;
     NSMenu *menu=[NSMenu new];
     NSArray *titles=@[@"置顶", @"降低排序", @"恢复默认排序", @"删除这条学习记录"];
     WordPreference actions[]={WordPin,WordLower,WordDefault,WordForget};
@@ -277,28 +381,72 @@ static __weak QingInputController *owner;
     return menu;
 }
 
+- (void)purgeForSecureInput:(id<IMKTextInput>)client {
+    [_shift cancel];
+    [_session clearIfSecure:YES inClient:client];
+    [self hidePalettes];
+}
+
 - (void)showCandidates:(id<IMKTextInput>)client queryCaret:(BOOL)allowQuery {
-    if (!_session.items.count || (!client && !_hasCaret)) {
+    if (controllerSecureInputActive()) {
+        [self purgeForSecureInput:client];
+        return;
+    }
+    if (!_session.clientActive || ![_session matchesBoundClient:client] ||
+        !_session.items.count || (!client && !_hasCaret)) {
         [self hidePalettes];
         return;
     }
+    const NSUInteger caretGen = _session.clientGeneration;
     if (allowQuery && !_hasCaret && client) {
-        _caret = caretFor(client);
+        NSRect queried = NSZeroRect;
+        if (![_session queryCaretRect:&queried inClient:client] ||
+            !_session.clientActive || _session.clientGeneration != caretGen ||
+            ![_session matchesBoundClient:client] || !_session.items.count) {
+            if (!_session.clientActive || [_session matchesBoundClient:client]) {
+                [_session clear];
+                [_session resetClientState];
+            }
+            [self hidePalettes];
+            return;
+        }
+        if (controllerSecureInputActive()) {
+            [self purgeForSecureInput:client];
+            return;
+        }
+        _caret = queried;
         _hasCaret = NSHeight(_caret) > 0;
     }
     NSRect caret = _hasCaret ? _caret : NSZeroRect;
-    if (!panel) panel = [Panel new];
     if (owner != self) [owner hidePalettes];
     owner = self;
     __weak QingInputController *weakSelf = self;
-    [panel show:_session near:caret onClick:^(NSInteger index) {
+    void (^onClick)(NSInteger) = ^(NSInteger index) {
         QingInputController *controller = weakSelf;
         if (!controller || owner != controller) return;
         Session *s = controller->_session;
-        if (IsSecureEventInputEnabled()) { [controller hidePalettes]; return; }
+        if (!s.clientActive) { [controller hidePalettes]; return; }
+        id<IMKTextInput> clickClient = [controller currentClient];
+        if (controllerSecureInputActive()) {
+            [controller purgeForSecureInput:clickClient];
+            return;
+        }
+        if (!clickClient || ![s matchesBoundClient:clickClient]) {
+            if (!s.clientActive || [s matchesBoundClient:clickClient]) {
+                [s clear];
+                [s resetClientState];
+            }
+            [controller hidePalettes];
+            return;
+        }
+        const NSUInteger clickGen = s.clientGeneration;
         if (s.predicting) {
-            [s prepareContextIn:controller.client];
-            if (!s.predicting) { [controller hidePalettes]; return; }
+            [s prepareContextIn:clickClient];
+            if (!s.clientActive || s.clientGeneration != clickGen ||
+                ![s matchesBoundClient:clickClient] || !s.predicting) {
+                [controller hidePalettes];
+                return;
+            }
         }
         BOOL finished = NO;
         if (index == PreviousPage || index == NextPage) {
@@ -306,12 +454,30 @@ static __weak QingInputController *owner;
         } else if (![s choose:s.pageStart + index]) {
             return;
         } else {
-            [s deliverTo:controller.client];
+            if (![s deliverTo:clickClient] || !s.clientActive ||
+                s.clientGeneration != clickGen || ![s matchesBoundClient:clickClient]) {
+                if (!s.clientActive || [s matchesBoundClient:clickClient]) {
+                    [s clear];
+                    [s resetClientState];
+                }
+                [controller hidePalettes];
+                return;
+            }
             finished = !s.clientMarked;
         }
         if (finished) controller->_hasCaret = NO;
-        [controller showCandidates:controller.client queryCaret:finished];
-    }];
+        [controller showCandidates:clickClient queryCaret:finished];
+    };
+#ifdef QINGPIN_TESTING
+    if (_headlessTest) {
+        _candidatesVisible = YES;
+        _candidateClickHandler = [onClick copy];
+    } else
+#endif
+    {
+        if (!panel) panel = [Panel new];
+        [panel show:_session near:caret onClick:onClick];
+    }
     if (_session.predicting) {
         Candidate *hint=_session.items.firstObject;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{
@@ -319,7 +485,7 @@ static __weak QingInputController *owner;
             if (controller && owner==controller && controller->_session.items.firstObject==hint)
                 [controller hidePalettes];
         });
-    } else {
+    } else if (!self.isHeadlessTest) {
         CandidateStrip *strip=(CandidateStrip *)panel.contentView;
         strip.candidateMenu=^NSMenu *(NSInteger index) {
             QingInputController *controller=weakSelf;
@@ -330,21 +496,35 @@ static __weak QingInputController *owner;
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if (!sender || _handlingEvent || _session.deliveringClient) return NO;
+    id<IMKTextInput> focused = [self currentClient];
+    if (focused && (__bridge const void *)focused != (__bridge const void *)sender) {
+        // Host focus has already moved away from `sender` (even when `_session` was still
+        // bound to `sender` and no activateServer: arrived yet): drop stale events from `sender`
+        // so it cannot commit residual candidates, learn, or flip language mode.
+        return NO;
+    }
+    if (_session.clientActive && ![_session matchesBoundClient:sender]) {
+        if (event.type == NSEventTypeFlagsChanged) return NO;
+    }
     _handlingEvent = YES;
+    if (![_session isBoundToClient:sender]) {
+        [_session activateForClient:sender];
+#ifdef QINGPIN_TESTING
+        if (_headlessTest && !_manualFocusOverride) _testClient = sender;
+#endif
+        _hasCaret = NO;
+        [_shift cancel];
+        [self hidePalettes];
+    }
+    const NSUInteger eventGen = _session.clientGeneration;
     @try {
-        if (IsSecureEventInputEnabled()) {
-            [_shift cancel];
-            [_session resetContext];
-            [_session breakPhrase];
-            if (owner==self || _session.raw.length || _session.inlinePrefix.length) {
-                [_session clear];
-                [_session resetClientState];
-                [self hidePalettes];
-            }
+        if (controllerSecureInputActive()) {
+            [self purgeForSecureInput:sender];
             return NO;
         }
+        InputModes *activeModes = self.activeModes;
         if (event.type==NSEventTypeFlagsChanged) {
-            if (modes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
+            if (activeModes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
                 !_session.raw.length && !_session.inlinePrefix.length) [self changeLanguageForClient:sender];
             return NO;
         }
@@ -352,19 +532,36 @@ static __weak QingInputController *owner;
         if (event.type != NSEventTypeKeyDown) return NO;
         NSUInteger key = event.keyCode;
         NSEventModifierFlags flags = event.modifierFlags;
-        if (modes.useEnglish) {
+        if (activeModes.useEnglish) {
             if (_session.raw.length || _session.inlinePrefix.length) [self commitComposition:sender];
             return NO;
         }
         BOOL hadPrediction=_session.predicting;
-        _session.predictionsEnabled=predictions;
+        if (!self.isHeadlessTest) _session.predictionsEnabled=predictions;
         [_session prepareContextIn:sender];
+        if (!_session.clientActive || _session.clientGeneration != eventGen ||
+            ![_session isBoundToClient:sender]) {
+            if (!_session.clientActive || [_session matchesBoundClient:sender]) {
+                [_session clear];
+                [_session resetClientState];
+            }
+            [self hidePalettes];
+            return NO;
+        }
         if (![_session key:key characters:event.characters flags:flags]) {
             if (hadPrediction) [self hidePalettes];
             [_session resetContext];
             return NO;
         }
-        [_session deliverTo:sender];
+        if (![_session deliverTo:sender] || !_session.clientActive ||
+            _session.clientGeneration != eventGen || ![_session isBoundToClient:sender]) {
+            if (!_session.clientActive || [_session matchesBoundClient:sender]) {
+                [_session clear];
+                [_session resetClientState];
+            }
+            [self hidePalettes];
+            return YES;
+        }
         if (!_session.clientMarked) _hasCaret = NO;
         [self showCandidates:sender queryCaret:YES];
         return YES;
@@ -373,20 +570,51 @@ static __weak QingInputController *owner;
     }
 }
 - (void)commitComposition:(id)sender {
+    if (_session.deliveringClient) return;
+    if (sender && _session.clientActive && ![_session matchesBoundClient:sender]) return;
+    if (sender && !_session.clientActive && [_session isRetiredClient:sender]) return;
+    id<IMKTextInput> target = sender ?: [self currentClient];
+    if (target && ![_session matchesBoundClient:target]) return;
     [self hidePalettes];
-    [_session finishIn:sender ?: self.client];
+    [_session finishIn:target secure:controllerSecureInputActive()];
 }
 - (void)deactivateServer:(id)sender {
+    if (sender && _session.clientActive && ![_session matchesBoundClient:sender]) return;
+    if (sender && !_session.clientActive) return;
+    id<IMKTextInput> target = sender ?: [self currentClient];
+    BOOL ownsTarget = target && [_session matchesBoundClient:target];
+#ifdef QINGPIN_TESTING
+    if (_headlessTest) {
+        _manualFocusOverride = NO;
+        _testClient = nil;
+    }
+#endif
     [_shift cancel];
-    [self commitComposition:sender];
-    [super deactivateServer:sender];
+    [_session invalidateClientSession];
+    if (!_session.deliveringClient && !_handlingEvent) {
+        [self hidePalettes];
+        if (ownsTarget) {
+            [_session finishIn:target secure:controllerSecureInputActive()];
+        } else {
+            [_session clear];
+            [_session resetClientState];
+        }
+    } else {
+        [self hidePalettes];
+    }
+    if (_hasIMKServer) [super deactivateServer:sender];
 }
 - (void)inputControllerWillClose {
+#ifdef QINGPIN_TESTING
+    if (_headlessTest) _testClient = nil;
+#endif
+    [_session invalidateClientSession];
     [self hidePalettes];
-    [super inputControllerWillClose];
+    if (_hasIMKServer) [super inputControllerWillClose];
 }
 @end
 
+#ifndef QINGPIN_NO_MAIN
 static void measure(const char *phase) {
     struct task_vm_info info;
     mach_msg_type_number_t size = TASK_VM_INFO_COUNT;
@@ -487,3 +715,4 @@ int main(int argc, const char **argv) {
     }
     return 0;
 }
+#endif

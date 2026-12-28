@@ -1,6 +1,60 @@
 #import "Client.h"
+#import "InputModes.h"
 #import "Layout.h"
 #import <Carbon/Carbon.h>
+
+extern BOOL (*QPTestSecureInputHook)(void);
+static BOOL simulatedSecureInput = NO;
+static BOOL readSimulatedSecureInput(void) { return simulatedSecureInput; }
+
+@interface QingInputController : IMKInputController
+@property(nonatomic, readonly) Session *session;
+@property(nonatomic, readonly) BOOL candidatesVisible;
+@property(nonatomic, readonly, copy) void (^candidateClickHandler)(NSInteger index);
+- (void)setSimulatedFocusedClient:(id<IMKTextInput>)client;
+- (instancetype)initForTestingWithEngine:(Engine *)testEngine
+                                  ranker:(SmartRanker *)testRanker
+                                learning:(LearnedWords *)testLearning
+                                   modes:(InputModes *)testModes
+                                  client:(id<IMKTextInput>)testClient;
+@end
+
+typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
+    QueryActionNone = 0,
+    QueryActionDeactivate,
+    QueryActionDeactivateAndReactivate
+};
+
+@interface StubRankState : NSObject
+@property(nonatomic) BOOL disableCorrections;
+@property(nonatomic, readonly) BOOL strongContext;
+@property(nonatomic, copy) void (^lateRanking)(NSArray<Candidate *> *, BOOL);
+- (void)cancelPending;
+@end
+@implementation StubRankState
+- (void)cancelPending {}
+@end
+
+@interface StubRanker : NSObject
+@property(nonatomic) BOOL enabled;
+@property(nonatomic, readonly) NSUInteger generation;
+@property(atomic, readonly) BOOL supportsVariants;
+- (id)newCompositionState;
+- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items
+                         input:(NSString *)input context:(NSString *)context state:(id)state;
+@end
+@implementation StubRanker
+- (instancetype)init {
+    if ((self = [super init])) { _enabled = YES; _generation = 1; }
+    return self;
+}
+- (id)newCompositionState { return [StubRankState new]; }
+- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items
+                         input:(NSString *)input context:(NSString *)context state:(id)state {
+    (void)input; (void)context; (void)state;
+    return items;
+}
+@end
 
 // Simulate the two IMKTextInput operations used by the real controller.
 @interface Document : NSObject
@@ -9,38 +63,128 @@
 @property(nonatomic) NSUInteger insertCalls;
 @property(nonatomic) NSUInteger setMarkedCalls;
 @property(nonatomic) NSUInteger markedRangeCalls;
+@property(nonatomic) NSUInteger selectedRangeCalls;
+@property(nonatomic) NSUInteger caretQueryCalls;
 @property(nonatomic) NSUInteger turnMutations;
+@property(nonatomic) BOOL reenterOnQuery;
+@property(nonatomic) BOOL omitMarkedRange;
+@property(nonatomic) QueryLifecycleAction queryAction;
+@property(nonatomic) QueryLifecycleAction selectedRangeAction;
+@property(nonatomic) BOOL failNextSetMarked;
+@property(nonatomic) BOOL failNextInsert;
+@property(nonatomic) BOOL failAfterMutatingInsert;
+@property(nonatomic, copy) void (^onMarkedRangeQuery)(void);
+@property(nonatomic, copy) void (^onSetMarkedText)(void);
+@property(nonatomic, copy) void (^onInsertText)(void);
+@property(nonatomic, copy) void (^onSelectedRangeQuery)(void);
+@property(nonatomic, copy) void (^onCaretQuery)(void);
+@property(nonatomic, strong) id reactivateTarget;
 @property(nonatomic, weak) Session *reentrantSession;
 @end
 @implementation Document
+- (NSDictionary *)attributesForCharacterIndex:(NSUInteger)index lineHeightRectangle:(NSRect *)lineRect {
+    (void)index;
+    ++_caretQueryCalls;
+    if (lineRect) *lineRect = NSMakeRect(120, 240, 1, 18);
+    if (_onCaretQuery) {
+        void (^hook)(void) = _onCaretQuery;
+        _onCaretQuery = nil;
+        hook();
+    }
+    return @{};
+}
+- (void)applyLifecycleAction:(QueryLifecycleAction *)slot {
+    if (!_reentrantSession || *slot == QueryActionNone) return;
+    QueryLifecycleAction act = *slot;
+    *slot = QueryActionNone;
+    [_reentrantSession invalidateClientSession];
+    if (act == QueryActionDeactivateAndReactivate) {
+        [_reentrantSession activateForClient:(_reactivateTarget ?: self)];
+    }
+}
+- (NSRange)selectedRange {
+    ++_selectedRangeCalls;
+    if (_reenterOnQuery && _reentrantSession) [_reentrantSession finishIn:(id<IMKTextInput>)self];
+    if (_onSelectedRangeQuery) {
+        void (^hook)(void) = _onSelectedRangeQuery;
+        _onSelectedRangeQuery = nil;
+        hook();
+    }
+    [self applyLifecycleAction:&_queryAction];
+    [self applyLifecycleAction:&_selectedRangeAction];
+    return NSMakeRange(self.text.length, 0);
+}
 - (NSRange)markedRange {
     ++_markedRangeCalls;
+    if (_reenterOnQuery && _reentrantSession) [_reentrantSession finishIn:(id<IMKTextInput>)self];
+    if (_onMarkedRangeQuery) {
+        void (^hook)(void) = _onMarkedRangeQuery;
+        _onMarkedRangeQuery = nil;
+        hook();
+    }
+    [self applyLifecycleAction:&_queryAction];
+    if (_omitMarkedRange) return NSMakeRange(NSNotFound, 0);
     return self.marked.length ? NSMakeRange(self.text.length, self.marked.length) : NSMakeRange(NSNotFound, 0);
 }
-- (void)insertText:(NSString *)text replacementRange:(NSRange)range {
+- (void)insertText:(id)rawText replacementRange:(NSRange)range {
+    NSString *text = [rawText isKindOfClass:NSAttributedString.class] ? [(NSAttributedString *)rawText string] : rawText;
     assert(range.location == NSNotFound && text.length > 0);
+    if (_failNextInsert) {
+        _failNextInsert = NO;
+        [NSException raise:@"SimulatedIPCError" format:@"insertText rejected before mutation"];
+    }
     ++_insertCalls;
     ++_turnMutations;
     assert(_turnMutations == 1);
     self.marked = @"";
-    self.text = [self.text stringByAppendingString:text];
+    self.text = [(self.text ?: @"") stringByAppendingString:text];
+    if (_onInsertText) {
+        void (^hook)(void) = _onInsertText;
+        _onInsertText = nil;
+        hook();
+    }
+    if (_failAfterMutatingInsert) {
+        _failAfterMutatingInsert = NO;
+        [NSException raise:@"SimulatedIPCError" format:@"insertText threw after applying text"];
+    }
     if (_reentrantSession) [_reentrantSession finishIn:(id<IMKTextInput>)self];
 }
-- (void)setMarkedText:(NSString *)text selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+- (void)setMarkedText:(id)rawText selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+    BOOL isAttr = [rawText isKindOfClass:NSAttributedString.class];
+    NSString *text = isAttr ? [(NSAttributedString *)rawText string] : rawText;
     assert(range.location == NSNotFound);
     assert(selection.location + selection.length <= text.length);
+    if (text.length > 0) {
+        assert(isAttr);
+        NSAttributedString *attr = (NSAttributedString *)rawText;
+        for (NSUInteger i = 0; i < attr.length; ++i) {
+            NSNumber *u = [attr attribute:NSUnderlineStyleAttributeName atIndex:i effectiveRange:NULL];
+            NSNumber *clause = [attr attribute:@"NSMarkedClauseSegment" atIndex:i effectiveRange:NULL];
+            assert(u.integerValue == NSUnderlineStyleSingle || u.integerValue == NSUnderlineStyleThick);
+            assert(clause != nil);
+        }
+    }
+    if (_failNextSetMarked) {
+        _failNextSetMarked = NO;
+        [NSException raise:@"SimulatedIPCError" format:@"setMarkedText failed"];
+    }
     ++_setMarkedCalls;
     ++_turnMutations;
-    assert(_turnMutations == 1);
+    assert(_turnMutations == 1 || (!text.length && simulatedSecureInput && _turnMutations == 2));
     self.marked = text;
+    if (_onSetMarkedText) {
+        void (^hook)(void) = _onSetMarkedText;
+        _onSetMarkedText = nil;
+        hook();
+    }
     if (_reentrantSession) [_reentrantSession finishIn:(id<IMKTextInput>)self];
 }
 @end
 
 static void deliver(Session *session, Document *doc) {
     doc.turnMutations = 0;
-    [session deliverTo:(id<IMKTextInput>)doc];
-    assert(doc.turnMutations <= 1);
+    assert([session deliverTo:(id<IMKTextInput>)doc]);
+    assert(doc.turnMutations <= 1u);
 }
 
 static void type(Session *session, Document *doc, NSString *keys) {
@@ -111,12 +255,305 @@ static void checkComposition(Engine *engine) {
     assert([s key:kVK_Escape characters:@"" flags:0]);
     deliver(s, doc);
     assert(doc.text.length > before.length && !doc.marked.length && !s.clientMarked);
-    // Re-entrant finishIn: from a synchronous IMK client callback must never double-commit.
+    // Re-entrant finishIn: from a synchronous IMK client callback (including range queries) must never double-commit.
     doc.reentrantSession = s;
     NSString *reentrantBefore = doc.text;
     type(s, doc, @"nihao ");
     assert([doc.text isEqual:[reentrantBefore stringByAppendingString:@"你好"]] && !doc.marked.length);
+    doc.reenterOnQuery = YES;
+    s.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+    reentrantBefore = doc.text;
+    type(s, doc, @"shijie ");
+    assert([doc.text isEqual:[reentrantBefore stringByAppendingString:@"世界"]] && !doc.marked.length);
+    doc.reenterOnQuery = NO;
     doc.reentrantSession = nil;
+
+    // Write failures must reset local state so the next identical preedit is not falsely deduplicated
+    // and failed commits neither leak into SQLite nor double-send on subsequent keys.
+    assert([s key:0 characters:@"n" flags:0]);
+    doc.failNextSetMarked = YES;
+    doc.turnMutations = 0;
+    assert(![s deliverTo:client]);
+    assert(!s.clientMarked && !s.markedClientText && !s.raw.length && !doc.marked.length);
+    type(s, doc, @"n");
+    assert([doc.marked isEqual:@"n"] && s.clientMarked);
+    assert([s key:kVK_Escape characters:@"" flags:0]);
+    deliver(s, doc);
+    assert(!doc.marked.length);
+
+    // 1. Focus loss / deactivation / re-activation during markedRange query (keyboard & mouse paths).
+    for (int mousePath = 0; mousePath <= 1; ++mousePath) {
+        for (QueryLifecycleAction act = QueryActionDeactivate; act <= QueryActionDeactivateAndReactivate; ++act) {
+            s.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+            Document *focusDoc = [Document new];
+            focusDoc.text = @"原框";
+            Document *newDoc = [Document new];
+            newDoc.text = @"新框";
+            focusDoc.reactivateTarget = newDoc;
+            focusDoc.reentrantSession = s;
+            [s activateForClient:focusDoc];
+            type(s, focusDoc, @"nihao");
+            assert([focusDoc.marked isEqual:@"nihao"]);
+            focusDoc.queryAction = act;
+            focusDoc.turnMutations = 0;
+            if (mousePath) {
+                assert([s choose:0]);
+            } else {
+                assert([s key:0 characters:@" " flags:0]);
+            }
+            assert(![s deliverTo:(id<IMKTextInput>)focusDoc]);
+            assert([focusDoc.text isEqual:@"原框"] && focusDoc.turnMutations == 0);
+            assert(!s.raw.length && !s.inlinePrefix.length && !s.clientMarked);
+            assert(![s.learning rank:@[] input:@"nihao"].count);
+            // Subsequent typing in a newly activated field must not receive the aborted commit.
+            [s activateForClient:newDoc];
+            type(s, newDoc, @"shijie ");
+            assert([newDoc.text isEqual:@"新框世界"] && !newDoc.marked.length);
+        }
+    }
+    [s activateForClient:doc];
+
+    // 2. Natural recovery on the next keystroke after insertText: failure WITHOUT manually clearing doc.marked.
+    // 2a. Rejected before mutation: host still holds stale marked text "你hao", next word replaces it cleanly.
+    s.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+    type(s, doc, @"ni'hao");
+    NSUInteger niIdx = [[s.items valueForKey:@"text"] indexOfObject:@"你"];
+    assert(niIdx != NSNotFound && [s choose:niIdx]);
+    deliver(s, doc);
+    assert([doc.marked isEqual:@"你hao"]);
+    assert(![s.learning rank:@[] input:@"ni"].count);
+    assert([s key:0 characters:@" " flags:0]);
+    NSString *beforeFailedInsert = doc.text;
+    doc.failNextInsert = YES;
+    doc.turnMutations = 0;
+    assert(![s deliverTo:client]);
+    assert([doc.text isEqual:beforeFailedInsert] && [doc.marked isEqual:@"你hao"]);
+    assert(!s.clientMarked && !s.inlinePrefix.length && !s.raw.length);
+    assert(![s.learning rank:@[] input:@"ni"].count && ![s.learning rank:@[] input:@"nihao"].count);
+    // Do NOT touch doc.marked; type the next word directly and verify clean recovery.
+    type(s, doc, @"shijie ");
+    assert([doc.text isEqual:[beforeFailedInsert stringByAppendingString:@"世界"]] && !doc.marked.length);
+    assert(![s.learning rank:@[] input:@"ni"].count && [s.learning rank:@[] input:@"shijie"].count == 1);
+
+    // 2b. Mutated document then threw on IPC return: must never auto-resend on next keystroke or clear a new field.
+    type(s, doc, @"nihao");
+    NSString *beforeLateThrow = doc.text;
+    assert([s key:0 characters:@" " flags:0]);
+    doc.failAfterMutatingInsert = YES;
+    doc.turnMutations = 0;
+    assert(![s deliverTo:client]);
+    assert([doc.text isEqual:[beforeLateThrow stringByAppendingString:@"你好"]] && !doc.marked.length);
+    type(s, doc, @"shijie ");
+    assert([doc.text isEqual:[beforeLateThrow stringByAppendingString:@"你好世界"]] && !doc.marked.length);
+
+    // 3a. Exact 127, 128, and 129 UTF-16 inlinePrefix boundaries with remaining editable pinyin, single mutation per turn.
+    for (NSNumber *targetLen in @[@127, @128, @129]) {
+        NSUInteger want = targetLen.unsignedIntegerValue;
+        Document *bdoc = [Document new];
+        bdoc.text = @"头:";
+        Session *bs = [[Session alloc] initWithEngine:engine];
+        NSMutableString *expectedPrefix = [NSMutableString string];
+        type(bs, bdoc, @"ni");
+        while (expectedPrefix.length + 2 < want) {
+            type(bs, bdoc, @"haoni");
+            NSUInteger idx2 = [[bs.items valueForKey:@"text"] indexOfObject:@"你好"];
+            assert(idx2 != NSNotFound && [bs choose:idx2]);
+            deliver(bs, bdoc);
+            [expectedPrefix appendString:@"你好"];
+        }
+        NSUInteger rem = want - expectedPrefix.length;
+        assert(rem == 1 || rem == 2);
+        type(bs, bdoc, rem == 1 ? @"hao" : @"haoma");
+        NSString *lastPiece = rem == 1 ? @"你" : @"你好";
+        NSUInteger pIdx = [[bs.items valueForKey:@"text"] indexOfObject:lastPiece];
+        assert(pIdx != NSNotFound && [bs choose:pIdx]);
+        deliver(bs, bdoc);
+        [expectedPrefix appendString:lastPiece];
+        assert(bs.inlinePrefix.length == want);
+        assert([bdoc.text isEqual:@"头:"]); // Prefix has NOT been prematurely committed via insertText:.
+        // Remaining pinyin ("hao" or "ma") stays editable (backspace + retype + final confirm).
+        NSString *remKey = bs.raw;
+        assert(remKey.length >= 2);
+        NSString *lastChar = [remKey substringFromIndex:remKey.length - 1];
+        assert([bs key:kVK_Delete characters:@"" flags:0]);
+        deliver(bs, bdoc);
+        type(bs, bdoc, lastChar);
+        NSString *tailExpected = bs.items.firstObject.text;
+        type(bs, bdoc, @" ");
+        assert(!bdoc.marked.length && !bs.clientMarked);
+        NSString *fullExpected = [NSString stringWithFormat:@"头:%@%@", expectedPrefix, tailExpected];
+        assert([bdoc.text isEqual:fullExpected]);
+    }
+
+    // 3b. Continuous non-pinyin key repeat across 5x MaxInput preserves 100% of characters without silent drops,
+    // keeping marked length <= MaxInlinePrefix + MaxInput and <= 1 host mutation per keystroke.
+    NSString *longRun = [@"" stringByPaddingToLength:MaxInput * 5 + 10 withString:@"v" startingAtIndex:0];
+    NSString *beforeLong = doc.text;
+    for (NSUInteger i = 0; i < longRun.length; ++i) {
+        assert([s key:0 characters:@"v" flags:0]);
+        deliver(s, doc);
+        assert(doc.marked.length <= MaxInlinePrefix + MaxInput);
+    }
+    assert(s.raw.length > 0);
+    assert([s key:kVK_Return characters:@"\r" flags:0]);
+    deliver(s, doc);
+    assert(!doc.marked.length && !s.clientMarked);
+    assert([[doc.text substringFromIndex:beforeLong.length] isEqual:longRun]);
+
+    NSString *beforeLongEsc = doc.text;
+    for (NSUInteger i = 0; i < longRun.length; ++i) {
+        assert([s key:0 characters:@"v" flags:0]);
+        deliver(s, doc);
+        assert(doc.marked.length <= MaxInlinePrefix + MaxInput);
+    }
+    NSUInteger tailPending = s.raw.length;
+    assert(tailPending > 0);
+    assert([s key:kVK_Escape characters:@"" flags:0]);
+    deliver(s, doc);
+    assert(!doc.marked.length && !s.clientMarked);
+    assert(doc.text.length - beforeLongEsc.length == longRun.length - tailPending);
+
+    // 3c. Continuous valid pinyin hitting MaxInlinePrefix + MaxInput signals onLimitReached, never mutates > 1x,
+    // and cleanly commits and accepts the next word.
+    __block NSUInteger limitAlerts = 0;
+    s.onLimitReached = ^{ ++limitAlerts; };
+    NSString *beforePinyinCap = doc.text;
+    for (NSUInteger i = 0; i < 250; ++i) {
+        assert([s key:0 characters:@"a" flags:0]);
+        deliver(s, doc);
+        assert(doc.marked.length <= MaxInlinePrefix + MaxInput);
+    }
+    assert(limitAlerts > 0);
+    type(s, doc, @" ");
+    assert(!doc.marked.length && !s.clientMarked && doc.text.length > beforePinyinCap.length);
+    type(s, doc, @"nihao ");
+    assert([doc.text hasSuffix:@"你好"] && !doc.marked.length);
+    s.onLimitReached = nil;
+
+    // 4. Post-insert selectedRange query (when markedRange is unavailable and smart ranker is active):
+    // verifies both normal context chaining and focus-loss generation checks strictly before context/SQLite updates.
+    for (int noMark = 0; noMark <= 1; ++noMark) {
+        Session *rs = [[Session alloc] initWithEngine:engine];
+        rs.ranker = (SmartRanker *)[StubRanker new];
+        rs.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+        Document *rdoc = [Document new];
+        rdoc.omitMarkedRange = (noMark == 1);
+        rdoc.text = @"草稿";
+        [rs activateForClient:rdoc];
+        type(rs, rdoc, @"dandu ");
+        assert([rdoc.text isEqual:@"草稿单独"] && [rs.context isEqual:@"单独"]);
+        type(rs, rdoc, @"nihao ");
+        assert([rdoc.text isEqual:@"草稿单独你好"] && [rs.context isEqual:@"单独你好"]);
+    }
+    for (QueryLifecycleAction act = QueryActionDeactivate; act <= QueryActionDeactivateAndReactivate; ++act) {
+        Session *rs = [[Session alloc] initWithEngine:engine];
+        rs.ranker = (SmartRanker *)[StubRanker new];
+        rs.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+        Document *oldDoc = [Document new];
+        oldDoc.omitMarkedRange = YES;
+        oldDoc.text = @"旧框";
+        oldDoc.reentrantSession = rs;
+        [rs activateForClient:oldDoc];
+        type(rs, oldDoc, @"dandu");
+        oldDoc.selectedRangeAction = act;
+        oldDoc.turnMutations = 0;
+        assert([rs key:0 characters:@" " flags:0]);
+        assert(![rs deliverTo:(id<IMKTextInput>)oldDoc]);
+        assert([oldDoc.text isEqual:@"旧框单独"] && oldDoc.turnMutations == 1);
+        assert(!rs.context.length && !rs.raw.length && !rs.clientMarked);
+        assert(![rs.learning rank:@[] input:@"dandu"].count);
+        Document *nextDoc = [Document new];
+        nextDoc.omitMarkedRange = YES;
+        nextDoc.text = @"新框";
+        [rs activateForClient:nextDoc];
+        type(rs, nextDoc, @"nihao ");
+        assert([nextDoc.text isEqual:@"新框你好"] && [rs.context isEqual:@"你好"]);
+        assert(![rs.learning rank:@[] input:@"dandu"].count && [rs.learning rank:@[] input:@"nihao"].count == 1);
+    }
+
+    // 5. Unannounced client switch (Field A has active pinyin + staged pick; Field B sends Space without activateServer:;
+    // stale Field A event arrives late).
+    {
+        Session *cs = [[Session alloc] initWithEngine:engine];
+        cs.ranker = (SmartRanker *)[StubRanker new];
+        cs.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+        Document *docA = [Document new];
+        docA.text = @"A:";
+        Document *docB = [Document new];
+        docB.text = @"B:";
+        [cs activateForClient:docA];
+        type(cs, docA, @"shijie ");
+        assert([cs.context isEqual:@"世界"]);
+        type(cs, docA, @"ni'hao");
+        NSUInteger pickNi = [[cs.items valueForKey:@"text"] indexOfObject:@"你"];
+        assert(pickNi != NSNotFound && [cs choose:pickNi]);
+        deliver(cs, docA);
+        assert([docA.marked isEqual:@"你hao"]);
+        // Field B arrives directly on handleEvent:client: without activateServer:.
+        assert(![cs isBoundToClient:docB]);
+        [cs activateForClient:docB];
+        assert([cs isBoundToClient:docB]);
+        assert(!cs.raw.length && !cs.inlinePrefix.length && !cs.items.count && !cs.context.length && !cs.clientMarked);
+        // Space in Field B is NOT consumed as Field A's candidate commit.
+        assert(![cs key:0 characters:@" " flags:0]);
+        assert([docB.text isEqual:@"B:"]);
+        // Late delivery targeted at stale Field A is rejected.
+        assert(![cs deliverTo:(id<IMKTextInput>)docA]);
+        type(cs, docB, @"dandu ");
+        assert([docB.text isEqual:@"B:单独"] && [cs.context isEqual:@"单独"]);
+        assert(![cs.learning rank:@[] input:@"ni"].count);
+    }
+
+    // 6. Unified secure-input cleanup on mouse click + immediate focus loss (whole-word & partial preedit).
+    for (int partial = 0; partial <= 1; ++partial) {
+        for (int clickBeforeBlur = 0; clickBeforeBlur <= 1; ++clickBeforeBlur) {
+            Session *ss = [[Session alloc] initWithEngine:engine];
+            ss.ranker = (SmartRanker *)[StubRanker new];
+            ss.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+            Document *sdoc = [Document new];
+            sdoc.text = @"框:";
+            [ss activateForClient:sdoc];
+            type(ss, sdoc, @"shijie ");
+            assert([ss.context isEqual:@"世界"]);
+            if (partial) {
+                type(ss, sdoc, @"ce'shi");
+                NSUInteger ceIdx = [[ss.items valueForKey:@"text"] indexOfObject:@"测"];
+                assert(ceIdx != NSNotFound && [ss choose:ceIdx]);
+                deliver(ss, sdoc);
+                assert([sdoc.marked isEqual:@"测shi"]);
+            } else {
+                type(ss, sdoc, @"ceshi");
+                assert([sdoc.marked isEqual:@"ceshi"]);
+            }
+            if (clickBeforeBlur) {
+                sdoc.turnMutations = 0;
+                assert([ss clearIfSecure:YES inClient:(id<IMKTextInput>)sdoc]);
+                assert(!sdoc.marked.length && sdoc.turnMutations == 1);
+                assert(!ss.raw.length && !ss.inlinePrefix.length && !ss.items.count && !ss.context.length);
+            }
+            sdoc.turnMutations = 0;
+            [ss finishIn:(id<IMKTextInput>)sdoc secure:YES];
+            // Never commit residual preedit, and always leave the original editor's marked text empty.
+            assert([sdoc.text isEqual:@"框:世界"]);
+            assert(!sdoc.marked.length);
+            assert(!ss.raw.length && !ss.inlinePrefix.length && !ss.items.count && !ss.context.length && !ss.clientMarked);
+            assert(![ss.learning rank:@[] input:@"ce"].count && ![ss.learning rank:@[] input:@"ceshi"].count);
+        }
+    }
+    // Cross-field guard: secure cleanup targeting a different field must never send setMarkedText:@"" to the new field.
+    {
+        Session *ss = [[Session alloc] initWithEngine:engine];
+        Document *origDoc = [Document new];
+        origDoc.text = @"原框";
+        Document *otherDoc = [Document new];
+        otherDoc.text = @"新框";
+        [ss activateForClient:origDoc];
+        type(ss, origDoc, @"ceshi");
+        assert([origDoc.marked isEqual:@"ceshi"]);
+        assert([ss clearIfSecure:YES inClient:(id<IMKTextInput>)otherDoc]);
+        assert(otherDoc.setMarkedCalls == 0 && otherDoc.insertCalls == 0);
+    }
+
     // Direct punctuation when idle (no active markedText) must NOT query markedRange or emit empty setMarkedText!
     s.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
     NSUInteger prevSetMarked = doc.setMarkedCalls;
@@ -154,13 +591,409 @@ static void checkLayout(void) {
     assert(!page.canGoBack && !page.canGoForward);
 }
 
+static NSEvent *keyDownEvent(NSUInteger keyCode, NSString *chars, NSEventModifierFlags flags, NSTimeInterval ts) {
+    return [NSEvent keyEventWithType:NSEventTypeKeyDown
+                            location:NSZeroPoint
+                       modifierFlags:flags
+                           timestamp:ts
+                        windowNumber:0
+                             context:nil
+                          characters:chars
+         charactersIgnoringModifiers:chars
+                           isARepeat:NO
+                             keyCode:(unsigned short)keyCode];
+}
+
+static NSEvent *flagsEvent(NSUInteger keyCode, NSEventModifierFlags flags, NSTimeInterval ts) {
+    return [NSEvent keyEventWithType:NSEventTypeFlagsChanged
+                            location:NSZeroPoint
+                       modifierFlags:flags
+                           timestamp:ts
+                        windowNumber:0
+                             context:nil
+                          characters:@""
+         charactersIgnoringModifiers:@""
+                           isARepeat:NO
+                             keyCode:(unsigned short)keyCode];
+}
+
+static void controllerType(QingInputController *ctl, Document *doc, NSString *keys) {
+    for (NSUInteger i = 0; i < keys.length; ++i) {
+        NSString *ch = [keys substringWithRange:NSMakeRange(i, 1)];
+        doc.turnMutations = 0;
+        NSEvent *ev = keyDownEvent(0, ch, 0, 1.0 + i * 0.01);
+        if ([ctl handleEvent:ev client:doc]) {
+            assert(doc.turnMutations <= 1u);
+        } else {
+            doc.text = [doc.text stringByAppendingString:ch];
+        }
+    }
+}
+
+static void checkController(Engine *engine) {
+    QPTestSecureInputHook = readSimulatedSecureInput;
+    simulatedSecureInput = NO;
+
+    // 1. Controller-level secure input: whole-word & partial preedit, direct blur vs click-then-blur,
+    // cross-field non-clearing, and first-key recovery upon returning to the original editor.
+    for (int partial = 0; partial <= 1; ++partial) {
+        for (int clickBeforeBlur = 0; clickBeforeBlur <= 1; ++clickBeforeBlur) {
+            Document *doc = [Document new];
+            doc.text = @"框:";
+            LearnedWords *learn = [[LearnedWords alloc] initWithPath:@":memory:"];
+            SmartRanker *rk = (SmartRanker *)[StubRanker new];
+            InputModes *im = [[InputModes alloc] initWithDefaults:nil];
+            QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                      ranker:rk
+                                                                                    learning:learn
+                                                                                       modes:im
+                                                                                      client:(id<IMKTextInput>)doc];
+            simulatedSecureInput = NO;
+            [ctl activateServer:doc];
+            controllerType(ctl, doc, @"shijie ");
+            assert([doc.text isEqual:@"框:世界"] && [ctl.session.context isEqual:@"世界"]);
+            if (partial) {
+                controllerType(ctl, doc, @"ce'shi");
+                NSUInteger ceIdx = [[ctl.session.items valueForKey:@"text"] indexOfObject:@"测"];
+                assert(ceIdx != NSNotFound && ceIdx < PageSize && ctl.candidateClickHandler);
+                doc.turnMutations = 0;
+                ctl.candidateClickHandler((NSInteger)ceIdx);
+                assert([doc.marked isEqual:@"测shi"] && doc.turnMutations == 1);
+                // Uncommitted partial prefix must NOT overwrite committed context ("世界") before final commit!
+                assert([ctl.session.context isEqual:@"世界"]);
+            } else {
+                controllerType(ctl, doc, @"ceshi");
+                assert([doc.marked isEqual:@"ceshi"]);
+            }
+            assert(ctl.candidatesVisible && ctl.candidateClickHandler != nil);
+            simulatedSecureInput = YES;
+            if (clickBeforeBlur) {
+                doc.turnMutations = 0;
+                ctl.candidateClickHandler(0);
+                assert(!doc.marked.length && doc.turnMutations == 1);
+                assert(!ctl.candidatesVisible);
+            }
+            doc.turnMutations = 0;
+            [ctl deactivateServer:doc];
+            assert([doc.text isEqual:@"框:世界"]);
+            assert(!doc.marked.length);
+            assert(!ctl.candidatesVisible && !ctl.session.clientMarked);
+            assert(!ctl.session.raw.length && !ctl.session.inlinePrefix.length && !ctl.session.context.length);
+            assert(![learn rank:@[] input:@"ce"].count && ![learn rank:@[] input:@"ceshi"].count);
+
+            // Return to the original editor with secure input off: first key and full commit must work cleanly.
+            simulatedSecureInput = NO;
+            [ctl activateServer:doc];
+            controllerType(ctl, doc, @"n");
+            assert([doc.marked isEqual:@"n"] && ctl.candidatesVisible);
+            controllerType(ctl, doc, @"ihao ");
+            assert([doc.text isEqual:@"框:世界你好"] && !doc.marked.length && !ctl.candidatesVisible);
+        }
+    }
+    // Switching to another field before secure click/blur must NOT send empty setMarkedText to the new field.
+    {
+        Document *docA = [Document new];
+        docA.text = @"原框";
+        Document *docB = [Document new];
+        docB.text = @"密码框";
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                  ranker:(SmartRanker *)[StubRanker new]
+                                                                                learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                   modes:nil
+                                                                                  client:(id<IMKTextInput>)docA];
+        simulatedSecureInput = NO;
+        [ctl activateServer:docA];
+        controllerType(ctl, docA, @"ceshi");
+        assert([docA.marked isEqual:@"ceshi"]);
+        [ctl activateServer:docB];
+        simulatedSecureInput = YES;
+        [ctl handleEvent:keyDownEvent(0, @"a", 0, 2.0) client:docB];
+        [ctl deactivateServer:docB];
+        assert(docB.setMarkedCalls == 0 && docB.insertCalls == 0 && [docB.text isEqual:@"密码框"]);
+        simulatedSecureInput = NO;
+    }
+    // Secure input turning ON synchronously inside markedRange, insertText:, or post-insert selectedRange
+    // (without changing client or clientGeneration) must purge context and skip SQLite learning!
+    for (int stage = 0; stage < 3; ++stage) {
+        Document *sdoc = [Document new];
+        sdoc.text = @"初:";
+        sdoc.omitMarkedRange = (stage == 2);
+        LearnedWords *learn = [[LearnedWords alloc] initWithPath:@":memory:"];
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                  ranker:(SmartRanker *)[StubRanker new]
+                                                                                learning:learn
+                                                                                   modes:nil
+                                                                                  client:(id<IMKTextInput>)sdoc];
+        simulatedSecureInput = NO;
+        [ctl activateServer:sdoc];
+        controllerType(ctl, sdoc, @"shijie ");
+        assert([ctl.session.context isEqual:@"世界"]);
+        controllerType(ctl, sdoc, @"ni'hao");
+        NSUInteger niIdx = [[ctl.session.items valueForKey:@"text"] indexOfObject:@"你"];
+        assert(niIdx != NSNotFound && niIdx < PageSize);
+        sdoc.turnMutations = 0;
+        ctl.candidateClickHandler((NSInteger)niIdx);
+        assert([sdoc.marked isEqual:@"你hao"]);
+        if (stage == 0) {
+            sdoc.onMarkedRangeQuery = ^{ simulatedSecureInput = YES; };
+        } else if (stage == 1) {
+            sdoc.onInsertText = ^{ simulatedSecureInput = YES; };
+        } else {
+            sdoc.onSelectedRangeQuery = ^{ simulatedSecureInput = YES; };
+        }
+        controllerType(ctl, sdoc, @" ");
+        assert([sdoc.text isEqual:@"初:世界你好"]);
+        assert(!ctl.session.context.length);
+        assert(![learn rank:@[] input:@"ni"].count && ![learn rank:@[] input:@"hao"].count &&
+               ![learn rank:@[] input:@"nihao"].count);
+        simulatedSecureInput = NO;
+    }
+    // Secure input turning ON inside setMarkedText: (both initial preedit and partial-pick preedit)
+    // WITHOUT a subsequent key or focus loss: must retract the original editor's mark, hide candidates,
+    // clear session memory, and never send setMarkedText:@"" to a different editor if focus also moved.
+    for (int partialPick = 0; partialPick <= 1; ++partialPick) {
+        Document *pdoc = [Document new];
+        pdoc.text = @"原:";
+        LearnedWords *learn = [[LearnedWords alloc] initWithPath:@":memory:"];
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                  ranker:(SmartRanker *)[StubRanker new]
+                                                                                learning:learn
+                                                                                   modes:nil
+                                                                                  client:(id<IMKTextInput>)pdoc];
+        simulatedSecureInput = NO;
+        [ctl activateServer:pdoc];
+        controllerType(ctl, pdoc, @"shijie ");
+        assert([ctl.session.context isEqual:@"世界"]);
+        if (partialPick) {
+            controllerType(ctl, pdoc, @"ce'shi");
+            NSUInteger ceIdx = [[ctl.session.items valueForKey:@"text"] indexOfObject:@"测"];
+            assert(ceIdx != NSNotFound && ceIdx < PageSize);
+            pdoc.onSetMarkedText = ^{ simulatedSecureInput = YES; };
+            pdoc.turnMutations = 0;
+            ctl.candidateClickHandler((NSInteger)ceIdx);
+        } else {
+            pdoc.onSetMarkedText = ^{ simulatedSecureInput = YES; };
+            pdoc.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0, @"c", 0, 3.0) client:pdoc]);
+        }
+        assert(!pdoc.marked.length && [pdoc.text isEqual:@"原:世界"]);
+        assert(!ctl.candidatesVisible && !ctl.session.clientMarked);
+        assert(!ctl.session.raw.length && !ctl.session.inlinePrefix.length && !ctl.session.context.length);
+        assert(![learn rank:@[] input:@"ce"].count);
+        simulatedSecureInput = NO;
+    }
+    {
+        // If focus ALSO moved to another field inside setMarkedText: when secure input turned on,
+        // neither field keeps stale session state and the new field receives zero setMarkedText:@"" calls.
+        Document *orig = [Document new];
+        orig.text = @"原:";
+        Document *other = [Document new];
+        other.text = @"新:";
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                  ranker:(SmartRanker *)[StubRanker new]
+                                                                                learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                   modes:nil
+                                                                                  client:(id<IMKTextInput>)orig];
+        simulatedSecureInput = NO;
+        [ctl activateServer:orig];
+        __weak QingInputController *weakCtl = ctl;
+        orig.onSetMarkedText = ^{
+            simulatedSecureInput = YES;
+            [weakCtl activateServer:other];
+        };
+        orig.turnMutations = 0;
+        assert([ctl handleEvent:keyDownEvent(0, @"c", 0, 3.2) client:orig]);
+        assert(other.setMarkedCalls == 0 && other.insertCalls == 0);
+        assert(!ctl.candidatesVisible && !ctl.session.raw.length && !ctl.session.clientMarked);
+        simulatedSecureInput = NO;
+    }
+
+    // 2. Caret rectangle query (attributesForCharacterIndex:lineHeightRectangle:) triggering blur, close, or reactivation:
+    // zero nested insertText: writes during the first key, and clean recovery on the next phrase.
+    for (int mode = 0; mode < 3; ++mode) {
+        Document *doc1 = [Document new];
+        doc1.text = @"初:";
+        Document *doc2 = [Document new];
+        doc2.text = @"次:";
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                  ranker:(SmartRanker *)[StubRanker new]
+                                                                                learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                   modes:nil
+                                                                                  client:(id<IMKTextInput>)doc1];
+        [ctl activateServer:doc1];
+        __weak QingInputController *weakCtl = ctl;
+        __weak Document *weakDoc1 = doc1;
+        doc1.onCaretQuery = ^{
+            QingInputController *c = weakCtl;
+            Document *d1 = weakDoc1;
+            if (mode == 0) {
+                [c deactivateServer:d1];
+            } else if (mode == 1) {
+                [c inputControllerWillClose];
+            } else {
+                [c deactivateServer:d1];
+                [c activateServer:doc2];
+            }
+        };
+        doc1.turnMutations = 0;
+        assert([ctl handleEvent:keyDownEvent(0, @"n", 0, 1.0) client:doc1]);
+        // Only the preedit setMarkedText:@"n" happened; NO nested insertText:@"n" occurred during caret query!
+        assert(doc1.setMarkedCalls == 1 && doc1.insertCalls == 0 && doc1.turnMutations == 1);
+        assert([doc1.text isEqual:@"初:"] && !ctl.candidatesVisible);
+        assert(!ctl.session.raw.length && !ctl.session.clientMarked);
+        if (mode == 2) {
+            assert(doc2.setMarkedCalls == 0 && doc2.insertCalls == 0);
+            controllerType(ctl, doc2, @"dandu ");
+            assert([doc2.text isEqual:@"次:单独"] && !doc2.marked.length);
+        } else {
+            [ctl activateServer:doc1];
+            controllerType(ctl, doc1, @"dandu ");
+            assert([doc1.text isEqual:@"初:单独"] && !doc1.marked.length);
+        }
+    }
+    // Full-word commit with no remaining candidates skips caret query altogether.
+    {
+        Document *cdoc = [Document new];
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                  ranker:(SmartRanker *)[StubRanker new]
+                                                                                learning:nil
+                                                                                   modes:nil
+                                                                                  client:(id<IMKTextInput>)cdoc];
+        [ctl activateServer:cdoc];
+        controllerType(ctl, cdoc, @"dandu");
+        NSUInteger queriesBeforeCommit = cdoc.caretQueryCalls;
+        assert(queriesBeforeCommit == 1);
+        controllerType(ctl, cdoc, @" ");
+        assert([cdoc.text isEqual:@"单独"] && cdoc.caretQueryCalls == queriesBeforeCommit);
+    }
+
+    // 3. Same controller: Field B is half-way through typing "dan" when stale events from retired Field A
+    // (KeyDown, Shift tap FlagsChanged, commitComposition:, deactivateServer:) arrive late.
+    {
+        Document *docA = [Document new];
+        docA.text = @"A:";
+        Document *docB = [Document new];
+        docB.text = @"B:";
+        InputModes *im = [[InputModes alloc] initWithDefaults:nil];
+        im.tapEnabled = YES;
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                  ranker:(SmartRanker *)[StubRanker new]
+                                                                                learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                   modes:im
+                                                                                  client:(id<IMKTextInput>)docA];
+        [ctl activateServer:docA];
+        controllerType(ctl, docA, @"ni");
+        assert([docA.marked isEqual:@"ni"]);
+
+        // Switch to Field B and type half a word ("dan").
+        [ctl activateServer:docB];
+        controllerType(ctl, docB, @"dan");
+        assert([docB.marked isEqual:@"dan"] && [ctl.session.raw isEqual:@"dan"] && ctl.candidatesVisible);
+
+        // Late KeyDown events from retired Field A must not rebind or clear Field B's pinyin.
+        assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, 5.0) client:docA]);
+        assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, 5.02) client:docA]);
+        assert([docB.marked isEqual:@"dan"] && [ctl.session.raw isEqual:@"dan"]);
+        assert([docA.text isEqual:@"A:"]);
+
+        // Late Shift tap (FlagsChanged) from Field A must neither toggle English mode nor touch Field B.
+        assert(![ctl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, 5.10) client:docA]);
+        assert(![ctl handleEvent:flagsEvent(kVK_Shift, 0, 5.15) client:docA]);
+        assert(!im.useEnglish && [docB.marked isEqual:@"dan"] && [ctl.session.raw isEqual:@"dan"]);
+
+        // Late commitComposition: and deactivateServer: from Field A must not commit Field B's text into Field A.
+        [ctl commitComposition:docA];
+        [ctl deactivateServer:docA];
+        assert([docA.text isEqual:@"A:"] && docA.insertCalls == 0);
+        assert([docB.marked isEqual:@"dan"] && [ctl.session.raw isEqual:@"dan"] && ctl.candidatesVisible);
+
+        // Field B's preedit remains fully editable (Backspace + complete "dandu ").
+        docB.turnMutations = 0;
+        assert([ctl handleEvent:keyDownEvent(kVK_Delete, @"", 0, 5.30) client:docB]);
+        assert([docB.marked isEqual:@"da"] && [ctl.session.raw isEqual:@"da"]);
+        controllerType(ctl, docB, @"ndu ");
+        assert([docB.text isEqual:@"B:单独"] && !docB.marked.length && [docA.text isEqual:@"A:"]);
+
+        // 3b. Unannounced switch A -> C (first entry into brand-new C without activateServer:C):
+        // host focus is now C (`currentClient == docC`); A's candidate is dropped on C's Space, C accepts "shijie ".
+        Document *docC = [Document new];
+        docC.text = @"C:";
+        [ctl activateServer:docA];
+        controllerType(ctl, docA, @"nihao");
+        assert([docA.marked isEqual:@"nihao"]);
+        [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docC];
+        assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, 6.0) client:docC]);
+        assert([docC.text isEqual:@"C:"]);
+        controllerType(ctl, docC, @"sh");
+        assert([docC.marked isEqual:@"sh"]);
+        assert(![ctl handleEvent:keyDownEvent(0, @"z", 0, 6.2) client:docA]);
+        [ctl deactivateServer:docA];
+        assert([docC.marked isEqual:@"sh"] && [docA.text isEqual:@"A:"]);
+        controllerType(ctl, docC, @"ijie ");
+        assert([docC.text isEqual:@"C:世界"] && !docC.marked.length && [docA.text isEqual:@"A:"]);
+
+        // 3c. Unannounced return A -> previously used B (without activateServer:B):
+        // host focus returns to B (`currentClient == docB`); B must NOT stay stuck rejecting pinyin,
+        // while A's late events remain blocked once focus is on B!
+        [ctl activateServer:docA];
+        controllerType(ctl, docA, @"nihao");
+        assert([docA.marked isEqual:@"nihao"]);
+        [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
+        assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, 7.0) client:docB]);
+        assert([docB.text isEqual:@"B:单独"]);
+        controllerType(ctl, docB, @"sh");
+        assert([docB.marked isEqual:@"sh"] && [ctl.session.raw isEqual:@"sh"]);
+        assert(![ctl handleEvent:keyDownEvent(0, @"q", 0, 7.2) client:docA]);
+        [ctl commitComposition:docA];
+        [ctl deactivateServer:docA];
+        assert([docB.marked isEqual:@"sh"] && [docA.text isEqual:@"A:"]);
+        controllerType(ctl, docB, @"ijie ");
+        assert([docB.text isEqual:@"B:单独世界"] && !docB.marked.length && [docA.text isEqual:@"A:"]);
+
+        // 3d. Focus already moved to B (`currentClient == docB`, no activateServer:B yet),
+        // and A's residual Space, letter, and Shift arrive BEFORE B's first key:
+        // A must not commit text, must not learn, and must not toggle English mode; B's first key then works!
+        LearnedWords *raceLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+        ctl.session.learning = raceLearn;
+        [ctl activateServer:docA];
+        controllerType(ctl, docA, @"nihao");
+        assert([docA.marked isEqual:@"nihao"]);
+        NSUInteger aInsertsBefore = docA.insertCalls;
+        NSUInteger aSetMarkedBefore = docA.setMarkedCalls;
+        [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
+        assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, 8.0) client:docA]);
+        assert(![ctl handleEvent:keyDownEvent(0, @"a", 0, 8.02) client:docA]);
+        assert(![ctl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, 8.05) client:docA]);
+        assert(![ctl handleEvent:flagsEvent(kVK_Shift, 0, 8.10) client:docA]);
+        assert([docA.text isEqual:@"A:"] && docA.insertCalls == aInsertsBefore && docA.setMarkedCalls == aSetMarkedBefore);
+        assert(![raceLearn rank:@[] input:@"nihao"].count && !im.useEnglish);
+        controllerType(ctl, docB, @"d");
+        assert([docB.marked isEqual:@"d"] && [ctl.session.raw isEqual:@"d"]);
+        controllerType(ctl, docB, @"andu ");
+        assert([docB.text isEqual:@"B:单独世界单独"] && !docB.marked.length);
+
+        // 3e. Current client temporarily nil (`currentClient == nil`) when user types in previously used B:
+        // B's first key must still enter preedit cleanly instead of being blocked by historical pointers.
+        [ctl activateServer:docA];
+        controllerType(ctl, docA, @"nihao");
+        [ctl setSimulatedFocusedClient:nil];
+        controllerType(ctl, docB, @"s");
+        assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"]);
+        [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
+        controllerType(ctl, docB, @"hijie ");
+        assert([docB.text isEqual:@"B:单独世界单独世界"] && !docB.marked.length && [docA.text isEqual:@"A:"]);
+    }
+    QPTestSecureInputHook = NULL;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         assert(argc == 2);
         Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
         assert(engine);
         checkComposition(engine);
+        checkController(engine);
         checkLayout();
-        puts("Client composition, paging and screen geometry OK");
+        puts("Client composition, controller lifecycle, paging and screen geometry OK");
     }
 }

@@ -440,11 +440,11 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
 }
 
 #ifdef QP_NATIVE_ONLY
-static bool isPhoneticTwoCharRepair(const qp_variant::Channel *channel, NSString *key, NSString *word) {
-    if (!channel || !key || !word || word.length != 2) return false;
+static int phoneticTwoCharEditCount(const qp_variant::Channel *channel, NSString *key, NSString *word) {
+    if (!channel || !key || !word || word.length != 2) return 0;
     const std::string raw = key.UTF8String;
     const size_t n = raw.size();
-    if (n < 3 || n > 12) return false;
+    if (n < 3 || n > 12) return 0;
     const auto &index = channel->index;
     std::vector<std::string> oneEdits;
     oneEdits.reserve(12);
@@ -456,7 +456,7 @@ static bool isPhoneticTwoCharRepair(const qp_variant::Channel *channel, NSString
     };
     for (size_t i = 0; i < n; ++i) {
         if (qp_variant::isPhoneticInsertOrDelete(raw.c_str(), n, i, raw[i], false)) {
-            if (addIfValid(raw.substr(0, i) + raw.substr(i + 1), true)) return true;
+            if (addIfValid(raw.substr(0, i) + raw.substr(i + 1), true)) return 1;
         }
         char alt = 0;
         if (raw[i] == 'n') alt = 'l';
@@ -467,14 +467,14 @@ static bool isPhoneticTwoCharRepair(const qp_variant::Channel *channel, NSString
         if (alt) {
             std::string s = raw;
             s[i] = alt;
-            if (addIfValid(s, true)) return true;
-            if (raw[i] == 'l') { s[i] = 'r'; if (addIfValid(s, true)) return true; }
+            if (addIfValid(s, true)) return 1;
+            if (raw[i] == 'l') { s[i] = 'r'; if (addIfValid(s, true)) return 1; }
         }
     }
     for (size_t i = 0; i <= n; ++i) {
         for (char c : {'h', 'g'}) {
             if (qp_variant::isPhoneticInsertOrDelete(raw.c_str(), n, i, c, true)) {
-                if (addIfValid(raw.substr(0, i) + c + raw.substr(i), true)) return true;
+                if (addIfValid(raw.substr(0, i) + c + raw.substr(i), true)) return 1;
             }
         }
     }
@@ -482,18 +482,18 @@ static bool isPhoneticTwoCharRepair(const qp_variant::Channel *channel, NSString
         const size_t m = s1.size();
         for (size_t i = 0; i < m; ++i) {
             if (qp_variant::isPhoneticInsertOrDelete(s1.c_str(), m, i, s1[i], false)) {
-                if (addIfValid(s1.substr(0, i) + s1.substr(i + 1), false)) return true;
+                if (addIfValid(s1.substr(0, i) + s1.substr(i + 1), false)) return 2;
             }
         }
         for (size_t i = 0; i <= m; ++i) {
             for (char c : {'h', 'g'}) {
                 if (qp_variant::isPhoneticInsertOrDelete(s1.c_str(), m, i, c, true)) {
-                    if (addIfValid(s1.substr(0, i) + c + s1.substr(i), false)) return true;
+                    if (addIfValid(s1.substr(0, i) + c + s1.substr(i), false)) return 2;
                 }
             }
         }
     }
-    return false;
+    return 0;
 }
 #endif
 
@@ -569,9 +569,11 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
         const size_t bsi = litOffset + bestLit;
         const float litScore = 0.50f * vCAvg[bsi] + 0.50f * vComb[bsi];
         const BOOL attestedLit = costMap[litChoices[bestLit].text] != nil;
-        const bool isPhon = isPhoneticTwoCharRepair(channel, key, first.text);
-        if (isPhon) {
-            if ((attestedLit && litScore >= -5.60f && litScore >= corrScore - 0.25f) ||
+        const int phonEdits = phoneticTwoCharEditCount(channel, key, first.text);
+        if (phonEdits > 0) {
+            const float litMargin = (phonEdits >= 2) ? 1.85f : 0.35f;
+            const float litFloor = (phonEdits >= 2) ? -6.15f : -5.65f;
+            if ((attestedLit && litScore >= litFloor && litScore >= corrScore - litMargin) ||
                 (litScore >= -5.00f && litScore >= corrScore + 0.05f)) {
                 Candidate *winner = litChoices[bestLit];
                 if (attestedLit) winner.sentencePrefixLength = 0;

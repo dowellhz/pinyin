@@ -33,7 +33,7 @@ build/install-tests build/安装轻拼.app/Contents/Helpers/QingPin.app
 flags+=(-lsqlite3 Sources/Learning.m Sources/English.m Sources/QuickText.m)
 clang "${flags[@]}" Sources/Engine.m Sources/Session.m Tests/SessionTests.m -o build/session-tests
 clang "${flags[@]}" Sources/Engine.m Tools/query.m -o build/query
-clang "${flags[@]}" Sources/{Engine,Session,Client,Layout}.m Tests/ClientTests.m -o build/client-tests
+clang "${flags[@]}" -DQINGPIN_TESTING -DQINGPIN_NO_MAIN -framework InputMethodKit Sources/{Engine,Session,Client,Layout,Panel,InputModes,main}.m Tests/ClientTests.m -o build/client-tests
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/LearningTests.m -o build/learning-tests
 build/learning-tests "$db"
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/PersonalizationTests.m -o build/personalization-tests

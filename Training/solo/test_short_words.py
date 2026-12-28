@@ -89,6 +89,14 @@ class ShortWordTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sw.pack([row])
 
+    def test_open_data_entries_and_homophone_calibration(self):
+        paths = list(sw.entries())
+        self.assertEqual([p.stem for p in paths], list(sw.DATA_TABLES))
+        rows = [("实验", ("shi", "yan"), 180, 175), ("试验", ("shi", "yan"), 176, 172)]
+        calibrated = dict((r[0], r[3]) for r in sw.calibrate_homophones(rows, {"实验": -3.1, "试验": -4.8}))
+        self.assertEqual(max(calibrated.values()), 175)
+        self.assertGreater(calibrated["实验"], calibrated["试验"])
+
 
 if __name__ == "__main__":
     unittest.main()

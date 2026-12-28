@@ -45,7 +45,7 @@ jobs:
           build/productivity-tests "$db"
           clang "${flags[@]}" Sources/Engine.m Sources/Session.m Tests/SessionTests.m -o build/session-tests
           build/session-tests "$db"
-          clang "${flags[@]}" Sources/Engine.m Sources/Session.m Sources/Client.m Sources/Layout.m Tests/ClientTests.m -o build/client-tests
+          clang "${flags[@]}" -DQINGPIN_TESTING -DQINGPIN_NO_MAIN -framework InputMethodKit Sources/Engine.m Sources/Session.m Sources/Client.m Sources/Layout.m Sources/Panel.m Sources/InputModes.m Sources/main.m Tests/ClientTests.m -o build/client-tests
           build/client-tests "$db"
           python3 Tools/lexicon.py build/small.bin
           build/session-tests build/small.bin
