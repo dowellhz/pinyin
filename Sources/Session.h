@@ -59,6 +59,11 @@ enum {
 @property(nonatomic,readonly) BOOL terminal;
 @property(nonatomic) BOOL predictionsEnabled;
 @property(nonatomic) BOOL clientMarked;
+@property(nonatomic) BOOL deliveringClient;
+@property(nonatomic,copy) NSString *inlinePrefix;
+@property(nonatomic,copy) NSString *markedClientText;
+@property(nonatomic) NSRange markedClientSelection;
+- (void)resetClientState;
 @property(nonatomic,readonly) BOOL predicting;
 @property(nonatomic,readonly) NSRange preeditSelection;
 - (void)dismissPrediction;

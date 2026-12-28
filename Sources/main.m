@@ -75,6 +75,7 @@ static __weak QingInputController *owner;
     ShiftTap *_shift;
     NSRect _caret;
     BOOL _hasCaret;
+    BOOL _handlingEvent;
 }
 - (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
     if ((self = [super initWithServer:server delegate:delegate client:client]))
@@ -98,7 +99,11 @@ static __weak QingInputController *owner;
 - (void)activateServer:(id)sender {
     [super activateServer:sender];
     _hasCaret = NO;
-    _session.clientMarked = NO;
+    if (_session.raw.length || _session.inlinePrefix.length || owner == self) {
+        [_session clear];
+        [self hidePalettes];
+    }
+    [_session resetClientState];
     [_session resetContext];
     [_session breakPhrase];
     [_shift cancel];
@@ -295,17 +300,17 @@ static __weak QingInputController *owner;
             [s prepareContextIn:controller.client];
             if (!s.predicting) { [controller hidePalettes]; return; }
         }
-        BOOL moved = NO;
+        BOOL finished = NO;
         if (index == PreviousPage || index == NextPage) {
             [s turnPage:index == PreviousPage ? -1 : 1];
         } else if (![s choose:s.pageStart + index]) {
             return;
         } else {
             [s deliverTo:controller.client];
-            moved = s.commit.length > 0;
+            finished = !s.clientMarked;
         }
-        if (moved) controller->_hasCaret = NO;
-        [controller showCandidates:controller.client queryCaret:moved];
+        if (finished) controller->_hasCaret = NO;
+        [controller showCandidates:controller.client queryCaret:finished];
     }];
     if (_session.predicting) {
         Candidate *hint=_session.items.firstObject;
@@ -324,39 +329,48 @@ static __weak QingInputController *owner;
 }
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
-    if (!sender) return NO;
-    if (IsSecureEventInputEnabled()) {
+    if (!sender || _handlingEvent || _session.deliveringClient) return NO;
+    _handlingEvent = YES;
+    @try {
+        if (IsSecureEventInputEnabled()) {
+            [_shift cancel];
+            [_session resetContext];
+            [_session breakPhrase];
+            if (owner==self || _session.raw.length || _session.inlinePrefix.length) {
+                [_session clear];
+                [_session resetClientState];
+                [self hidePalettes];
+            }
+            return NO;
+        }
+        if (event.type==NSEventTypeFlagsChanged) {
+            if (modes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
+                !_session.raw.length && !_session.inlinePrefix.length) [self changeLanguageForClient:sender];
+            return NO;
+        }
         [_shift cancel];
-        [_session resetContext];
-        [_session breakPhrase];
-        if (owner==self || _session.raw.length) { [_session clear]; [self hidePalettes]; }
-        return NO;
+        if (event.type != NSEventTypeKeyDown) return NO;
+        NSUInteger key = event.keyCode;
+        NSEventModifierFlags flags = event.modifierFlags;
+        if (modes.useEnglish) {
+            if (_session.raw.length || _session.inlinePrefix.length) [self commitComposition:sender];
+            return NO;
+        }
+        BOOL hadPrediction=_session.predicting;
+        _session.predictionsEnabled=predictions;
+        [_session prepareContextIn:sender];
+        if (![_session key:key characters:event.characters flags:flags]) {
+            if (hadPrediction) [self hidePalettes];
+            [_session resetContext];
+            return NO;
+        }
+        [_session deliverTo:sender];
+        if (!_session.clientMarked) _hasCaret = NO;
+        [self showCandidates:sender queryCaret:YES];
+        return YES;
+    } @finally {
+        _handlingEvent = NO;
     }
-    if (event.type==NSEventTypeFlagsChanged) {
-        if (modes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
-            !_session.raw.length) [self changeLanguageForClient:sender];
-        return NO;
-    }
-    [_shift cancel];
-    if (event.type != NSEventTypeKeyDown) return NO;
-    NSUInteger key = event.keyCode;
-    NSEventModifierFlags flags = event.modifierFlags;
-    if (modes.useEnglish) {
-        if (_session.raw.length) [self commitComposition:sender];
-        return NO;
-    }
-    BOOL hadPrediction=_session.predicting;
-    _session.predictionsEnabled=predictions;
-    [_session prepareContextIn:sender];
-    if (![_session key:key characters:event.characters flags:flags]) {
-        if (hadPrediction) [self hidePalettes];
-        [_session resetContext];
-        return NO;
-    }
-    [_session deliverTo:sender];
-    if (_session.commit.length) _hasCaret = NO;
-    [self showCandidates:sender queryCaret:YES];
-    return YES;
 }
 - (void)commitComposition:(id)sender {
     [self hidePalettes];

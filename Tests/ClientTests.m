@@ -6,8 +6,11 @@
 @interface Document : NSObject
 @property(nonatomic, copy) NSString *marked;
 @property(nonatomic, copy) NSString *text;
+@property(nonatomic) NSUInteger insertCalls;
 @property(nonatomic) NSUInteger setMarkedCalls;
 @property(nonatomic) NSUInteger markedRangeCalls;
+@property(nonatomic) NSUInteger turnMutations;
+@property(nonatomic, weak) Session *reentrantSession;
 @end
 @implementation Document
 - (NSRange)markedRange {
@@ -16,22 +19,35 @@
 }
 - (void)insertText:(NSString *)text replacementRange:(NSRange)range {
     assert(range.location == NSNotFound && text.length > 0);
+    ++_insertCalls;
+    ++_turnMutations;
+    assert(_turnMutations == 1);
     self.marked = @"";
     self.text = [self.text stringByAppendingString:text];
+    if (_reentrantSession) [_reentrantSession finishIn:(id<IMKTextInput>)self];
 }
 - (void)setMarkedText:(NSString *)text selectionRange:(NSRange)selection replacementRange:(NSRange)range {
     assert(range.location == NSNotFound);
-    assert(selection.location == text.length && selection.length == 0);
+    assert(selection.location + selection.length <= text.length);
     ++_setMarkedCalls;
+    ++_turnMutations;
+    assert(_turnMutations == 1);
     self.marked = text;
+    if (_reentrantSession) [_reentrantSession finishIn:(id<IMKTextInput>)self];
 }
 @end
+
+static void deliver(Session *session, Document *doc) {
+    doc.turnMutations = 0;
+    [session deliverTo:(id<IMKTextInput>)doc];
+    assert(doc.turnMutations <= 1);
+}
 
 static void type(Session *session, Document *doc, NSString *keys) {
     for (NSUInteger i=0; i < keys.length; ++i) {
         NSString *text = [keys substringWithRange:NSMakeRange(i,1)];
         if ([session key:0 characters:text flags:0])
-            [session deliverTo:(id<IMKTextInput>)doc];
+            deliver(session, doc);
         else
             doc.text = [doc.text stringByAppendingString:text];
     }
@@ -53,22 +69,34 @@ static void checkComposition(Engine *engine) {
         index++;
     }
     assert([s choose:index]);
-    [s deliverTo:client];
-    assert([doc.text isEqual:@"原文你好世界你"] && [doc.marked isEqual:@"hao"]);
+    deliver(s, doc);
+    assert([doc.text isEqual:@"原文你好世界"] && [doc.marked isEqual:@"你hao"]);
     type(s, doc, @"!");
     assert([doc.text isEqual:@"原文你好世界你好！"] && !doc.marked.length);
     type(s, doc, @"12.5 14:00");
     assert([doc.text hasSuffix:@"12.5 14:00"]);
     type(s, doc, @"a");
     assert([s key:kVK_Delete characters:@"" flags:0]);
-    [s deliverTo:client];
+    deliver(s, doc);
     assert(!doc.marked.length && [doc.text hasSuffix:@"14:00"]);
     type(s, doc, @"shijie");
+    NSUInteger navMarkedCalls = doc.setMarkedCalls;
+    assert([s key:kVK_RightArrow characters:@"" flags:0]);
+    deliver(s, doc);
+    assert([s key:kVK_DownArrow characters:@"" flags:0]);
+    deliver(s, doc);
+    assert([s turnPage:1]);
+    deliver(s, doc);
     assert([s key:kVK_Escape characters:@"" flags:0]);
-    [s deliverTo:client];
+    deliver(s, doc);
+    assert(doc.setMarkedCalls == navMarkedCalls);
+    assert([s key:kVK_Escape characters:@"" flags:0]);
+    deliver(s, doc);
     assert(!doc.marked.length && [doc.text hasSuffix:@"14:00"]);
     type(s, doc, @"hello");
+    doc.turnMutations = 0;
     [s finishIn:client];
+    doc.turnMutations = 0;
     [s finishIn:client];
     assert([doc.text hasSuffix:@"14:00hello"] && !doc.marked.length);
     type(s, doc, @"shi");
@@ -79,10 +107,16 @@ static void checkComposition(Engine *engine) {
     type(s, doc, [@"" stringByPaddingToLength:MaxInput withString:@"a" startingAtIndex:0]);
     NSString *before = doc.text;
     type(s, doc, @"b");
-    assert(doc.text.length > before.length && [doc.marked isEqual:@"b"]);
+    assert([doc.text isEqual:before] && doc.marked.length > 1 && [doc.marked hasSuffix:@"b"]);
     assert([s key:kVK_Escape characters:@"" flags:0]);
-    [s deliverTo:client];
-    assert(!doc.marked.length && !s.clientMarked);
+    deliver(s, doc);
+    assert(doc.text.length > before.length && !doc.marked.length && !s.clientMarked);
+    // Re-entrant finishIn: from a synchronous IMK client callback must never double-commit.
+    doc.reentrantSession = s;
+    NSString *reentrantBefore = doc.text;
+    type(s, doc, @"nihao ");
+    assert([doc.text isEqual:[reentrantBefore stringByAppendingString:@"你好"]] && !doc.marked.length);
+    doc.reentrantSession = nil;
     // Direct punctuation when idle (no active markedText) must NOT query markedRange or emit empty setMarkedText!
     s.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
     NSUInteger prevSetMarked = doc.setMarkedCalls;

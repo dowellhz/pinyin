@@ -230,6 +230,13 @@ static NSString *appendingOutput(NSString *context, NSString *text) {
     _picks = nil;
 }
 
+- (void)resetClientState {
+    _clientMarked = NO;
+    _inlinePrefix = nil;
+    _markedClientText = nil;
+    _markedClientSelection = NSMakeRange(0, 0);
+}
+
 - (void)clear {
     [self resetContext];
     _shortcut=NO;

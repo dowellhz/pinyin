@@ -104,7 +104,7 @@ static void checkOutputHistory(Engine *engine, SmartRanker *smart) {
         assert([s.items[1].text isEqual:@"病毒"] && s.items[1].consumed==6);
         type(s,doc,@"2");
         assert([s.context isEqual:@"病毒"] && [s.raw isEqual:@"fashenglebianyi"]);
-        assert(doc.marked==s.raw.length);
+        assert(doc.marked==s.inlinePrefix.length+s.raw.length);
         type(s,doc,@" ");
         assert([s.context isEqual:@"病毒发生了变异"] && !doc.marked);
         s.application=@"org.example.editor";
