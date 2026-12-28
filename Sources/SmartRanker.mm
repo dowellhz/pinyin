@@ -1030,14 +1030,14 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                              qp_variant::hasAccidentalInteriorAscii(items.firstObject.text);
         if (items.firstObject.text.length > 10 && items.firstObject.text.length <= 16 && han(items.firstObject.text)) {
             for (Candidate *c in items) {
-                if (c.corrected && c.consumed == key.length && c.text.length <= 16 && han(c.text)) {
+                if (c.corrected && !c.personalName && c.consumed == key.length && c.text.length <= 16 && han(c.text)) {
                     hasCorrected16 = YES;
                     break;
                 }
             }
         }
 #endif
-        variants=self.supportsVariants && key.length>=3 && key.length<=42 &&
+        variants=self.supportsVariants && key.length>=3 && key.length<=(hasCorrected16 ? 48u : 42u) &&
             !items.firstObject.personalName && (items.firstObject.consumed!=key.length ||
             items.firstObject.rawLetters || interiorShortAscii ||
             ((items.firstObject.text.length<=10 || hasCorrected16) && han(items.firstObject.text)));

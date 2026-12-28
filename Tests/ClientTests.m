@@ -79,6 +79,8 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 @property(nonatomic) BOOL failNextSetMarked;
 @property(nonatomic) BOOL failNextInsert;
 @property(nonatomic) BOOL failAfterMutatingInsert;
+@property(nonatomic) NSRange overrideSelectedRange;
+@property(nonatomic) BOOL useOverrideSelectedRange;
 @property(nonatomic, copy) void (^onMarkedRangeQuery)(void);
 @property(nonatomic, copy) void (^onAttributedSubstringQuery)(void);
 @property(nonatomic, copy) void (^onSetMarkedText)(void);
@@ -119,7 +121,8 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
     }
     [self applyLifecycleAction:&_queryAction];
     [self applyLifecycleAction:&_selectedRangeAction];
-    return NSMakeRange(self.text.length, 0);
+    if (_useOverrideSelectedRange) return _overrideSelectedRange;
+    return NSMakeRange(self.text.length + self.marked.length, 0);
 }
 - (NSRange)markedRange {
     ++_markedRangeCalls;
@@ -2216,9 +2219,10 @@ static void checkController(Engine *engine) {
             }
 
             // (xvii) Audit M2 Foreign-Mark Protection Under Query Faults & Mid-Query Secure Input:
-            // Once B's "shi" is recognized as foreign on the same proxy, throwing markedRange (LLDB case),
-            // transient empty markedRange, query abort, or mid-query Secure Event Input MUST NEVER overwrite B's "shi"!
-            for (int fault = 0; fault < 4; ++fault) {
+            // Cover single empty range, same-turn double empty range (LLDB reproduction!), cross-key persistent empty range,
+            // throwing markedRange, recovery to readable, genuine mark completion (both cancel and commit),
+            // mid-query client switch, and mid-query Secure Event Input: B's "shi" MUST NEVER be overwritten!
+            for (int fault = 0; fault < 7; ++fault) {
                 Document *fDoc = [Document new];
                 fDoc.text = @"A:";
                 Document *otherDoc = [Document new];
@@ -2249,10 +2253,14 @@ static void checkController(Engine *engine) {
                 assert(![fCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.06) client:fDoc]);
 
                 if (fault == 0) {
-                    fDoc.throwMarkedRangeCount = 2; // LLDB M2 reproduction: markedRange throws on 'x' and 'y'!
+                    fDoc.throwMarkedRangeCount = 4; // throwing markedRange across multiple keys
                 } else if (fault == 1) {
-                    fDoc.omitMarkedRangeCount = 1; // transient empty markedRange on 'x'
+                    fDoc.omitMarkedRangeCount = 1; // single empty markedRange on 'x', 2nd read recovers {2,3}
                 } else if (fault == 2) {
+                    fDoc.omitMarkedRangeCount = 2; // LLDB reproduction: BOTH markedRange reads in 'x' are empty while "shi" remains!
+                } else if (fault == 3 || fault == 4) {
+                    fDoc.omitMarkedRange = YES; // cross-key persistent empty markedRange across Space, Esc, Backspace, 'x', 'y', 'z'
+                } else if (fault == 5) {
                     __weak QingInputController *weakFCtl = fCtl;
                     fDoc.onMarkedRangeQuery = ^{
                         [weakFCtl activateServer:otherDoc];
@@ -2263,26 +2271,45 @@ static void checkController(Engine *engine) {
                         simulatedSecureInput = YES;
                     };
                 }
+                fDoc.turnMutations = 0;
                 assert(![fCtl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.08) client:fDoc]);
-                if (fault < 2) {
+                if (fault <= 4) {
+                    fDoc.turnMutations = 0;
                     assert(![fCtl handleEvent:keyDownEvent(0, @"y", 0, gSimEventClock + 0.10) client:fDoc]);
+                    if (fault == 3 || fault == 4) {
+                        // Still persistently empty across additional keys, then recovers readable while "shi" is still active:
+                        assert(![fCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.12) client:fDoc]);
+                        assert(![fCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.14) client:fDoc]);
+                        assert(![fCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.16) client:fDoc]);
+                        assert(![fCtl handleEvent:keyDownEvent(0, @"z", 0, gSimEventClock + 0.18) client:fDoc]);
+                        fDoc.omitMarkedRange = NO;
+                        assert(![fCtl handleEvent:keyDownEvent(0, @"w", 0, gSimEventClock + 0.20) client:fDoc]);
+                    }
                 }
                 assert([fDoc.text isEqual:@"B:"] && [fDoc.marked isEqual:@"shi"]);
                 assert(fDoc.setMarkedCalls == setBefore && fDoc.insertCalls == insBefore);
+                assert(!fCtl.session.raw.length);
                 assert(![fLearn rank:@[] input:@"dan"].count && ![fLearn rank:@[] input:@"x"].count);
-                if (fault == 3) {
+                if (fault == 6) {
                     assert(!fCtl.session.raw.length && !fCtl.session.context.length);
                     simulatedSecureInput = NO;
-                } else if (fault < 2) {
-                    // After transient fault clears and B finishes "shi", consecutive letters type "你好" cleanly!
+                } else if (fault <= 4) {
+                    // Once B's foreign mark genuinely ends (either cancelled to "" or committed to "B:是"),
+                    // the very next word "nihao " types and commits cleanly!
                     fDoc.throwMarkedRangeCount = 0;
                     fDoc.omitMarkedRangeCount = 0;
-                    fDoc.marked = @"";
+                    if (fault == 4) {
+                        fDoc.text = @"B:是";
+                        fDoc.marked = @"";
+                    } else {
+                        fDoc.marked = @"";
+                    }
+                    NSString *expectPrefix = (fault == 4) ? @"B:是" : @"B:";
                     for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
                         fDoc.turnMutations = 0;
                         assert([fCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:fDoc]);
                     }
-                    assert([fDoc.text isEqual:@"B:你好"] && !fDoc.marked.length);
+                    assert([fDoc.text isEqual:[expectPrefix stringByAppendingString:@"你好"]] && !fDoc.marked.length);
                 }
             }
 
@@ -2437,6 +2464,74 @@ static void checkController(Engine *engine) {
                         controllerType(rCtl, rDoc, @"shijie ");
                         assert([rDoc.text isEqual:@"A:世界"] && !rDoc.marked.length);
                     }
+                }
+            }
+            // 3) Audit Static Risk on `unresolvedMark`: when system finish left `unresolvedMark` (including when
+            //    substring failed during finishIn:!) and on return `markedRange` throws or returns empty (even with
+            //    out-of-span `{0,0}` selectedRange, nil `focused`, modifier keys, or transient `setMarkedText:` error),
+            //    BOTH Esc and Backspace MUST still take the retract path and clear the lingering mark!
+            for (int uFault = 0; uFault < 5; ++uFault) {
+                for (int cancelIsDelete = 0; cancelIsDelete <= 1; ++cancelIsDelete) {
+                    Document *urDoc = [Document new];
+                    urDoc.text = @"A:";
+                    if (uFault == 4) urDoc.omitMarkedRange = YES; // rangeSupported == NO from initial typing
+                    QingInputController *urCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                ranker:(SmartRanker *)[StubRanker new]
+                                                                                              learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                 modes:nil
+                                                                                                client:(id<IMKTextInput>)urDoc];
+                    [urCtl activateServer:urDoc];
+                    controllerType(urCtl, urDoc, @"dan");
+                    assert([urDoc.marked isEqual:@"dan"]);
+                    [urCtl setSimulatedFocusedClient:nil];
+                    if (uFault == 0) {
+                        urDoc.throwMarkedRangeCount = 99;
+                    } else if (uFault == 1) {
+                        urDoc.throwNextMarkedRange = YES; // throws during finishIn:, then double-empty + {0,0} sel on return!
+                    } else if (uFault == 2) {
+                        urDoc.nilAttributedSubstringCount = 1; // substring fails during finishIn:, then range throws on return!
+                    } else if (uFault == 3) {
+                        urDoc.throwNextMarkedRange = YES; // nil focus after activateServer:
+                    }
+                    [urCtl deactivateServer:urDoc];
+                    assert([urDoc.marked isEqual:@"dan"] && [urCtl.session hasUnresolvedMarkForClient:urDoc]);
+
+                    [urCtl activateServer:urDoc];
+                    if (uFault == 1) {
+                        urDoc.omitMarkedRange = YES;
+                        urDoc.useOverrideSelectedRange = YES;
+                        urDoc.overrideSelectedRange = NSMakeRange(0, 0);
+                    } else if (uFault == 2) {
+                        urDoc.throwMarkedRangeCount = 99;
+                    } else if (uFault == 3) {
+                        urDoc.omitMarkedRangeCount = 8; // same-turn double empty across intermediate events + 1st cancel, then recovers!
+                    }
+
+                    // Intermediate modifier flags, Cmd+C, and one failed setMarkedText: MUST NOT disarm unresolvedMark!
+                    [urCtl handleEvent:flagsEvent(kVK_Command, NSEventModifierFlagCommand, gSimEventClock + 0.02) client:urDoc];
+                    [urCtl handleEvent:flagsEvent(kVK_Command, 0, gSimEventClock + 0.04) client:urDoc];
+                    assert(![urCtl handleEvent:keyDownEvent(0, @"c", NSEventModifierFlagCommand, gSimEventClock + 0.06) client:urDoc]);
+                    assert([urDoc.marked isEqual:@"dan"] && [urCtl.session hasUnresolvedMarkForClient:urDoc]);
+
+                    NSUInteger cancelKey = cancelIsDelete ? kVK_Delete : kVK_Escape;
+                    NSString *cancelCh = cancelIsDelete ? @"" : @"\x1b";
+                    urDoc.failNextSetMarked = YES;
+                    urDoc.turnMutations = 0;
+                    assert([urCtl handleEvent:keyDownEvent(cancelKey, cancelCh, 0, gSimEventClock + 0.08) client:urDoc]);
+                    assert([urDoc.marked isEqual:@"dan"] && [urCtl.session hasUnresolvedMarkForClient:urDoc]);
+
+                    // Retry Esc / Backspace succeeds and retracts lingering "dan", then next word types cleanly!
+                    urDoc.turnMutations = 0;
+                    assert([urCtl handleEvent:keyDownEvent(cancelKey, cancelCh, 0, gSimEventClock + 0.10) client:urDoc]);
+                    assert(!urDoc.marked.length && ![urCtl.session hasUnresolvedMarkForClient:urDoc]);
+
+                    urDoc.throwMarkedRangeCount = 0;
+                    urDoc.omitMarkedRangeCount = 0;
+                    urDoc.omitMarkedRange = NO;
+                    urDoc.useOverrideSelectedRange = NO;
+                    [urCtl setSimulatedFocusedClient:(id<IMKTextInput>)urDoc];
+                    controllerType(urCtl, urDoc, @"shijie ");
+                    assert([urDoc.text isEqual:@"A:世界"] && !urDoc.marked.length);
                 }
             }
         }

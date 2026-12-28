@@ -15,14 +15,19 @@ typedef NS_ENUM(NSUInteger, QPMarkReconcileState) {
 - (QPMarkReconcileState)reconcileDeferredMarkInClient:(id<IMKTextInput>)client
                                     hasOrphanHostMark:(BOOL *)outOrphanMark
                                    hasForeignHostMark:(BOOL *)outForeignMark
+                                     foreignMarkRange:(NSRange *)outForeignRange
+                                     foreignSelection:(NSRange *)outForeignSelection
                                 hasUnverifiedHostMark:(BOOL *)outUnverifiedMark;
 - (QPMarkReconcileState)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client
                                       hasOrphanHostMark:(BOOL *)outOrphanMark
                                      hasForeignHostMark:(BOOL *)outForeignMark
+                                       foreignMarkRange:(NSRange *)outForeignRange
+                                       foreignSelection:(NSRange *)outForeignSelection
                                   hasUnverifiedHostMark:(BOOL *)outUnverifiedMark;
-- (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client;
-- (BOOL)clientHasActiveHostMark:(id<IMKTextInput>)client;
-- (void)retractOrphanMarkInClient:(id<IMKTextInput>)client;
+- (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client
+                                             lastRange:(NSRange *)ioRange
+                                         lastSelection:(NSRange *)ioSelection;
+- (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;
 - (BOOL)deliverTo:(id<IMKTextInput>)client;

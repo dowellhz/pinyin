@@ -90,6 +90,8 @@ enum { NilFocusDisplacedCap = 8 };
     const void *_boundClientPtr;
     __weak id<IMKTextInput> _weakBoundClient;
     const void *_foreignMarkClientPtr;
+    NSRange _foreignMarkRange;
+    NSRange _foreignMarkSelection;
     const void *_nilFocusDisplaced[NilFocusDisplacedCap];
     NSUInteger _nilFocusDisplacedCount;
     BOOL _boundClientHadFocus;
@@ -132,6 +134,18 @@ enum { NilFocusDisplacedCap = 8 };
 
 - (void)clearNilFocusDisplaced {
     _nilFocusDisplacedCount = 0;
+}
+
+- (void)clearForeignMarkTracking {
+    _foreignMarkClientPtr = NULL;
+    _foreignMarkRange = NSMakeRange(NSNotFound, 0);
+    _foreignMarkSelection = NSMakeRange(NSNotFound, 0);
+}
+
+- (void)recordForeignMarkForClient:(const void *)ptr range:(NSRange)range selection:(NSRange)sel {
+    _foreignMarkClientPtr = ptr;
+    _foreignMarkRange = range;
+    _foreignMarkSelection = sel;
 }
 
 - (void)recordNilFocusDisplaced:(const void *)ptr {
@@ -181,7 +195,7 @@ enum { NilFocusDisplacedCap = 8 };
     _session = [[Session alloc] initWithEngine:eng];
     _boundClientPtr = (__bridge const void *)client;
     _weakBoundClient = client;
-    _foreignMarkClientPtr = NULL;
+    [self clearForeignMarkTracking];
     [self clearNilFocusDisplaced];
     _boundClientHadFocus = (client != nil && [self currentClient] == client);
     _deferredUnderNilFocus = NO;
@@ -263,7 +277,7 @@ enum { NilFocusDisplacedCap = 8 };
     _hasCaret = NO;
     _boundClientPtr = (__bridge const void *)sender;
     _weakBoundClient = sender;
-    _foreignMarkClientPtr = NULL;
+    [self clearForeignMarkTracking];
     [self clearNilFocusDisplaced];
     _boundClientHadFocus = (sender != nil && [self currentClient] == sender);
     _deferredUnderNilFocus = NO;
@@ -463,10 +477,14 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
                                               orphanHostMark:(BOOL *)outOrphanMark {
     BOOL orphanMark = NO;
     BOOL foreignMark = NO;
+    NSRange foreignRange = NSMakeRange(NSNotFound, 0);
+    NSRange foreignSel = NSMakeRange(NSNotFound, 0);
     BOOL unverifiedMark = NO;
     QPMarkReconcileState markState = [_session reconcileDeferredMarkInClient:client
                                                            hasOrphanHostMark:&orphanMark
                                                           hasForeignHostMark:&foreignMark
+                                                            foreignMarkRange:&foreignRange
+                                                            foreignSelection:&foreignSel
                                                        hasUnverifiedHostMark:&unverifiedMark];
     if (outOrphanMark) *outOrphanMark = orphanMark;
     if (markState == QPMarkReconcileAborted ||
@@ -482,7 +500,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
     }
     if (foreignMark) {
         _deferredUnderNilFocus = NO;
-        _foreignMarkClientPtr = (__bridge const void *)client;
+        [self recordForeignMarkForClient:(__bridge const void *)client range:foreignRange selection:foreignSel];
         [self clearNilFocusDisplaced];
         [self hidePalettes];
         return QPDeferredOwnershipBlocked;
@@ -573,7 +591,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
 }
 
 - (void)purgeForSecureInput:(id<IMKTextInput>)client {
-    _foreignMarkClientPtr = NULL;
+    [self clearForeignMarkTracking];
     [_shift cancel];
     [_session clearIfSecure:YES inClient:client];
     [self hidePalettes];
@@ -740,7 +758,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
             // focus earlier: defer key handling while unavailable so keys do not commit into an
             // unfocused editor, and immediately purge local state if Secure Event Input turned on.
             if (controllerSecureInputActive()) {
-                _foreignMarkClientPtr = NULL;
+                [self clearForeignMarkTracking];
                 [_shift cancel];
                 [_session clearUnresolvedMark];
                 [_session discardPendingChoices];
@@ -774,7 +792,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
             [self recordNilFocusDisplaced:_boundClientPtr];
         }
         [self forgetNilFocusDisplaced:senderPtr];
-        if (_foreignMarkClientPtr != senderPtr) _foreignMarkClientPtr = NULL;
+        if (_foreignMarkClientPtr != senderPtr) [self clearForeignMarkTracking];
         _boundClientHadFocus = (focused != nil);
         _deferredUnderNilFocus = NO;
         _boundClientPtr = senderPtr;
@@ -794,7 +812,9 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
             return NO;
         }
         if (_foreignMarkClientPtr == senderPtr && !_session.hasActiveComposition) {
-            QPMarkReconcileState fState = [_session inspectForeignHostMarkInClient:sender];
+            QPMarkReconcileState fState = [_session inspectForeignHostMarkInClient:sender
+                                                                         lastRange:&_foreignMarkRange
+                                                                     lastSelection:&_foreignMarkSelection];
             if (fState == QPMarkReconcileIntact || fState == QPMarkReconcileUnknown) {
                 [self hidePalettes];
                 return NO;
@@ -803,24 +823,28 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
                 !_session.clientActive || _session.clientGeneration != eventGen ||
                 ![_session isBoundToClient:sender]) {
                 if (controllerSecureInputActive()) {
-                    _foreignMarkClientPtr = NULL;
+                    [self clearForeignMarkTracking];
                     [_shift cancel];
                 }
                 [self hidePalettes];
                 return NO;
             }
-            _foreignMarkClientPtr = NULL;
+            [self clearForeignMarkTracking];
         }
         BOOL orphanHostMark = NO;
         BOOL markUnconfirmed = NO;
         BOOL unconfirmedContinuousTyping = NO;
-        if (focused && !_session.hasActiveComposition && [_session hasUnresolvedMarkForClient:sender]) {
+        if (!_session.hasActiveComposition && [_session hasUnresolvedMarkForClient:sender]) {
             BOOL uOrphan = NO;
             BOOL uForeign = NO;
+            NSRange uForeignRange = NSMakeRange(NSNotFound, 0);
+            NSRange uForeignSel = NSMakeRange(NSNotFound, 0);
             BOOL uUnverified = NO;
             QPMarkReconcileState uState = [_session reconcileUnresolvedMarkInClient:sender
                                                                   hasOrphanHostMark:&uOrphan
                                                                  hasForeignHostMark:&uForeign
+                                                                   foreignMarkRange:&uForeignRange
+                                                                   foreignSelection:&uForeignSel
                                                               hasUnverifiedHostMark:&uUnverified];
             if (uState == QPMarkReconcileAborted ||
                 !_session.clientActive || _session.clientGeneration != eventGen ||
@@ -829,7 +853,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
                 return NO;
             }
             if (uForeign) {
-                _foreignMarkClientPtr = senderPtr;
+                [self recordForeignMarkForClient:senderPtr range:uForeignRange selection:uForeignSel];
                 [self hidePalettes];
                 return NO;
             }
@@ -869,7 +893,6 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
         }
         InputModes *activeModes = self.activeModes;
         if (event.type==NSEventTypeFlagsChanged) {
-            if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
             if (!markUnconfirmed && !unconfirmedContinuousTyping && activeModes.tapEnabled &&
                 [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
                 !_session.raw.length && !_session.inlinePrefix.length) [self changeLanguageForClient:sender];
@@ -877,13 +900,14 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
         }
         [_shift cancel];
         if (event.type != NSEventTypeKeyDown) {
-            if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
             return NO;
         }
         NSUInteger key = event.keyCode;
         NSEventModifierFlags flags = event.modifierFlags;
+        BOOL hasCmdOptCtrl = (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
+                                       NSEventModifierFlagControl)) != 0;
         if (activeModes.useEnglish) {
-            if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
+            if (orphanHostMark && !hasCmdOptCtrl) [_session retractOrphanMarkInClient:sender];
             else if (!markUnconfirmed && !unconfirmedContinuousTyping &&
                      (_session.raw.length || _session.inlinePrefix.length)) [self commitComposition:sender];
             return NO;
@@ -963,7 +987,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
             return NO;
         }
         if (![_session key:key characters:event.characters flags:flags]) {
-            if (orphanHostMark) [_session retractOrphanMarkInClient:sender];
+            if (orphanHostMark && !hasCmdOptCtrl) [_session retractOrphanMarkInClient:sender];
             if (hadPrediction) [self hidePalettes];
             [_session resetContext];
             return NO;
@@ -1013,7 +1037,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
     [_shift cancel];
     _boundClientPtr = NULL;
     _weakBoundClient = nil;
-    _foreignMarkClientPtr = NULL;
+    [self clearForeignMarkTracking];
     _boundClientHadFocus = NO;
     _deferredUnderNilFocus = NO;
     [self clearNilFocusDisplaced];
@@ -1042,7 +1066,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
 #endif
     _boundClientPtr = NULL;
     _weakBoundClient = nil;
-    _foreignMarkClientPtr = NULL;
+    [self clearForeignMarkTracking];
     _boundClientHadFocus = NO;
     _deferredUnderNilFocus = NO;
     [self clearNilFocusDisplaced];

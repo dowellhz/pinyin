@@ -600,6 +600,15 @@ inline bool hasAccidentalInteriorAscii(NSString *s) {
     return seenAscii && hanAfterAscii && maxAsciiRun <= 2;
 }
 
+inline bool hasLongCorrectedCandidate(NSArray<Candidate *> *items, NSUInteger keyLen) {
+    for (Candidate *c in items) {
+        if (c.corrected && !c.personalName && c.consumed == keyLen &&
+            c.text.length <= 16 && han(c.text))
+            return true;
+    }
+    return false;
+}
+
 inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, LocalRank *localModel,
                                        Engine *literal, NSString *context, NSString *input,
                                        NSArray<Candidate *> *items, NSArray<Candidate *> *base,
@@ -609,11 +618,14 @@ inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, Local
     const bool full = first.consumed == input.length;
     if (!literal || first.personalName || first.modelName || first.customWord || cancelled()) return base;
     const bool interiorAscii = full && !first.rawLetters && !han(first.text) && hasAccidentalInteriorAscii(first.text);
-    if (full && !first.rawLetters && !interiorAscii && (!han(first.text) || first.text.length > 10)) return base;
+    const bool hasLongCorrected = allowEdits && (!full || (first.text.length > 10 && first.text.length <= 16)) &&
+                                  hasLongCorrectedCandidate(items, input.length);
+    const NSUInteger maxFirstLen = hasLongCorrected ? 16 : 10;
+    if (full && !first.rawLetters && !interiorAscii && (!han(first.text) || first.text.length > maxFirstLen)) return base;
 
     const Key key = input.UTF8String;
     const size_t n = key.size();
-    if (n < 3 || n > 42) return base;
+    if (n < 3 || n > (hasLongCorrected ? 48u : 42u)) return base;
 
     const auto &index = channel.index;
     uint64_t leftMask = 0, rightMask = 0;
@@ -670,9 +682,10 @@ inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, Local
     std::vector<double> priors;
     std::vector<bool> isPhoneticEdit;
 
+    const NSUInteger maxJointCandLen = (!parseable || hasLongCorrected || (original && original.length > 10)) ? 16 : 10;
     auto addWord = [&](NSString *w, Source src, double prior, bool phon = false) {
         const NSUInteger cap = (src == Source::beam) ? 34 : 18;
-        if (!w || w.length < 2 || w.length > 10 || !han(w) || pool.count >= cap) return;
+        if (!w || w.length < 2 || w.length > maxJointCandLen || !han(w) || pool.count >= cap) return;
         NSUInteger existing = [pool indexOfObject:w];
         if (existing == NSNotFound) {
             [pool addObject:w];
@@ -745,9 +758,20 @@ inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, Local
             const double ev = jointEditPrior(prop.kind, parseable);
             const NSUInteger perProp = parseable ? 3 : (idx < 2 ? 4 : 3);
             NSString *query = @(prop.spelling.c_str());
+            NSArray<Candidate *> *looked = [literal lookup:query];
+            NSMutableOrderedSet<NSString *> *propWords =
+                [NSMutableOrderedSet orderedSetWithArray:QPCompleteCandidates(literal, query, looked, perProp)];
+            if (maxJointCandLen > 12 && propWords.count < perProp) {
+                for (Candidate *c in looked) {
+                    if (c.consumed == query.length && !c.personalName && c.text.length > 12 &&
+                        c.text.length <= maxJointCandLen && han(c.text))
+                        [propWords addObject:c.text];
+                    if (propWords.count >= perProp) break;
+                }
+            }
             NSUInteger j = 0;
-            for (NSString *s in QPCompleteCandidates(literal, query, [literal lookup:query], perProp)) {
-                if (s.length >= 2 && s.length <= 10 && index.matches(s, prop.spelling, false)) {
+            for (NSString *s in propWords) {
+                if (s.length >= 2 && s.length <= maxJointCandLen && index.matches(s, prop.spelling, false)) {
                     addWord(s, Source::edit, ev - 0.70 * std::log1p(double(j)), prop.kind == EditKind::phonetic);
                     ++j;
                 }
@@ -781,6 +805,21 @@ inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, Local
                             }
                         });
                     }
+                }
+            }
+        }
+        if (!parseable || hasLongCorrected || (first.sentencePrefixLength > 0 && (!original || parseOrigCost >= int(original.length) * 295))) {
+            for (Candidate *c in items) {
+                if (!c.corrected || c.consumed != input.length || c.personalName ||
+                    c.text.length < 3 || c.text.length > maxJointCandLen || !han(c.text)) continue;
+                if ((original && [c.text isEqual:original]) || [pool containsObject:c.text]) continue;
+                int twoLex = INT_MAX;
+                if (matchTwoClassicPhonetic(key, c.text, index, literal, &twoLex) &&
+                    (!parseable || parseOrigCost == INT_MAX || twoLex <= parseOrigCost - 180)) {
+                    if (parseable) hasParseablePhonetic = true;
+                    const double twoEv = !parseable ? 1.55 : ((parseOrigCost < INT_MAX && twoLex + 360 <= parseOrigCost) ? -0.10 : -0.55);
+                    addWord(c.text, Source::edit, twoEv, true);
+                    break;
                 }
             }
         }
@@ -879,7 +918,8 @@ inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, Local
         NSUInteger refLen = original.length;
         for (NSUInteger i = 1; i < pool.count; ++i)
             if (sources[i] == Source::edit) refLen = std::min(refLen, pool[i].length);
-        const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, 3, 8)), 0.80);
+        const NSUInteger maxScaleLen = (hasLongCorrected && refLen > 10) ? 12 : 8;
+        const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, 3, maxScaleLen)), 0.80);
         const double lmPrior = lmMap[original].doubleValue;
         const double phonLmPrior = (rawOrig && lmMap[rawOrig] && lmMap[rawOrig].doubleValue < -5.6)
                                        ? std::min(lmPrior, 0.55 * lmPrior + 0.45 * lmMap[rawOrig].doubleValue)
@@ -911,7 +951,8 @@ inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, Local
         }
         if (refLen == 8 && !paths.empty()) refLen = paths.front().second.size();
         const double minClamp = parseable ? 3 : 2;
-        const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, NSUInteger(minClamp), 8)), 0.80);
+        const NSUInteger maxScaleLen = (hasLongCorrected && refLen > 10) ? 12 : 8;
+        const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, NSUInteger(minClamp), maxScaleLen)), 0.80);
 
         const double lmPrior = original ? lmMap[original].doubleValue : -7.25;
         const double phonLmPrior = (original && rawOrig && lmMap[rawOrig] && lmMap[rawOrig].doubleValue < -5.6)
@@ -1084,11 +1125,14 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     const bool full = first.consumed == input.length;
     if (!literal || first.personalName || first.modelName || first.customWord || cancelled()) return base;
     const bool interiorShortAscii = full && !first.rawLetters && hasAccidentalInteriorAscii(first.text);
-    if (full && !first.rawLetters && !interiorShortAscii && (!han(first.text) || first.text.length > 10)) return base;
+    const bool hasLongCorrected = allowEdits && (!full || (first.text.length > 10 && first.text.length <= 16)) &&
+                                  hasLongCorrectedCandidate(items, input.length);
+    const NSUInteger maxFirstLen = hasLongCorrected ? 16 : 10;
+    if (full && !first.rawLetters && !interiorShortAscii && (!han(first.text) || first.text.length > maxFirstLen)) return base;
 
     const Key key = input.UTF8String;
     const size_t n = key.size();
-    if (n < 3 || n > 42) return base;
+    if (n < 3 || n > (hasLongCorrected ? 48u : 42u)) return base;
     const auto &index = channel.index;
     uint64_t leftMask = 0, rightMask = 0;
     index.reachMasks(key.c_str(), n, leftMask, rightMask);
@@ -1243,7 +1287,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                                       : 0.0;
             const double ev = repairEvidence(prop.kind, parseable) - lexLag + 0.55 * double(prop.qwertyBonus);
             const NSUInteger perProp = parseable ? 3 : (idx < 2 ? 5 : 3);
-            const NSUInteger maxCandLen = (!parseable || (original && original.length > 10)) ? 16 : 10;
+            const NSUInteger maxCandLen = (!parseable || hasLongCorrected || (original && original.length > 10)) ? 16 : 10;
             NSString *query = @(prop.spelling.c_str());
             NSArray<Candidate *> *looked = [literal lookup:query];
             NSMutableOrderedSet<NSString *> *propWords =
@@ -1309,23 +1353,24 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                 }
             }
         }
-        // Tier-3 fallback: exact 2-edit classic phonetic sentence candidate from Engine.m when no 1-edit phonetic option exists.
-        if (!parseable || (first.sentencePrefixLength > 0 && (!original || parseOrigCost >= int(original.length) * 295))) {
-            bool hasPhonOpt = false;
-            for (const auto &opt : options) if (opt.isPhon) { hasPhonOpt = true; break; }
-            if (!hasPhonOpt) {
-                for (Candidate *c in items) {
-                    if (!c.corrected || c.consumed != input.length || c.personalName ||
-                        c.text.length < 3 || c.text.length > 16 || !han(c.text)) continue;
-                    if (original && [c.text isEqual:original]) continue;
-                    int twoLex = INT_MAX;
-                    if (matchTwoClassicPhonetic(key, c.text, index, literal, &twoLex) &&
-                        (!parseable || parseOrigCost == INT_MAX || twoLex <= parseOrigCost - 180)) {
-                        hasAnyEditProposal = true;
-                        pushOpt(c.text, Source::edit, parseable ? -0.55 : 1.55, true, 2,
-                                uint8_t(1u << unsigned(EditKind::phonetic)), twoLex, 1.0f, -0.25f);
-                        break;
-                    }
+        // Tier-3 fallback: exact 2-edit classic phonetic sentence candidate from Engine.m (including {z,c,s}{a,e}n <-> {zh,ch,sh}{a,e}ng
+        // where a 1-edit intermediate syllable exists so 1-edit proposals alone cannot reach the compound reading).
+        if (!parseable || hasLongCorrected || (first.sentencePrefixLength > 0 && (!original || parseOrigCost >= int(original.length) * 295))) {
+            for (Candidate *c in items) {
+                if (!c.corrected || c.consumed != input.length || c.personalName ||
+                    c.text.length < 3 || c.text.length > 16 || !han(c.text)) continue;
+                if (original && [c.text isEqual:original]) continue;
+                bool alreadyAdded = false;
+                for (const auto &opt : options) if ([opt.text isEqual:c.text]) { alreadyAdded = true; break; }
+                if (alreadyAdded) continue;
+                int twoLex = INT_MAX;
+                if (matchTwoClassicPhonetic(key, c.text, index, literal, &twoLex) &&
+                    (!parseable || parseOrigCost == INT_MAX || twoLex <= parseOrigCost - 180)) {
+                    hasAnyEditProposal = true;
+                    const double twoEv = !parseable ? 1.55 : ((parseOrigCost < INT_MAX && twoLex + 360 <= parseOrigCost) ? -0.10 : -0.55);
+                    pushOpt(c.text, Source::edit, twoEv, true, 2,
+                            uint8_t(1u << unsigned(EditKind::phonetic)), twoLex, 1.0f, -0.25f);
+                    break;
                 }
             }
         }
@@ -1405,7 +1450,8 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     }
     if (refLen == 8 && !paths.empty()) refLen = paths.front().second.size();
     const double minClamp = parseable ? 3 : 2;
-    const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, NSUInteger(minClamp), 8)), .80);
+    const NSUInteger maxScaleLen = (hasLongCorrected && refLen > 10) ? 12 : 8;
+    const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, NSUInteger(minClamp), maxScaleLen)), .80);
 
     const bool strongCleanLex = parseable && !hasRepeat && (key[0] != 'a' && key[0] != 'e' && key[0] != 'o') &&
                                 original && parseOrigCost < int(original.length) * 295;

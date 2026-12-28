@@ -106,6 +106,56 @@ int main(int argc,char **argv) {
                 if (mode==1) Check([s.commit isEqual:literal] && !s.raw.length);
             }
         }
+        // Compare 10, 11, and 16-char phonetic-repair candidates separately under:
+        // (1) full pure-Hanzi firstObject (`first.consumed == key.length`, testing the 11-16 char guard), and
+        // (2) partial-consumed firstObject (`first.consumed < key.length`), while clean >10-char full sentences
+        // without `c.corrected` stay untouched on the fast path.
+        smart.expire=NO;
+        NSArray<NSArray<NSString *> *> *longCases = @[
+            @[@"jintianwomenyiqiqucifanba", @"今天我们一起去次饭吧", @"今天我们一起去吃饭吧"],
+            @[@"jintianwanshangwomenyiqiqucifan", @"今天晚上我们一起去次饭", @"今天晚上我们一起去吃饭"],
+            @[@"zhecibisaitamenqudelefeichangyouyidecenji", @"这次比赛他们取得了非常优异的岑记", @"这次比赛他们取得了非常优异的成绩"],
+        ];
+        NSUInteger expectedLens[3] = {10, 11, 16};
+        for (NSUInteger li = 0; li < longCases.count; ++li) {
+            NSString *lKey = longCases[li][0];
+            NSString *wrongFull = longCases[li][1];
+            NSString *repairedFull = longCases[li][2];
+            Check(wrongFull.length == expectedLens[li] && repairedFull.length == expectedLens[li]);
+
+            Candidate *fullFirst = [Candidate new];
+            fullFirst.text = wrongFull;
+            fullFirst.consumed = lKey.length;
+            fullFirst.sentencePrefixLength = 2;
+
+            Candidate *corrCand = [Candidate new];
+            corrCand.text = repairedFull;
+            corrCand.consumed = lKey.length;
+            corrCand.corrected = YES;
+
+            // Group A: Full pure-Hanzi firstObject (10, 11, 16 chars) WITH corrected candidate enters VariantRanker.
+            NSArray<Candidate *> *rankedFull = [smart rank:@[fullFirst, corrCand] input:lKey context:@""];
+            Check([rankedFull.firstObject.text isEqual:repairedFull]);
+            Check(rankedFull.firstObject.consumed == lKey.length);
+
+            if (expectedLens[li] > 10) {
+                // Clean >10-char full firstObject WITHOUT `c.corrected` stays on the fast path untouched.
+                Candidate *cleanFirst = [Candidate new];
+                cleanFirst.text = repairedFull;
+                cleanFirst.consumed = lKey.length;
+                NSArray<Candidate *> *cleanIn = @[cleanFirst];
+                Check([smart rank:cleanIn input:lKey context:@""] == cleanIn);
+            }
+
+            // Group B (counted separately): Partial-consumed firstObject for 10, 11, 16-char inputs.
+            Candidate *partialFirst = [Candidate new];
+            partialFirst.text = [repairedFull substringToIndex:2];
+            partialFirst.consumed = 4;
+            NSArray<Candidate *> *rankedPartial = [smart rank:@[partialFirst, corrCand] input:lKey context:@""];
+            Check([rankedPartial.firstObject.text isEqual:repairedFull]);
+            Check(rankedPartial.firstObject.consumed == lKey.length);
+        }
+
         [smart shutdown];
         Check(!smart.ready && !smart.supportsVariants);
         puts("Spelling, English, corrections switch, pins, late delivery and invalidation OK");
