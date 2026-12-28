@@ -39,7 +39,7 @@ static void QPDrawPreviewKey(QPKeyboardTheme *theme,
                              BOOL isFunction,
                              BOOL isSelect,
                              BOOL isConfirm) {
-    UIColor *fg = theme.keyTextColor;
+    UIColor *fg = nil;
     if (theme.isTextured) {
         UIImage *img = nil;
         BOOL aspectFit = NO;
@@ -1180,7 +1180,7 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
     footLeft.translatesAutoresizingMaskIntoConstraints = NO;
     [_container addSubview:footLeft];
 
-    NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.2.2";
+    NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.3.0";
     UILabel *footVer = [[UILabel alloc] initWithFrame:CGRectZero];
     footVer.text = ver;
     footVer.font = [UIFont monospacedDigitSystemFontOfSize:round(13.8 * s * 2.0) * 0.5 weight:UIFontWeightRegular];

@@ -789,7 +789,7 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
         if (!CGRectIsEmpty(rect) && !CGRectIntersectsRect(rect, CGRectInset(f, -3.5, -4.5))) continue;
         BOOL active = ((NSInteger)i == _highlightedIndex);
 
-        UIColor *fg = _theme.keyTextColor;
+        UIColor *fg = nil;
         BOOL isConfirm = (k.kind == QPKeyReturn);
         BOOL shiftLatched = (k.kind == QPKeyShift && _shiftState != QPShiftLower);
 

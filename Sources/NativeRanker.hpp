@@ -91,6 +91,8 @@ struct Reader {
     }
 };
 
+static constexpr size_t bnnsPad = 4096;
+
 struct Buffer {
     Floats state, attention, fa, fb;
     Halves a, b, qkv, out, up, down, beamIn, beamOut;
@@ -99,14 +101,18 @@ struct Buffer {
         state.resize(count * d);
         attention.resize(count * d);
         const size_t width = std::max({h, 2 * h, 3 * d});
-        fa.resize(count * width);
-        fb.resize(count * width);
-        a.resize(count * width);
-        b.resize(count * width);
+        const size_t active = count * width;
+        fa.resize(active);
+        fb.resize(active);
+        a.resize(active + bnnsPad);
+        b.resize(active + bnnsPad);
+        std::memset(a.data() + active, 0, bnnsPad * sizeof(Half));
+        std::memset(b.data() + active, 0, bnnsPad * sizeof(Half));
     }
     void *scratch(ssize_t bytes) {
         if (bytes < 0 || bytes > 64 * 1024 * 1024) throw std::runtime_error("Unsupported matrix layout");
-        if (work.size() < size_t(bytes) + 64) work.resize(bytes + 64);
+        const size_t total = size_t(bytes) + 64 + bnnsPad * sizeof(Half);
+        if (work.size() < total) work.resize(total);
         return reinterpret_cast<void *>((reinterpret_cast<uintptr_t>(work.data()) + 63) & ~uintptr_t(63));
     }
 };
@@ -548,16 +554,16 @@ struct Layer {
         down.releaseQuantized();
     }
     void cacheHalfWeights() {
-        hQkv.resize(qkv.input * qkv.output);
+        hQkv.assign(qkv.input * qkv.output + bnnsPad, Half(0.f));
         qkv.unpack(hQkv.data());
         qkv.releaseQuantized();
-        hOut.resize(out.input * out.output);
+        hOut.assign(out.input * out.output + bnnsPad, Half(0.f));
         out.unpack(hOut.data());
         out.releaseQuantized();
-        hUp.resize(up.input * up.output);
+        hUp.assign(up.input * up.output + bnnsPad, Half(0.f));
         up.unpack(hUp.data());
         up.releaseQuantized();
-        hDown.resize(down.input * down.output);
+        hDown.assign(down.input * down.output + bnnsPad, Half(0.f));
         down.unpack(hDown.data());
         down.releaseQuantized();
     }
@@ -1187,10 +1193,10 @@ struct Model {
         if (!joint && !four && d == 256) {
             for (size_t l = 0; l < numLayers; ++l) blocks[l].cacheHalfWeights();
         } else {
-            temp.qkv.resize(3 * d * d);
-            temp.out.resize(d * d);
-            temp.up.resize(d * f);
-            temp.down.resize(f * d);
+            temp.qkv.assign(3 * d * d + bnnsPad, Half(0.f));
+            temp.out.assign(d * d + bnnsPad, Half(0.f));
+            temp.up.assign(d * f + bnnsPad, Half(0.f));
+            temp.down.assign(f * d + bnnsPad, Half(0.f));
         }
         gelu.resize(65536);
         for (size_t i = 0; i < gelu.size(); i++) {
@@ -1212,7 +1218,7 @@ struct Model {
             // Pre-unpack row-major [vocabSize, d] FP16 embeddings for O(1) NEON tokenScore & lookup,
             // and pre-transpose [beamVocab, d] -> [d, beamVocab] FP16 for fast beam BNNSMatMul.
             embHalf.resize(vocabSize * d);
-            hanziHalf.resize(d * beamVocab);
+            hanziHalf.assign(d * beamVocab + bnnsPad, Half(0.f));
             if (four) {
                 for (size_t tok = 0; tok < vocabSize; ++tok) {
                     for (size_t k = 0; k < d; ++k) {
@@ -1288,8 +1294,12 @@ struct Model {
 
     // Batch top-6016 vocabulary [rows, d] x [d, beamVocab] FP16 matmul for beam generation.
     void projectVocab(size_t startNode, size_t rows) {
-        temp.beamIn.resize(rows * d);
-        temp.beamOut.resize(rows * beamVocab);
+        const size_t inElems = rows * d;
+        const size_t outElems = rows * beamVocab;
+        temp.beamIn.resize(inElems + bnnsPad);
+        temp.beamOut.resize(outElems + bnnsPad);
+        std::memset(temp.beamIn.data() + inElems, 0, bnnsPad * sizeof(Half));
+        std::memset(temp.beamOut.data() + outElems, 0, bnnsPad * sizeof(Half));
         const float *src = temp.attention.data() + startNode * d;
         for (size_t i = 0; i < rows * d; ++i) temp.beamIn[i] = Half(src[i]);
         auto a = Projection::matrix(temp.beamIn.data(), rows, d);

@@ -617,11 +617,14 @@ static NSEvent *flagsEvent(NSUInteger keyCode, NSEventModifierFlags flags, NSTim
                              keyCode:(unsigned short)keyCode];
 }
 
+static NSTimeInterval gSimEventClock = 1.0;
+
 static void controllerType(QingInputController *ctl, Document *doc, NSString *keys) {
     for (NSUInteger i = 0; i < keys.length; ++i) {
         NSString *ch = [keys substringWithRange:NSMakeRange(i, 1)];
         doc.turnMutations = 0;
-        NSEvent *ev = keyDownEvent(0, ch, 0, 1.0 + i * 0.01);
+        gSimEventClock += 0.03;
+        NSEvent *ev = keyDownEvent(0, ch, 0, gSimEventClock);
         if ([ctl handleEvent:ev client:doc]) {
             assert(doc.turnMutations <= 1u);
         } else {
@@ -803,14 +806,81 @@ static void checkController(Engine *engine) {
         };
         orig.turnMutations = 0;
         assert([ctl handleEvent:keyDownEvent(0, @"c", 0, 3.2) client:orig]);
+        // Focus already switched to `other` (`clientGeneration` changed): zero post-switch writes to `orig` OR `other`!
+        assert(orig.setMarkedCalls == 1 && orig.insertCalls == 0 && orig.turnMutations == 1);
         assert(other.setMarkedCalls == 0 && other.insertCalls == 0);
+        assert([orig.text isEqual:@"原:"]);
         assert(!ctl.candidatesVisible && !ctl.session.raw.length && !ctl.session.clientMarked);
         simulatedSecureInput = NO;
+        controllerType(ctl, other, @"dandu ");
+        assert([other.text isEqual:@"新:单独"] && !other.marked.length);
+        // Returning to `orig` naturally overwrites any host-retained mark on the first keystroke without duplicates.
+        [ctl activateServer:orig];
+        controllerType(ctl, orig, @"shijie ");
+        assert([orig.text isEqual:@"原:世界"] && !orig.marked.length);
+    }
+    // M2: Switching focus (activateServer:doc2), closing controller (inputControllerWillClose), deactivating,
+    // or switching internal edit target on the SAME client object (mode == 3, e.g. Chromium/WebKit single-view web page)
+    // inside setMarkedText:: zero post-invalidation mutations to original or new target, staged learning discarded,
+    // and clean immediate recovery upon returning to original field.
+    for (int mode = 0; mode < 4; ++mode) {
+        Document *orig = [Document new];
+        orig.text = @"原:";
+        Document *other = [Document new];
+        other.text = @"新:";
+        LearnedWords *learn = [[LearnedWords alloc] initWithPath:@":memory:"];
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                  ranker:(SmartRanker *)[StubRanker new]
+                                                                                learning:learn
+                                                                                   modes:nil
+                                                                                  client:(id<IMKTextInput>)orig];
+        [ctl activateServer:orig];
+        controllerType(ctl, orig, @"ce'shi");
+        NSUInteger ceIdx = [[ctl.session.items valueForKey:@"text"] indexOfObject:@"测"];
+        assert(ceIdx != NSNotFound && ceIdx < PageSize);
+        NSUInteger callsBeforeClick = orig.setMarkedCalls;
+        __weak QingInputController *weakCtl = ctl;
+        __weak Document *weakOrig = orig;
+        orig.onSetMarkedText = ^{
+            QingInputController *c = weakCtl;
+            Document *d = weakOrig;
+            if (mode == 0) {
+                [c deactivateServer:d];
+            } else if (mode == 1) {
+                [c inputControllerWillClose];
+            } else if (mode == 2) {
+                [c activateServer:other];
+            } else {
+                // Single IMKTextInput proxy switching internal web editable element with a fresh mark/selection:
+                // returning from the old setMarkedText: must NOT send setMarkedText:@"" that wipes the new target!
+                [c deactivateServer:d];
+                d.marked = @"新选区";
+                [c activateServer:d];
+            }
+        };
+        orig.turnMutations = 0;
+        ctl.candidateClickHandler((NSInteger)ceIdx);
+        assert(orig.setMarkedCalls == callsBeforeClick + 1 && orig.insertCalls == 0 && orig.turnMutations == 1);
+        assert([orig.text isEqual:@"原:"]);
+        if (mode == 3) {
+            assert([orig.marked isEqual:@"新选区"]);
+        }
+        assert(other.setMarkedCalls == 0 && other.insertCalls == 0 && !other.marked.length);
+        assert(!ctl.candidatesVisible && !ctl.session.raw.length && !ctl.session.clientMarked);
+        assert(![ctl.session hasPendingLearningForCommit:YES] && ![learn rank:@[] input:@"ce"].count);
+        if (mode == 2) {
+            controllerType(ctl, other, @"dandu ");
+            assert([other.text isEqual:@"新:单独"] && !other.marked.length);
+        }
+        [ctl activateServer:orig];
+        controllerType(ctl, orig, @"shijie ");
+        assert([orig.text isEqual:@"原:世界"] && !orig.marked.length && ![learn rank:@[] input:@"ce"].count);
     }
 
-    // 2. Caret rectangle query (attributesForCharacterIndex:lineHeightRectangle:) triggering blur, close, or reactivation:
-    // zero nested insertText: writes during the first key, and clean recovery on the next phrase.
-    for (int mode = 0; mode < 3; ++mode) {
+    // 2. Caret rectangle query (attributesForCharacterIndex:lineHeightRectangle:) triggering blur, close, reactivation,
+    // secure input, or same-client web target switch: zero nested insertText:, zero post-blur writes (while active
+    // secure-input transition retracts mark cleanly), and clean recovery on both fields.
+    for (int mode = 0; mode < 5; ++mode) {
         Document *doc1 = [Document new];
         doc1.text = @"初:";
         Document *doc2 = [Document new];
@@ -820,6 +890,7 @@ static void checkController(Engine *engine) {
                                                                                 learning:[[LearnedWords alloc] initWithPath:@":memory:"]
                                                                                    modes:nil
                                                                                   client:(id<IMKTextInput>)doc1];
+        simulatedSecureInput = NO;
         [ctl activateServer:doc1];
         __weak QingInputController *weakCtl = ctl;
         __weak Document *weakDoc1 = doc1;
@@ -830,26 +901,39 @@ static void checkController(Engine *engine) {
                 [c deactivateServer:d1];
             } else if (mode == 1) {
                 [c inputControllerWillClose];
-            } else {
+            } else if (mode == 2) {
                 [c deactivateServer:d1];
                 [c activateServer:doc2];
+            } else if (mode == 3) {
+                simulatedSecureInput = YES;
+            } else {
+                [c deactivateServer:d1];
+                d1.marked = @"网页新焦点";
+                [c activateServer:d1];
             }
         };
         doc1.turnMutations = 0;
         assert([ctl handleEvent:keyDownEvent(0, @"n", 0, 1.0) client:doc1]);
-        // Only the preedit setMarkedText:@"n" happened; NO nested insertText:@"n" occurred during caret query!
-        assert(doc1.setMarkedCalls == 1 && doc1.insertCalls == 0 && doc1.turnMutations == 1);
+        if (mode == 3) {
+            // Active same-generation secure-input transition retracts the live mark on doc1:
+            assert(doc1.setMarkedCalls == 2 && doc1.insertCalls == 0 && doc1.turnMutations == 2);
+            assert(!doc1.marked.length);
+        } else {
+            // Blur / close / switch / same-client target switch: zero post-invalidation mutations!
+            assert(doc1.setMarkedCalls == 1 && doc1.insertCalls == 0 && doc1.turnMutations == 1);
+            if (mode == 4) assert([doc1.marked isEqual:@"网页新焦点"]);
+        }
         assert([doc1.text isEqual:@"初:"] && !ctl.candidatesVisible);
         assert(!ctl.session.raw.length && !ctl.session.clientMarked);
+        simulatedSecureInput = NO;
         if (mode == 2) {
-            assert(doc2.setMarkedCalls == 0 && doc2.insertCalls == 0);
+            assert(doc2.setMarkedCalls == 0 && doc2.insertCalls == 0 && !doc2.marked.length);
             controllerType(ctl, doc2, @"dandu ");
             assert([doc2.text isEqual:@"次:单独"] && !doc2.marked.length);
-        } else {
-            [ctl activateServer:doc1];
-            controllerType(ctl, doc1, @"dandu ");
-            assert([doc1.text isEqual:@"初:单独"] && !doc1.marked.length);
         }
+        [ctl activateServer:doc1];
+        controllerType(ctl, doc1, @"dandu ");
+        assert([doc1.text isEqual:@"初:单独"] && !doc1.marked.length);
     }
     // Full-word commit with no remaining candidates skips caret query altogether.
     {
@@ -972,16 +1056,78 @@ static void checkController(Engine *engine) {
         controllerType(ctl, docB, @"andu ");
         assert([docB.text isEqual:@"B:单独世界单独"] && !docB.marked.length);
 
-        // 3e. Current client temporarily nil (`currentClient == nil`) when user types in previously used B:
-        // B's first key must still enter preedit cleanly instead of being blocked by historical pointers.
+        // 3e (M1). Focus temporarily nil (`currentClient == nil`) — verify BOTH orderings + accidental click on blur:
+        // Ordering A: A is STILL mid-pinyin ("nihao", NOT committed yet) when focus becomes nil and user enters B:
+        // B's first key `'s'` (after human switch gap >= 0.25s) enters preedit immediately (not leaked as English);
+        // A's late Space, letter `'x'`, and Shift arriving between B's `'s'` and `'hijie'` are rejected without wiping B;
+        // accidental panel click while focus is nil hides panel without committing into unfocused window;
+        // restoring focus to B and finishing `'hijie '` commits "世界" once; returning to A works on first key!
         [ctl activateServer:docA];
         controllerType(ctl, docA, @"nihao");
+        assert([docA.marked isEqual:@"nihao"]);
         [ctl setSimulatedFocusedClient:nil];
-        controllerType(ctl, docB, @"s");
+        gSimEventClock += 0.50;
+        docB.turnMutations = 0;
+        assert([ctl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock) client:docB]);
+        assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"] && ctl.candidatesVisible);
+        assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:docA]);
+        assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.04) client:docA]);
+        assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.40) client:docA]); // displaced A still blocked!
+        assert(![ctl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.05) client:docA]);
+        assert(![ctl handleEvent:flagsEvent(kVK_Shift, 0, gSimEventClock + 0.10) client:docA]);
+        assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"] && !im.useEnglish);
+        assert([docA.text isEqual:@"A:"]);
+        // Accidental click on candidate panel while `currentClient == nil` (real window blur) hides panel without writing!
+        NSUInteger bInsertsBeforeClick = docB.insertCalls;
+        ctl.candidateClickHandler(0);
+        assert(!ctl.candidatesVisible && docB.insertCalls == bInsertsBeforeClick && [ctl.session.raw isEqual:@"s"]);
+        // Restore focus to B and finish `"hijie "` -> "世界" committed once!
+        [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
+        controllerType(ctl, docB, @"hijie ");
+        assert([docB.text isEqual:@"B:单独世界单独世界"] && !docB.marked.length && !ctl.session.raw.length);
+
+        // Ordering B: A finished ("nihao "), focus becomes nil, B types `'s'`, A's late Space/letter arrive in burst,
+        // then B restores focus and commits "世界" once; genuinely switching back to A works on first key!
+        [ctl activateServer:docA];
+        controllerType(ctl, docA, @"nihao ");
+        assert([docA.text isEqual:@"A:你好"] && !docA.marked.length);
+        [ctl setSimulatedFocusedClient:nil];
+        gSimEventClock += 0.50;
+        docB.turnMutations = 0;
+        assert([ctl handleEvent:keyDownEvent(0, @"s", 0, gSimEventClock) client:docB]);
+        assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"]);
+        assert(![ctl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:docA]);
+        assert(![ctl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.05) client:docA]);
         assert([docB.marked isEqual:@"s"] && [ctl.session.raw isEqual:@"s"]);
         [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
         controllerType(ctl, docB, @"hijie ");
-        assert([docB.text isEqual:@"B:单独世界单独世界"] && !docB.marked.length && [docA.text isEqual:@"A:"]);
+        assert([docB.text isEqual:@"B:单独世界单独世界世界"] && !docB.marked.length);
+        // Genuinely returning to A (even while focus is temporarily nil, now that B finished) works on first key!
+        [ctl setSimulatedFocusedClient:nil];
+        gSimEventClock += 0.50;
+        controllerType(ctl, docA, @"d");
+        assert([docA.marked isEqual:@"d"] && [ctl.session.raw isEqual:@"d"]);
+        [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docA];
+        controllerType(ctl, docA, @"andu ");
+        assert([docA.text isEqual:@"A:你好单独"] && !docA.marked.length);
+
+        // 3f (M4). Late ranking arriving after focus already moved to another client (before activateServer:)
+        // must NOT mutate the invalidated session's candidates, while hiding palettes cleanly.
+        [ctl activateServer:docA];
+        controllerType(ctl, docA, @"shijie");
+        NSString *firstBefore = ctl.session.items.firstObject.text;
+        assert(firstBefore.length > 0 && ctl.candidatesVisible);
+        [ctl setSimulatedFocusedClient:(id<IMKTextInput>)docB];
+        __block BOOL appliedLate = NO;
+        ctl.session.refreshCandidates(^{ appliedLate = YES; });
+        assert(!appliedLate && !ctl.candidatesVisible && [ctl.session.items.firstObject.text isEqual:firstBefore]);
+
+        // 3g (P1). Standalone punctuation commit does not open an empty SQLite write transaction.
+        assert(![ctl.session hasPendingLearningForCommit:NO]);
+        [ctl activateServer:docA];
+        docA.turnMutations = 0;
+        assert([ctl handleEvent:keyDownEvent(0, @",", 0, 10.0) client:docA]);
+        assert([docA.text isEqual:@"A:你好单独，"]);
     }
     QPTestSecureInputHook = NULL;
 }

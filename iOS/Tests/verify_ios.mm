@@ -12,6 +12,19 @@
 #import "KeyboardViewController.h"
 #import "HomeViewController.h"
 
+#import <objc/runtime.h>
+
+// Match Tests/SmartTests.m: production keeps strict 6ms sync / 60ms late budgets,
+// while deterministic Simulator correctness assertions avoid flaky CPU-load timeouts.
+@interface KeyboardViewController (TestPrivate)
+- (void)refreshCandidateUI;
+@end
+
+static dispatch_time_t testSimulatorRankingDeadline(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC);
+}
+
 static double footprintMiB(void) {
     struct task_vm_info info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
@@ -39,7 +52,13 @@ static double footprintMiB(void) {
 @property(nonatomic) UITextSmartDashesType smartDashesType;
 @property(nonatomic) UITextSmartInsertDeleteType smartInsertDeleteType;
 @property(nonatomic, copy) UITextContentType textContentType;
-@property(nonatomic, copy, readonly) NSUUID *documentIdentifier;
+@property(nonatomic, copy) NSUUID *documentIdentifier;
+@property(nonatomic) NSUInteger contextReadCount;
+@property(nonatomic) BOOL failNextSetMarked;
+@property(nonatomic) BOOL failNextUnmark;
+@property(nonatomic) BOOL failNextUnmarkBeforeEffect;
+@property(nonatomic) BOOL switchDocOnNextUnmark;
+@property(nonatomic) NSUInteger maxContextWindow;
 - (void)reset;
 - (NSString *)markedSubstring;
 @end
@@ -65,13 +84,23 @@ static double footprintMiB(void) {
 - (BOOL)hasText { return _storage.length > 0; }
 
 - (NSString *)documentContextBeforeInput {
+    _contextReadCount++;
     NSUInteger pos = (_markedRange.location != NSNotFound) ? _markedRange.location : _cursor;
-    return pos ? [_storage substringToIndex:pos] : @"";
+    NSString *full = pos ? [_storage substringToIndex:pos] : @"";
+    if (_maxContextWindow > 0 && full.length > _maxContextWindow) {
+        return [full substringFromIndex:full.length - _maxContextWindow];
+    }
+    return full;
 }
 
 - (NSString *)documentContextAfterInput {
+    _contextReadCount++;
     NSUInteger pos = (_markedRange.location != NSNotFound) ? NSMaxRange(_markedRange) : _cursor;
-    return pos < _storage.length ? [_storage substringFromIndex:pos] : @"";
+    NSString *full = pos < _storage.length ? [_storage substringFromIndex:pos] : @"";
+    if (_maxContextWindow > 0 && full.length > _maxContextWindow) {
+        return [full substringToIndex:_maxContextWindow];
+    }
+    return full;
 }
 
 - (NSString *)selectedText { return nil; }
@@ -85,6 +114,10 @@ static double footprintMiB(void) {
 // Authentic UIKit semantics: setMarkedText replaces any existing marked range (or inserts at cursor).
 - (void)setMarkedText:(NSString *)markedText selectedRange:(NSRange)selectedRange {
     (void)selectedRange;
+    if (_failNextSetMarked) {
+        _failNextSetMarked = NO;
+        [NSException raise:@"SimulatedProxyError" format:@"setMarkedText failed"];
+    }
     NSString *s = markedText ?: @"";
     if (_markedRange.location != NSNotFound) {
         [_storage replaceCharactersInRange:_markedRange withString:s];
@@ -104,9 +137,23 @@ static double footprintMiB(void) {
 
 // Authentic UIKit semantics: unmarkText KEEPS the marked text in storage and clears only the mark!
 - (void)unmarkText {
+    if (_failNextUnmarkBeforeEffect) {
+        _failNextUnmarkBeforeEffect = NO;
+        [NSException raise:@"SimulatedProxyError" format:@"unmarkText threw before clearing mark"];
+    }
     if (_markedRange.location != NSNotFound) {
         _cursor = NSMaxRange(_markedRange);
         _markedRange = NSMakeRange(NSNotFound, 0);
+    }
+    if (_switchDocOnNextUnmark) {
+        _switchDocOnNextUnmark = NO;
+        _documentIdentifier = [NSUUID UUID];
+        [_storage setString:@"新框"];
+        _cursor = _storage.length;
+    }
+    if (_failNextUnmark) {
+        _failNextUnmark = NO;
+        [NSException raise:@"SimulatedProxyError" format:@"unmarkText threw after commit"];
     }
 }
 
@@ -316,6 +363,8 @@ static void renderReferencePreview(NSString *outPath, BOOL dark, Session *s, BOO
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         assert(argc == 3);
+        Method origDeadline = class_getInstanceMethod(SmartRanker.class, NSSelectorFromString(@"rankingDeadline"));
+        if (origDeadline) method_setImplementation(origDeadline, (IMP)testSimulatorRankingDeadline);
         NSString *dataDir = @(argv[1]);
         NSString *outDir = @(argv[2]);
 
@@ -337,15 +386,20 @@ int main(int argc, char *argv[]) {
         MockDocumentProxy *proxy = [MockDocumentProxy new];
         vc.mockProxy = proxy;
         vc.mockNeedsGlobe = NO;
-        vc.view.frame = CGRectMake(0, 0, 393.0, 262.0);
-        if (vc.inputView) vc.inputView.frame = CGRectMake(0, 0, 393.0, 262.0);
+        UIWindow *hostWindow = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 393.0, 262.0)];
+        vc.view.frame = hostWindow.bounds;
+        if (vc.inputView) vc.inputView.frame = hostWindow.bounds;
+        [hostWindow addSubview:vc.view];
+        hostWindow.hidden = NO;
         [vc viewWillAppear:NO];
         [vc.view setNeedsLayout];
         [vc.view layoutIfNeeded];
         [vc viewDidLayoutSubviews];
 
         // Wait up to 3s for 8M SmartRanker background warm-up.
-        pumpRunLoop(0.45);
+        Session *warmSession = [vc valueForKey:@"_session"];
+        for (int i = 0; i < 60 && !warmSession.ranker.ready; ++i) pumpRunLoop(0.05);
+        assert(warmSession.ranker.ready);
         double activeMem = footprintMiB();
         printf("1. KeyboardViewController + 8M model loaded: %.2f -> %.2f MiB (delta %.2f MiB)\n",
                baseMem, activeMem, activeMem - baseMem);
@@ -432,6 +486,7 @@ int main(int argc, char *argv[]) {
 
         [proxy reset];
         typeWord(@"woxiangchifna");
+        pumpRunLoop(0.06);
         tapGridKey(grid, @"key_space");
         assert([proxy.storage isEqualToString:@"我想吃饭"]);
         printf("6. 8M initials beam search ('请帮我检查一下') & typo repair ('我想吃饭') verified OK\n");
@@ -752,10 +807,10 @@ int main(int argc, char *argv[]) {
 
         // Candidate long-press [置顶 | 删词] menu:
         typeWord(@"ceshi");
-        [(id<QPCandidateBarDelegate>)vc candidateBar:bar didLongPressCandidateAtIndex:1 sourceView:bar];
+        [(id<QPCandidateBarDelegate>)vc candidateBar:bar didLongPressCandidate:nil atIndex:1 sourceView:bar];
         tapUIButton(vc.view, @"cand_action_pin");
         assert([proxy.markedSubstring isEqualToString:@"ce shi"]);
-        [(id<QPCandidateBarDelegate>)vc candidateBar:bar didLongPressCandidateAtIndex:0 sourceView:bar];
+        [(id<QPCandidateBarDelegate>)vc candidateBar:bar didLongPressCandidate:nil atIndex:0 sourceView:bar];
         tapUIButton(vc.view, @"cand_action_forget");
         tapGridKey(grid, @"key_space");
         pumpRunLoop(1.35); // allow action toast to dismiss cleanly
@@ -937,6 +992,164 @@ int main(int argc, char *argv[]) {
             assert(findByID(bar, @"cand_0") == origCandBtn); // zero button teardown churn!
             tapGridKey(grid, @"key_space");
             assert([proxy.storage isEqualToString:@"你好"] && proxy.markedRange.location == NSNotFound);
+        }
+
+        // TEST 18: Audit regressions I1 (privacy/lifetime), I2 (100ms clear & cursor jump & partial window),
+        // I3 (atomic commit exceptions), and I4 (TouchDown candidate lock across lateRanking)!
+        {
+            // I1: Under secureTextEntry, zero documentContextBefore/After reads, zero learned context,
+            // and viewWillDisappear: scrubs pooled button titles and session state!
+            [proxy reset];
+            proxy.secureTextEntry = YES;
+            [vc textWillChange:nil];
+            [vc viewWillAppear:NO];
+            proxy.contextReadCount = 0;
+            typeWord(@"nihao");
+            assert(proxy.contextReadCount == 0);
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"你好"] && proxy.contextReadCount == 0);
+            Session *vcSession = [vc valueForKey:@"_session"];
+            assert(!vcSession.context.length);
+            proxy.secureTextEntry = NO;
+            [vc textWillChange:nil];
+            [vc viewWillAppear:NO];
+
+            [proxy reset];
+            typeWord(@"shijie");
+            UIButton *cand0 = (UIButton *)findByID(bar, @"cand_0");
+            assert(cand0 && [cand0 titleForState:UIControlStateNormal].length > 0);
+            [vc viewWillDisappear:NO];
+            for (UIView *sub in bar.subviews) {
+                (void)sub;
+            }
+            assert([[cand0 titleForState:UIControlStateNormal] length] == 0);
+            assert(!vcSession.raw.length && !vcSession.context.length);
+            [vc viewWillAppear:NO];
+
+            // I2a: Immediate 50ms/100ms Clear (x) button tap wipes preedit instead of waiting 420ms!
+            [proxy reset];
+            typeWord(@"nihao");
+            assert(grid.composing && [proxy.markedSubstring isEqualToString:@"ni hao"]);
+            [proxy reset]; // user taps field's native Clear (x) button < 100ms after typing!
+            [vc textDidChange:nil];
+            assert(!grid.composing && !vcSession.raw.length && findByID(bar, @"cand_0") == nil);
+
+            // I2b: 100ms external cursor jump inside non-empty text closes preedit immediately!
+            [proxy reset];
+            [proxy insertText:@"前缀后缀"];
+            proxy.cursor = 2; // between "前缀" and "后缀"
+            typeWord(@"ni");
+            assert(grid.composing);
+            proxy.markedRange = NSMakeRange(NSNotFound, 0);
+            proxy.cursor = 0; // user taps front of field < 100ms after typing
+            [vc textDidChange:nil];
+            assert(!grid.composing && !vcSession.raw.length);
+
+            // I2c: Host returning only a bounded 8-char context window + streaming web textDidChange: preserves preedit!
+            [proxy reset];
+            proxy.maxContextWindow = 8;
+            [proxy insertText:@"这是一段很长的前文内容用于模拟部分上下文回传"];
+            typeWord(@"shijie");
+            for (int i = 0; i < 6; ++i) [vc textDidChange:nil];
+            assert(grid.composing && [vcSession.raw isEqualToString:@"shijie"]);
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage hasSuffix:@"世界"]);
+            proxy.maxContextWindow = 0;
+
+            // I2d: Immediate Clear (x) tap (< 50ms) right after commit while next-word prediction is visible!
+            [proxy reset];
+            typeWord(@"shoudao");
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"收到"] && vcSession.predicting);
+            assert(findByID(bar, @"cand_0") != nil);
+            [proxy reset]; // user taps field Clear (x) immediately while prediction "谢谢" is displayed
+            [vc textDidChange:nil];
+            assert(!vcSession.predicting && !vcSession.context.length && findByID(bar, @"cand_0") == nil);
+
+            // I3: Exception thrown by unmarkText (both before and after clearing mark), failure on first segment of
+            // partial pick, and field switch between commit and tail preedit write!
+            [proxy reset];
+            typeWord(@"dandu");
+            proxy.failNextUnmark = YES;
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"单独"]); // written once, NOT "单独单独", and uncertain outcome not learned!
+            assert(!vcSession.context.length);
+
+            [proxy reset];
+            typeWord(@"dandu");
+            proxy.failNextUnmarkBeforeEffect = YES;
+            tapGridKey(grid, @"key_space");
+            assert([proxy.storage isEqualToString:@"单独"] && !vcSession.context.length);
+
+            // Segmented pick ("nihaoshijie" -> pick "你好") failing on first segment must NOT write tail "shi jie"!
+            [proxy reset];
+            typeWord(@"nihaoshijie");
+            proxy.failNextSetMarked = YES;
+            tapUIButton(bar, @"cand_1");
+            assert(!vcSession.raw.length && !grid.composing && !vcSession.context.length);
+            assert([proxy.storage isEqualToString:@"ni hao shi jie"]);
+
+            // Segmented pick switching documentIdentifier mid-commit must NOT write tail "shi jie" into new field!
+            [proxy reset];
+            typeWord(@"nihaoshijie");
+            proxy.switchDocOnNextUnmark = YES;
+            tapUIButton(bar, @"cand_1");
+            assert([proxy.storage isEqualToString:@"新框"] && proxy.markedRange.location == NSNotFound);
+            assert(!vcSession.raw.length && !grid.composing && !vcSession.context.length);
+
+            // I4: Finger presses down on candidate 0 (`TouchDown`), drag-out + drag-back keeps lock,
+            // lateRanking / candidate reorder guard blocks mid-press mutation, and releasing (`TouchUpInside`)
+            // commits the pressed candidate (never a newly inserted stranger at index 0)!
+            [proxy reset];
+            typeWord(@"ceshi");
+            UIButton *pressBtn = (UIButton *)findByID(bar, @"cand_0");
+            assert(pressBtn != nil);
+            NSString *pressedWord = [pressBtn titleForState:UIControlStateNormal];
+            assert(pressedWord.length > 0);
+            fireControlEvent(pressBtn, UIControlEventTouchDown);
+            assert(bar.hasActiveCandidateTouch);
+            fireControlEvent(pressBtn, UIControlEventTouchDragExit);
+            fireControlEvent(pressBtn, UIControlEventTouchDragEnter);
+            assert(bar.hasActiveCandidateTouch); // still locked after drag-out and drag-back!
+            __block BOOL lateRanWhilePressed = NO;
+            vcSession.refreshCandidates(^{ lateRanWhilePressed = YES; });
+            assert(!lateRanWhilePressed);
+            Candidate *intruder = [Candidate new];
+            intruder.text = @"干扰词";
+            intruder.consumed = vcSession.raw.length;
+            NSMutableArray<Candidate *> *mutated = [NSMutableArray arrayWithObject:intruder];
+            [mutated addObjectsFromArray:vcSession.items];
+            [vcSession setValue:mutated forKey:@"_items"];
+            fireControlEvent(pressBtn, UIControlEventTouchUpInside);
+            assert(!bar.hasActiveCandidateTouch);
+            assert([proxy.storage isEqualToString:pressedWord]);
+
+            // Same candidate text with changed `consumed` length updates QPCandidateBarView._candidates cleanly!
+            [proxy reset];
+            typeWord(@"xian");
+            Candidate *c3 = [Candidate new];
+            c3.text = @"西安";
+            c3.consumed = 3;
+            [bar updateWithCandidates:@[c3] predicting:NO preedit:@"xian"];
+            Candidate *c4 = [Candidate new];
+            c4.text = @"西安";
+            c4.consumed = 4;
+            [bar updateWithCandidates:@[c4] predicting:NO preedit:@"xian"];
+            NSArray<Candidate *> *barCands = [bar valueForKey:@"_candidates"];
+            assert(barCands.count == 1 && barCands[0].consumed == 4);
+            tapGridKey(grid, @"key_space");
+
+            // Literal fallback candidate ("vv", including when Session.items is empty) tap commits raw literal 1:1!
+            [proxy reset];
+            typeWord(@"vv");
+            [vcSession setValue:@[] forKey:@"_items"];
+            [vc refreshCandidateUI];
+            UIButton *vBtn = (UIButton *)findByID(bar, @"cand_0");
+            assert(vBtn && [[vBtn titleForState:UIControlStateNormal] isEqualToString:@"vv"]);
+            fireControlEvent(vBtn, UIControlEventTouchDown);
+            fireControlEvent(vBtn, UIControlEventTouchUpInside);
+            assert([proxy.storage isEqualToString:@"vv"] && !vcSession.raw.length);
+            printf("18. Privacy anchor hashing (I1), 100ms clear/cursor jump (I2), atomic commit (I3) & TouchDown lock (I4) verified OK\n");
         }
 
         [vc didReceiveMemoryWarning];

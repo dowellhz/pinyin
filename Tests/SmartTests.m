@@ -165,10 +165,32 @@ static void checkOutputHistory(Engine *engine, SmartRanker *smart) {
     // Active idle timer purges `_context` from memory during sustained idle WITHOUT reading `s.context`,
     // and an older timer task cannot wipe newer committed text.
     [s setValue:@0.05 forKey:@"contextIdleTimeout"];
+    s.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
     type(s,doc,@"bingdu ");
     assert([[s valueForKey:@"_context"] isEqual:@"病毒"]);
+    assert([s valueForKey:@"_recent"] != nil);
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
-    assert([s valueForKey:@"_context"] == nil);
+    assert([s valueForKey:@"_context"] == nil && [s valueForKey:@"_commit"] == nil && [s valueForKey:@"_recent"] == nil);
+    // Active preedit must NOT be deleted when prior committed context expires during mid-word pause,
+    // and completing the word commits cleanly; reset context afterwards to isolate the next timer check.
+    type(s,doc,@"bingdu ");
+    type(s,doc,@"sh");
+    assert([s.raw isEqual:@"sh"]);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
+    assert([s valueForKey:@"_context"] == nil && [s.raw isEqual:@"sh"] && [s.preedit isEqual:@"sh"]);
+    type(s,doc,@"ijie ");
+    assert([s.commit isEqual:@"世界"] && [[s valueForKey:@"_context"] isEqual:@"世界"]);
+    [s resetContext];
+    s.learning = nil;
+    // P2: Non-Chinese / shortcut commit (where applyCommittedContext resets context) still releases `_commit` after idle timeout!
+    QuickText *qt = [[QuickText alloc] initWithFile:[NSURL fileURLWithPath:@"/tmp/qp-nonexistent-phrases.txt"]];
+    s.quickText = qt;
+    type(s,doc,@";rq ");
+    assert([s valueForKey:@"_commit"] != nil && [s valueForKey:@"_context"] == nil);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
+    assert([s valueForKey:@"_commit"] == nil);
+    s.quickText = nil;
+    [s resetContext];
     [s setValue:@0.07 forKey:@"contextIdleTimeout"];
     type(s,doc,@"bingdu ");
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];

@@ -64,6 +64,27 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     CGFloat _lastRenderedWidth;
     CGFloat _lastRenderedCardHeight;
     BOOL _predicting;
+    NSInteger _activeTouchCount;
+    NSInteger _pressedTag;
+    Candidate *_pressedCandidate;
+}
+
+- (BOOL)hasActiveCandidateTouch {
+    return _activeTouchCount > 0;
+}
+
+- (void)purgeSensitiveTitles {
+    _activeTouchCount = 0;
+    _pressedTag = NSNotFound;
+    _pressedCandidate = nil;
+    _candidates = @[];
+    _lastRenderSignature = nil;
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [self hideCandidatePoolFrom:0];
+        [CATransaction commit];
+    }];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -259,19 +280,18 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
                             _themePickerOpen ? 1 : 0];
     NSUInteger sigLimit = MIN(next.count, 40u);
     for (NSUInteger i = 0; i < sigLimit; ++i) {
-        [sig appendString:next[i].text ?: @""];
-        [sig appendString:@"\x1F"];
+        [sig appendFormat:@"%@:%lu\x1F", next[i].text ?: @"", (unsigned long)next[i].consumed];
     }
     CGFloat curW = CGRectGetWidth(self.bounds);
     CGFloat curCardH = MAX(28.0, CGRectGetHeight(self.bounds) - 16.0);
+    _candidates = [next copy];
+    _predicting = predicting;
     if (_lastRenderSignature && [sig isEqualToString:_lastRenderSignature] &&
         curW > 1.0 && fabs(curW - _lastRenderedWidth) < 0.5 &&
         fabs(curCardH - _lastRenderedCardHeight) < 0.5 && _scrollView.subviews.count > 0) {
         return;
     }
     _lastRenderSignature = [sig copy];
-    _candidates = [next copy];
-    _predicting = predicting;
     [UIView performWithoutAnimation:^{
         [self setNeedsLayout];
         [self layoutIfNeeded];
@@ -286,6 +306,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     for (NSUInteger i = startIndex; i < _candidateButtonPool.count; ++i) {
         UIButton *b = _candidateButtonPool[i];
         if (!b.hidden) b.hidden = YES;
+        [b setTitle:@"" forState:UIControlStateNormal];
         b.accessibilityIdentifier = nil;
     }
 }
@@ -360,6 +381,9 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         NSUInteger limit = MIN(_candidates.count, 40u);
         while (_candidateButtonPool.count < limit) {
             UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+            [btn addTarget:self action:@selector(onCandidateTouchDown:) forControlEvents:UIControlEventTouchDown];
+            [btn addTarget:self action:@selector(onCandidateTouchCancel:)
+          forControlEvents:(UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
             [btn addTarget:self action:@selector(onCandidateTap:) forControlEvents:UIControlEventTouchUpInside];
             UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
                 initWithTarget:self action:@selector(onCandidateLongPress:)];
@@ -404,15 +428,49 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     }];
 }
 
+- (void)onCandidateTouchDown:(UIButton *)sender {
+    _activeTouchCount++;
+    NSUInteger idx = (NSUInteger)sender.tag;
+    _pressedTag = sender.tag;
+    _pressedCandidate = (idx < _candidates.count) ? _candidates[idx] : nil;
+}
+
+- (void)onCandidateTouchCancel:(UIButton *)sender {
+    if (_activeTouchCount > 0) _activeTouchCount--;
+    if (_pressedTag == sender.tag) {
+        _pressedTag = NSNotFound;
+        _pressedCandidate = nil;
+    }
+}
+
 - (void)onCandidateTap:(UIButton *)sender {
-    [self.delegate candidateBar:self didSelectCandidateAtIndex:(NSUInteger)sender.tag];
+    if (_activeTouchCount > 0) _activeTouchCount--;
+    NSUInteger idx = (NSUInteger)sender.tag;
+    Candidate *locked = (_pressedTag == sender.tag && _pressedCandidate)
+                      ? _pressedCandidate
+                      : ((idx < _candidates.count) ? _candidates[idx] : nil);
+    _pressedTag = NSNotFound;
+    _pressedCandidate = nil;
+    [self.delegate candidateBar:self didSelectCandidate:locked atIndex:idx];
 }
 
 - (void)onCandidateLongPress:(UILongPressGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateEnded ||
+        gr.state == UIGestureRecognizerStateCancelled ||
+        gr.state == UIGestureRecognizerStateFailed) {
+        _activeTouchCount = 0;
+        _pressedTag = NSNotFound;
+        _pressedCandidate = nil;
+        return;
+    }
     if (gr.state != UIGestureRecognizerStateBegan) return;
     UIView *v = gr.view;
     if (!v) return;
-    [self.delegate candidateBar:self didLongPressCandidateAtIndex:(NSUInteger)v.tag sourceView:v];
+    NSUInteger idx = (NSUInteger)v.tag;
+    Candidate *locked = (_pressedTag == v.tag && _pressedCandidate)
+                      ? _pressedCandidate
+                      : ((idx < _candidates.count) ? _candidates[idx] : nil);
+    [self.delegate candidateBar:self didLongPressCandidate:locked atIndex:idx sourceView:v];
 }
 
 - (void)onQuickSymbolTap:(UIButton *)sender {

@@ -7,8 +7,13 @@ NS_ASSUME_NONNULL_BEGIN
 @class QPCandidateBarView;
 
 @protocol QPCandidateBarDelegate <NSObject>
-- (void)candidateBar:(QPCandidateBarView *)bar didSelectCandidateAtIndex:(NSUInteger)index;
-- (void)candidateBar:(QPCandidateBarView *)bar didLongPressCandidateAtIndex:(NSUInteger)index sourceView:(UIView *)view;
+- (void)candidateBar:(QPCandidateBarView *)bar
+  didSelectCandidate:(nullable Candidate *)candidate
+             atIndex:(NSUInteger)index;
+- (void)candidateBar:(QPCandidateBarView *)bar
+didLongPressCandidate:(nullable Candidate *)candidate
+             atIndex:(NSUInteger)index
+          sourceView:(UIView *)view;
 - (void)candidateBar:(QPCandidateBarView *)bar didTapQuickPunctuation:(NSString *)symbol;
 - (void)candidateBarDidToggleExpand:(QPCandidateBarView *)bar;
 @optional
@@ -22,10 +27,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL englishMode;
 @property(nonatomic) BOOL showsThemeButton;
 @property(nonatomic) BOOL themePickerOpen;
+@property(nonatomic, readonly) BOOL hasActiveCandidateTouch;
 
 - (void)updateWithCandidates:(NSArray<Candidate *> *)candidates
                   predicting:(BOOL)predicting
                      preedit:(nullable NSString *)preedit;
+- (void)purgeSensitiveTitles;
 @end
 
 NS_ASSUME_NONNULL_END

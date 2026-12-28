@@ -376,13 +376,38 @@ def generate(ios_dir: Path) -> None:
         "/* Begin PBXShellScriptBuildPhase section */",
         f"\t\t{prep_script_phase} = {{",
         "\t\t\tisa = PBXShellScriptBuildPhase;",
+        "\t\t\talwaysOutOfDate = 1;",
         "\t\t\tbuildActionMask = 2147483647;",
         "\t\t\tfiles = ();",
         "\t\t\tinputFileListPaths = ();",
-        "\t\t\tinputPaths = ();",
+        "\t\t\tinputPaths = ("
+        '"$(SRCROOT)/stage_resources.sh", '
+        '"$(SRCROOT)/../Tools/lexicon.py", '
+        '"$(SRCROOT)/../Tools/smart.py", '
+        '"$(SRCROOT)/../Data/NOTICE.md", '
+        '"$(SRCROOT)/../Data/base.tsv", '
+        '"$(SRCROOT)/../Data/common.tsv", '
+        '"$(SRCROOT)/../Data/domains.tsv", '
+        '"$(SRCROOT)/../Data/phrases.tsv", '
+        '"$(SRCROOT)/../Resources/short.qps", '
+        '"$(SRCROOT)/../Resources/pairs.qpl", '
+        '"$(SRCROOT)/../Resources/name-scores.json", '
+        '"$(SRCROOT)/../Resources/Smart/lm.qpc", '
+        '"$(SRCROOT)/../Resources/Smart/model.json", '
+        '"$(SRCROOT)/../Resources/Smart/vocab.json", '
+        '"$(SRCROOT)/../Resources/Smart/variants.qpv", '
+        '"$(SRCROOT)/../Resources/Smart/NOTICE", '
+        '"$(SRCROOT)/../Resources/Smart/LCCC-LICENSE", '
+        ");",
         '\t\t\tname = "Stage Offline Lexicon & 8M Model";',
         "\t\t\toutputFileListPaths = ();",
-        '\t\t\toutputPaths = ("$(SRCROOT)/../build/ios-resources/QingPinData/words.bin", );',
+        '\t\t\toutputPaths = ('
+        '"$(SRCROOT)/../build/ios-resources/QingPinData/words.bin", '
+        '"$(SRCROOT)/../build/ios-resources/QingPinData/short.qps", '
+        '"$(SRCROOT)/../build/ios-resources/QingPinData/NOTICE.md", '
+        '"$(SRCROOT)/../build/ios-resources/QingPinData/Smart/lm.qpc", '
+        '"$(SRCROOT)/../build/ios-resources/QingPinData/Smart/LCCC-LICENSE", '
+        ');',
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
         "\t\t\tshellPath = /bin/bash;",
         f'\t\t\tshellScript = "{script_cmd}";',
@@ -455,8 +480,8 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;\n"
         "\t\t\t\tINFOPLIST_FILE = App/Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\");\n"
-        "\t\t\t\tMARKETING_VERSION = 1.2.2;\n"
-        "\t\t\t\tCURRENT_PROJECT_VERSION = 33;\n"
+        "\t\t\t\tMARKETING_VERSION = 1.3.0;\n"
+        "\t\t\t\tCURRENT_PROJECT_VERSION = 34;\n"
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios;\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
     )
@@ -465,8 +490,8 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t\tAPPLICATION_EXTENSION_API_ONLY = YES;\n"
         "\t\t\t\tINFOPLIST_FILE = Keyboard/Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\", \"@executable_path/../../Frameworks\");\n"
-        "\t\t\t\tMARKETING_VERSION = 1.2.2;\n"
-        "\t\t\t\tCURRENT_PROJECT_VERSION = 33;\n"
+        "\t\t\t\tMARKETING_VERSION = 1.3.0;\n"
+        "\t\t\t\tCURRENT_PROJECT_VERSION = 34;\n"
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.keyboard;\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
         "\t\t\t\tSKIP_INSTALL = YES;\n"
@@ -475,8 +500,8 @@ def generate(ios_dir: Path) -> None:
     ui_extra = (
         "\t\t\t\tINFOPLIST_FILE = Tests/UITests-Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\", \"@loader_path/Frameworks\");\n"
-        "\t\t\t\tMARKETING_VERSION = 1.2.2;\n"
-        "\t\t\t\tCURRENT_PROJECT_VERSION = 33;\n"
+        "\t\t\t\tMARKETING_VERSION = 1.3.0;\n"
+        "\t\t\t\tCURRENT_PROJECT_VERSION = 34;\n"
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.uitests;\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
         "\t\t\t\tTEST_TARGET_NAME = QingPin;\n"

@@ -77,7 +77,7 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     if (_labels && _predicting == predicting && _selected == sel &&
         _lastStart == start && _lastTotal == total && _lastExpanded == expanded &&
         NSEqualRects(_lastVisible, visible) && NSEqualRects(_lastCaret, caret) &&
-        ((!_syllableLabel && !syl) || [_syllableLabel isEqualToString:syl]) &&
+        ((_syllableLabel == syl) || (_syllableLabel && syl && [_syllableLabel isEqualToString:syl])) &&
         [_labels isEqualToArray:labels]) {
         if (outChanged) *outChanged = NO;
         return _geometry.frame;

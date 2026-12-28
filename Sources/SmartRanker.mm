@@ -902,22 +902,28 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     // One synchronous waiter. The live panel may request the latest spelling
     // behind a cancelled lookup. All work still runs on a single serial queue.
     BOOL acquired=!dispatch_semaphore_wait(_gate,DISPATCH_TIME_NOW);
-    BOOL late=variants && state.lateRanking!=nil;
+    BOOL late=variants && state!=nil && state.lateRanking!=nil;
     if (!acquired && !late) return items;
     dispatch_time_t deadline=[self rankingDeadline];
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
-    __block NSArray *result=nil;
-    __block BOOL strongContext=NO;
+    struct RankResultSlot {
+        NSArray<Candidate *> *baseline=nil;
+        BOOL baselineStrong=NO;
+        NSArray<Candidate *> *finalItems=nil;
+        BOOL finalStrong=NO;
+    };
+    auto slot=std::make_shared<RankResultSlot>();
 #ifdef QP_NATIVE_ONLY
-    BOOL allowEdits=!state.disableCorrections;
-    auto publish=state.lateRanking;
+    BOOL allowEdits=!state || !state.disableCorrections;
+    void (^publish)(NSArray<Candidate *> *, BOOL) = nil;
+    if (state) publish = state.lateRanking;
     const uint64_t ticket=state ? state->request.load() : 0;
     const auto expires=qp_native::Decode::Clock::now()+std::chrono::milliseconds(60);
     dispatch_semaphore_t ranked=ordinary && variants ? dispatch_semaphore_create(0) : nullptr;
-    __block NSArray *baseline=nil;
 #endif
     dispatch_async(_queue,^{ @autoreleasepool {
         BOOL run=ordinary;
+        BOOL localStrong=NO;
 #ifdef QP_NATIVE_ONLY
         auto net=self->_model.network;
         if (net && state) {
@@ -937,33 +943,36 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         }
 #endif
 #ifdef QP_NATIVE_ONLY
-        result=run ? rerank(self->_fragments,self->_model,context,key,items,&strongContext,self->_channel.get()) : items;
+        NSArray<Candidate *> *localResult=run ? rerank(self->_fragments,self->_model,context,key,items,&localStrong,self->_channel.get()) : items;
 #else
-        result=run ? rerank(self->_fragments,self->_model,context,key,items,&strongContext) : items;
+        NSArray<Candidate *> *localResult=run ? rerank(self->_fragments,self->_model,context,key,items,&localStrong) : items;
 #endif
 #ifdef QP_NATIVE_ONLY
         if (ranked) {
-            baseline=result;
+            slot->baseline=localResult;
+            slot->baselineStrong=localStrong;
             dispatch_semaphore_signal(ranked);
         }
         // Contextual promotions and the spelling switch retain priority.
-        if (net && variants && self->_channel && !strongContext &&
-            (!context.length || result.firstObject==items.firstObject)) {
+        if (net && variants && self->_channel && !localStrong &&
+            (!context.length || localResult.firstObject==items.firstObject)) {
             try {
-                result=qp_variant::rank(*self->_channel,*net,self->_model,self->_fragments,context,key,items,result,
-                                        allowEdits,state ? &state->search : nullptr);
+                localResult=qp_variant::rank(*self->_channel,*net,self->_model,self->_fragments,context,key,items,localResult,
+                                             allowEdits,state ? &state->search : nullptr);
             } catch (const std::exception &) { /* Keep the completed lexical ranking. */ }
         }
         if (net) net->prefix=nullptr;
-        if (late && result!=items && ticket==state->request.load()) {
+        if (late && state && publish && localResult!=items && ticket==state->request.load()) {
             dispatch_async(dispatch_get_main_queue(),^{
                 // The main thread invalidates ticket on a synchronous success,
                 // a new key, selection, cancellation, or client change.
                 if (ticket==state->request.load() && qp_native::Decode::Clock::now()<=expires)
-                    publish(result,strongContext);
+                    publish(localResult,localStrong);
             });
         }
 #endif
+        slot->finalItems=localResult;
+        slot->finalStrong=localStrong;
         if (acquired) dispatch_semaphore_signal(self->_gate);
         dispatch_semaphore_signal(done);
     }});
@@ -971,14 +980,14 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
 #ifdef QP_NATIVE_ONLY
         if (!late) [state cancelPending];
         if (ranked && !dispatch_semaphore_wait(ranked,DISPATCH_TIME_NOW)) {
-            state.strongContext=strongContext;
-            return baseline ?: items;
+            state.strongContext=slot->baselineStrong;
+            return slot->baseline ?: items;
         }
 #endif
         return items;
     }
     if (late) [state cancelPending];
-    state.strongContext=strongContext;
-    return result ?: items;
+    state.strongContext=slot->finalStrong;
+    return slot->finalItems ?: items;
 }
 @end

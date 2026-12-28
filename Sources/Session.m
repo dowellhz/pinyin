@@ -186,9 +186,17 @@ enum { SessionRetiredClients = 8 };
     __weak Session *weakSelf = self;
     dispatch_source_set_event_handler(timer, ^{
         Session *s = weakSelf;
-        if (s && s->_contextStamp == stamp) [s resetContext];
+        if (s && s->_contextStamp == stamp) [s purgeIdleState];
     });
     dispatch_resume(timer);
+}
+
+- (void)purgeIdleState {
+    [self resetContext];
+    _commit = nil;
+    if (!self.hasActiveComposition) {
+        [self breakPhrase];
+    }
 }
 
 - (void)forgetOutput {
@@ -202,6 +210,11 @@ enum { SessionRetiredClients = 8 };
 - (void)resetContext {
     [self forgetOutput];
     [self dismissPrediction];
+}
+- (void)scheduleIdleCleanupIfNeeded {
+    if ((_commit.length || _recent.count || _context.length) && !_contextTimer) {
+        [self scheduleContextExpiry];
+    }
 }
 - (NSString *)context {
     NSTimeInterval limit = _contextIdleTimeout > 0 ? _contextIdleTimeout : 15.0;
@@ -317,6 +330,7 @@ static BOOL containsChineseText(NSString *text) {
     _lastChoice = now;
     _generation = _learning.generation;
     _continued = hasMore;
+    if (!_contextTimer) [self scheduleContextExpiry];
     if (allowPredict && _predictionsEnabled && !hasMore && !_shortcut && _nextLocation!=NSNotFound && chosenWord.length>=2) {
         NSString *next=[_learning predictionAfter:chosenWord application:_application];
         if (!next) {
@@ -357,6 +371,12 @@ static BOOL containsChineseText(NSString *text) {
     _pendingJoinBroken = NO;
     _chosenKey = nil;
     _chosenWord = nil;
+}
+
+- (BOOL)hasPendingLearningForCommit:(BOOL)includeCurrent {
+    if (!_learning || _learning.paused) return NO;
+    if (_pendingChoices.count > 0) return YES;
+    return includeCurrent && _chosenWord.length > 0 && _chosenKey.length > 0;
 }
 
 - (void)flushPendingChoices {
@@ -900,6 +920,7 @@ static BOOL containsChineseText(NSString *text) {
         if (selected && selected.consumed == _raw.length) [self confirmChoice:selected];
         _commit = [text stringByAppendingString:mark];
         [self update:@""];
+        if (!_contextTimer) [self scheduleContextExpiry];
         return YES;
     }
     [self breakPhrase];

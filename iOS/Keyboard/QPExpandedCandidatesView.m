@@ -53,6 +53,27 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     QPSidebarCapButton *_clearBtn;
     NSArray<Candidate *> *_candidates;
     CGFloat _lastWidth;
+    NSInteger _activeTouchCount;
+    NSInteger _pressedTag;
+    Candidate *_pressedCandidate;
+}
+
+- (BOOL)hasActiveCandidateTouch {
+    return _activeTouchCount > 0;
+}
+
+- (void)purgeSensitiveTitles {
+    _activeTouchCount = 0;
+    _pressedTag = NSNotFound;
+    _pressedCandidate = nil;
+    _candidates = @[];
+    for (UIView *sub in _scrollView.subviews) {
+        if ([sub isKindOfClass:UIButton.class]) {
+            [(UIButton *)sub setTitle:@"" forState:UIControlStateNormal];
+        }
+        [sub removeFromSuperview];
+    }
+    _scrollView.contentSize = CGSizeZero;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -198,60 +219,99 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
 }
 
 - (void)rebuildGrid {
-    for (UIView *sub in _scrollView.subviews) [sub removeFromSuperview];
-    CGFloat W = CGRectGetWidth(_scrollView.bounds);
-    if (W < 40 || !_candidates.count) {
-        _scrollView.contentSize = CGSizeZero;
-        return;
-    }
-
-    UIFont *font = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
-    UIFont *primaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightMedium];
-    CGFloat rowH = 43.0;
-    CGFloat unitCol = W / 5.0;
-    NSUInteger curCols = 0;
-    CGFloat y = 0.0;
-
-    for (NSUInteger i = 0; i < _candidates.count; ++i) {
-        NSString *text = _candidates[i].text;
-        CGFloat textW = ceil([text sizeWithAttributes:@{NSFontAttributeName: font}].width) + 20.0;
-        NSUInteger span = MAX(1u, MIN(5u, (NSUInteger)ceil(textW / unitCol)));
-        if (curCols + span > 5) {
-            UIView *rowLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, W, 0.5)];
-            rowLine.backgroundColor = _theme.dividerColor;
-            [_scrollView addSubview:rowLine];
-            y += rowH;
-            curCols = 0;
+    _activeTouchCount = 0;
+    _pressedTag = NSNotFound;
+    _pressedCandidate = nil;
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (UIView *sub in _scrollView.subviews) {
+            if ([sub isKindOfClass:UIButton.class]) {
+                [(UIButton *)sub setTitle:@"" forState:UIControlStateNormal];
+            }
+            [sub removeFromSuperview];
         }
-        CGFloat x = curCols * unitCol;
-        CGFloat cellW = (curCols + span == 5) ? (W - x) : (span * unitCol);
-
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-        btn.frame = CGRectMake(x, y, cellW, rowH);
-        [btn setTitle:text forState:UIControlStateNormal];
-        [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateNormal];
-        [btn setTitleColor:_theme.candidateSecondaryTextColor forState:UIControlStateHighlighted];
-        btn.titleLabel.font = (i == 0) ? primaryFont : font;
-        btn.tag = (NSInteger)i;
-        btn.accessibilityIdentifier = [NSString stringWithFormat:@"exp_cand_%lu", (unsigned long)i];
-        [btn addTarget:self action:@selector(onSelect:) forControlEvents:UIControlEventTouchUpInside];
-        [_scrollView addSubview:btn];
-
-        curCols += span;
-        if (curCols < 5) {
-            UIView *vLine = [[UIView alloc] initWithFrame:CGRectMake(x + cellW - 0.5, y + 10.0, 0.5, rowH - 20.0)];
-            vLine.backgroundColor = _theme.dividerColor;
-            [_scrollView addSubview:vLine];
+        CGFloat W = CGRectGetWidth(_scrollView.bounds);
+        if (W < 40 || !_candidates.count) {
+            _scrollView.contentSize = CGSizeZero;
+            [CATransaction commit];
+            return;
         }
+
+        UIFont *font = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
+        UIFont *primaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightMedium];
+        CGFloat rowH = 43.0;
+        CGFloat unitCol = W / 5.0;
+        NSUInteger curCols = 0;
+        CGFloat y = 0.0;
+
+        for (NSUInteger i = 0; i < _candidates.count; ++i) {
+            NSString *text = _candidates[i].text ?: @"";
+            CGFloat textW = ceil([text sizeWithAttributes:@{NSFontAttributeName: font}].width) + 20.0;
+            NSUInteger span = MAX(1u, MIN(5u, (NSUInteger)ceil(textW / unitCol)));
+            if (curCols + span > 5) {
+                UIView *rowLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, W, 0.5)];
+                rowLine.backgroundColor = _theme.dividerColor;
+                [_scrollView addSubview:rowLine];
+                y += rowH;
+                curCols = 0;
+            }
+            CGFloat x = curCols * unitCol;
+            CGFloat cellW = (curCols + span == 5) ? (W - x) : (span * unitCol);
+
+            UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+            btn.frame = CGRectMake(x, y, cellW, rowH);
+            [btn setTitle:text forState:UIControlStateNormal];
+            [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateNormal];
+            [btn setTitleColor:_theme.candidateSecondaryTextColor forState:UIControlStateHighlighted];
+            btn.titleLabel.font = (i == 0) ? primaryFont : font;
+            btn.tag = (NSInteger)i;
+            btn.accessibilityIdentifier = [NSString stringWithFormat:@"exp_cand_%lu", (unsigned long)i];
+            [btn addTarget:self action:@selector(onTouchDown:) forControlEvents:UIControlEventTouchDown];
+            [btn addTarget:self action:@selector(onTouchCancel:)
+          forControlEvents:(UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+            [btn addTarget:self action:@selector(onSelect:) forControlEvents:UIControlEventTouchUpInside];
+            [_scrollView addSubview:btn];
+
+            curCols += span;
+            if (curCols < 5) {
+                UIView *vLine = [[UIView alloc] initWithFrame:CGRectMake(x + cellW - 0.5, y + 10.0, 0.5, rowH - 20.0)];
+                vLine.backgroundColor = _theme.dividerColor;
+                [_scrollView addSubview:vLine];
+            }
+        }
+        UIView *endLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, W, 0.5)];
+        endLine.backgroundColor = _theme.dividerColor;
+        [_scrollView addSubview:endLine];
+        _scrollView.contentSize = CGSizeMake(W, y + rowH + 6.0);
+        [CATransaction commit];
+    }];
+}
+
+- (void)onTouchDown:(UIButton *)sender {
+    _activeTouchCount++;
+    NSUInteger idx = (NSUInteger)sender.tag;
+    _pressedTag = sender.tag;
+    _pressedCandidate = (idx < _candidates.count) ? _candidates[idx] : nil;
+}
+
+- (void)onTouchCancel:(UIButton *)sender {
+    if (_activeTouchCount > 0) _activeTouchCount--;
+    if (_pressedTag == sender.tag) {
+        _pressedTag = NSNotFound;
+        _pressedCandidate = nil;
     }
-    UIView *endLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, W, 0.5)];
-    endLine.backgroundColor = _theme.dividerColor;
-    [_scrollView addSubview:endLine];
-    _scrollView.contentSize = CGSizeMake(W, y + rowH + 6.0);
 }
 
 - (void)onSelect:(UIButton *)sender {
-    [self.delegate expandedView:self didSelectCandidateAtIndex:(NSUInteger)sender.tag];
+    if (_activeTouchCount > 0) _activeTouchCount--;
+    NSUInteger idx = (NSUInteger)sender.tag;
+    Candidate *locked = (_pressedTag == sender.tag && _pressedCandidate)
+                      ? _pressedCandidate
+                      : ((idx < _candidates.count) ? _candidates[idx] : nil);
+    _pressedTag = NSNotFound;
+    _pressedCandidate = nil;
+    [self.delegate expandedView:self didSelectCandidate:locked atIndex:idx];
 }
 
 - (void)onCollapse {

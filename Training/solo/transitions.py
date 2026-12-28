@@ -6,8 +6,6 @@ import json
 from pathlib import Path
 import struct
 
-import numpy as np
-
 ROOT = Path(__file__).resolve().parents[2]
 WEIGHTS = ROOT / "Training/weights"
 VOCAB = ROOT / "Resources/Smart/vocab.json"
@@ -47,6 +45,7 @@ def schedule():
 
 
 def accumulate(matrix, stream, weight, chunk=2**20):
+    import numpy as np
     size = matrix.shape[0]
     if (not len(stream) or stream[0] != 2 or stream[-1] != 3 or stream.max() >= size
             or chunk < 1 or weight not in (1, 3)):
@@ -59,6 +58,7 @@ def accumulate(matrix, stream, weight, chunk=2**20):
 
 
 def count(root, shards, size):
+    import numpy as np
     total = np.zeros((size, size), dtype="<u4")
     for name, desc in sorted(shards.items()):
         directory = "train" if desc["source"] in ("chat", "web") else "extra/train"
@@ -74,10 +74,12 @@ def count(root, shards, size):
 
 
 def quantize(probability):
+    import numpy as np
     return np.rint(-np.log(probability) * 12).clip(0, 255).astype("u1")
 
 
 def pack(freq, tokens, minimum=500):
+    import numpy as np
     if (freq.shape != (len(tokens), len(tokens)) or freq.dtype != np.dtype("<u4") or
             len(tokens) <= 4 or minimum < 1 or len(set(tokens)) != len(tokens)):
         raise ValueError("Invalid transition matrix or vocabulary")
@@ -120,6 +122,7 @@ def main():
     shards = schedule()
     tokens = json.loads(VOCAB.read_text())["tokens"]
     if args.counts:
+        import numpy as np
         if digest(args.counts) != COUNT_HASH:
             raise ValueError("Count matrix checksum mismatch")
         matrix = np.load(args.counts, mmap_mode="r", allow_pickle=False)

@@ -33,6 +33,66 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     });
 }
 
+#include <string.h>
+
+enum { QPMarkedAnchorWindow = 16 };
+
+// Irreversible rolling hash anchor around the marked insertion point.
+// Stores ZERO host characters or NSStrings in memory and is completely skipped during secure input.
+typedef struct {
+    uint64_t beforeSuffixHashes[QPMarkedAnchorWindow + 1];
+    uint64_t afterPrefixHash;
+    uint64_t activeBeforeHash;
+    uint64_t prevActiveBeforeHash;
+    uint8_t beforeTailCap;
+    uint8_t afterHeadLen;
+    uint8_t activeBeforeLen;
+    uint8_t prevActiveBeforeLen;
+    BOOL valid;
+    BOOL beforeNonEmpty;
+    BOOL afterNonEmpty;
+    BOOL hasPrevActive;
+} QPMarkedAnchorState;
+
+static uint64_t QPFnv1aStepRange(uint64_t h, NSString *s, NSRange range) {
+    for (NSUInteger i = 0; i < range.length; ++i) {
+        h ^= (uint64_t)[s characterAtIndex:range.location + i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void QPCaptureMarkedAnchorOrigin(QPMarkedAnchorState *st, NSString *before, NSString *after) {
+    memset(st, 0, sizeof(*st));
+    st->valid = YES;
+    NSUInteger bLen = before.length;
+    NSUInteger bWin = MIN(bLen, (NSUInteger)QPMarkedAnchorWindow);
+    st->beforeNonEmpty = (bLen > 0);
+    st->beforeTailCap = (uint8_t)bWin;
+    for (NSUInteger k = 0; k <= bWin; ++k) {
+        st->beforeSuffixHashes[k] = QPFnv1aStepRange(14695981039346656037ULL, before, NSMakeRange(bLen - k, k));
+    }
+    NSUInteger aLen = after.length;
+    NSUInteger aWin = MIN(aLen, (NSUInteger)QPMarkedAnchorWindow);
+    st->afterNonEmpty = (aLen > 0);
+    st->afterHeadLen = (uint8_t)aWin;
+    st->afterPrefixHash = QPFnv1aStepRange(14695981039346656037ULL, after, NSMakeRange(0, aWin));
+}
+
+static void QPUpdateMarkedAnchorPending(QPMarkedAnchorState *st, NSString *pending) {
+    if (!st->valid) return;
+    if (st->activeBeforeLen > 0 || st->activeBeforeHash != 0) {
+        st->prevActiveBeforeLen = st->activeBeforeLen;
+        st->prevActiveBeforeHash = st->activeBeforeHash;
+        st->hasPrevActive = YES;
+    }
+    NSUInteger m = pending.length;
+    NSUInteger mWin = MIN(m, (NSUInteger)QPMarkedAnchorWindow);
+    NSUInteger takeOrig = MIN((NSUInteger)st->beforeTailCap, (NSUInteger)QPMarkedAnchorWindow - mWin);
+    st->activeBeforeLen = (uint8_t)(takeOrig + mWin);
+    st->activeBeforeHash = QPFnv1aStepRange(st->beforeSuffixHashes[takeOrig], pending, NSMakeRange(m - mWin, mWin));
+}
+
 @interface KeyboardViewController () <QPKeyGridDelegate, QPCandidateBarDelegate, QPExpandedCandidatesDelegate>
 @end
 
@@ -50,9 +110,7 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     BOOL _englishMode;
     BOOL _hasMarkedText;
     BOOL _proxyReportedMarkedPresence;
-    NSString *_markedOriginBefore;
-    NSString *_markedOriginAfter;
-    NSString *_markedActiveText;
+    QPMarkedAnchorState _markedAnchor;
     NSTimeInterval _lastProxyEditTime;
     NSUInteger _virtualCursor;
     NSTimeInterval _lastSpaceTime;
@@ -88,7 +146,10 @@ static void ensureSharedEngineLoaded(NSBundle *bundle) {
     _session.refreshCandidates = ^(dispatch_block_t apply) {
         dispatch_block_t work = ^{
             KeyboardViewController *vc = weakSelf;
-            if (!vc || vc->_englishMode || vc->_isDisappearing || !vc.view.window || !vc->_session.raw.length) return;
+            UIWindow *win = vc ? (vc.view.window ?: vc.inputView.window) : nil;
+            if (!vc || vc->_englishMode || vc->_isDisappearing || !win || !vc->_session.raw.length) return;
+            if (vc->_candidateBar.hasActiveCandidateTouch || vc->_expandedView.hasActiveCandidateTouch ||
+                vc->_candidateMenuOverlay != nil || [vc isSecureProxy]) return;
             apply();
             [vc refreshCandidateUI];
         };
@@ -191,28 +252,45 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [self refreshCandidateUI];
 }
 
+- (void)clearMarkedAnchors {
+    _proxyReportedMarkedPresence = NO;
+    memset(&_markedAnchor, 0, sizeof(_markedAnchor));
+}
+
+- (void)purgeTransientPrivacyState:(BOOL)scrubCandidateButtons {
+    [self clearMarkedAnchors];
+    _virtualCursor = 0;
+    [_session discardPendingChoices];
+    [_session resetContext];
+    [_session breakPhrase];
+    [_session dismissPrediction];
+    if (scrubCandidateButtons) {
+        [_candidateBar purgeSensitiveTitles];
+        [_expandedView purgeSensitiveTitles];
+    }
+}
+
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     _isDisappearing = YES;
+    _hasCachedSecureProxy = NO;
     [_keyGrid cancelActiveInteractions];
     [self dismissCandidateActionMenu];
     [self collapseThemePicker];
     [self collapseExpandedCandidates];
     [_actionToast removeFromSuperview];
     _actionToast = nil;
-    if (_session.raw.length || _hasMarkedText) {
-        [_session clear];
-        if (_hasMarkedText) {
-            @try {
-                [self markProxyEdited];
-                [self.textDocumentProxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
-                [self.textDocumentProxy unmarkText];
-            } @catch (NSException *e) { (void)e; }
-            _hasMarkedText = NO;
-        }
-        _keyGrid.composing = NO;
-        [self refreshCandidateUI];
+    if (_hasMarkedText) {
+        @try {
+            [self markProxyEdited];
+            [self.textDocumentProxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
+            [self.textDocumentProxy unmarkText];
+        } @catch (NSException *e) { (void)e; }
+        _hasMarkedText = NO;
     }
+    [_session clear];
+    _keyGrid.composing = NO;
+    [self purgeTransientPrivacyState:YES];
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -282,6 +360,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         gSharedRanker.enabled = NO;
     }
     [self collapseThemePicker];
+    if (!_session.raw.length) {
+        [self purgeTransientPrivacyState:YES];
+        [self refreshCandidateUI];
+    }
     [QPKeyboardTheme purgeMemoryCache];
 }
 
@@ -302,6 +384,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     BOOL sec = ([proxy respondsToSelector:@selector(isSecureTextEntry)] && proxy.secureTextEntry);
     _cachedSecureProxy = sec;
     _hasCachedSecureProxy = YES;
+    if (sec) {
+        [self purgeTransientPrivacyState:(!_session.raw.length)];
+    }
     return sec;
 }
 
@@ -396,41 +481,78 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     BOOL docChanged = (docID && _lastDocumentID && ![docID isEqual:_lastDocumentID]);
     if (docID) _lastDocumentID = docID;
 
+    _hasCachedSecureProxy = NO;
+    BOOL secure = [self isSecureProxy];
+
     if (!docChanged && _hasMarkedText && (proxy.hasText || proxy.selectedText.length > 0)) {
         _proxyReportedMarkedPresence = YES;
     }
 
     NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - _lastProxyEditTime;
-    // Ignore asynchronous XPC echoes from the same text field (heavy apps/WKWebView can take 150-350ms).
-    if (!docChanged && elapsed < 0.42) {
-        return;
-    }
     if (!docChanged && _session.raw.length && _hasMarkedText) {
-        NSString *nowBefore = proxy.documentContextBeforeInput ?: @"";
-        NSString *nowAfter = proxy.documentContextAfterInput ?: @"";
-        NSString *origBefore = _markedOriginBefore ?: @"";
-        NSString *origAfter = _markedOriginAfter ?: @"";
-        NSString *withMarkBefore = _markedActiveText.length
-            ? [origBefore stringByAppendingString:_markedActiveText]
-            : origBefore;
-        BOOL sameBefore = [nowBefore isEqualToString:origBefore] || [nowBefore isEqualToString:withMarkBefore];
-        BOOL sameAfter = [nowAfter isEqualToString:origAfter];
-        BOOL nowHasAnyText = proxy.hasText || proxy.selectedText.length > 0 ||
-                             nowBefore.length > 0 || nowAfter.length > 0;
-        BOOL wiped = (_proxyReportedMarkedPresence || origBefore.length > 0 || origAfter.length > 0) && !nowHasAnyText;
-        // Streaming web pages fire textDidChange: while the user pauses mid-pinyin without changing
-        // the focused field's surrounding context; clear button taps or cursor moves alter `wiped` or anchors.
-        if (!wiped && sameBefore && sameAfter) {
+        if (secure) {
+            if (elapsed < 0.42) return;
+        } else if (_markedAnchor.valid) {
+            BOOL keepComposing = NO;
+            @autoreleasepool {
+                NSString *nowBefore = proxy.documentContextBeforeInput ?: @"";
+                NSString *nowAfter = proxy.documentContextAfterInput ?: @"";
+                NSUInteger bLen = nowBefore.length;
+                NSUInteger bWin = MIN(bLen, (NSUInteger)QPMarkedAnchorWindow);
+                uint64_t bHash = QPFnv1aStepRange(14695981039346656037ULL, nowBefore, NSMakeRange(bLen - bWin, bWin));
+                NSUInteger aLen = nowAfter.length;
+                NSUInteger aWin = MIN(aLen, (NSUInteger)QPMarkedAnchorWindow);
+                uint64_t aHash = QPFnv1aStepRange(14695981039346656037ULL, nowAfter, NSMakeRange(0, aWin));
+
+                BOOL sameBefore = (bWin == _markedAnchor.beforeTailCap &&
+                                   bHash == _markedAnchor.beforeSuffixHashes[_markedAnchor.beforeTailCap]) ||
+                                  (bWin == _markedAnchor.activeBeforeLen &&
+                                   bHash == _markedAnchor.activeBeforeHash) ||
+                                  (elapsed < 0.42 && _markedAnchor.hasPrevActive &&
+                                   bWin == _markedAnchor.prevActiveBeforeLen &&
+                                   bHash == _markedAnchor.prevActiveBeforeHash);
+                BOOL sameAfter = (aWin == _markedAnchor.afterHeadLen && aHash == _markedAnchor.afterPrefixHash);
+                BOOL nowHasAnyText = proxy.hasText || proxy.selectedText.length > 0 || bLen > 0 || aLen > 0;
+                BOOL wiped = (_proxyReportedMarkedPresence || _markedAnchor.beforeNonEmpty || _markedAnchor.afterNonEmpty) &&
+                             !nowHasAnyText;
+                // Preserve composition across XPC echoes and streaming web DOM updates when surrounding
+                // anchors remain intact, while immediately catching 100ms/500ms Clear (x) taps & cursor jumps.
+                keepComposing = (!wiped && sameBefore && sameAfter);
+            }
+            if (keepComposing) {
+                return;
+            }
+        } else if (elapsed < 0.42) {
+            return;
+        }
+    } else if (!docChanged && !_session.raw.length && elapsed < 0.42) {
+        if (!secure && (_virtualCursor > 0 || _session.context.length > 0 || _session.predicting)) {
+            BOOL keepPostCommitState = NO;
+            @autoreleasepool {
+                NSString *nowBefore = proxy.documentContextBeforeInput ?: @"";
+                NSString *nowAfter = proxy.documentContextAfterInput ?: @"";
+                BOOL hasAny = proxy.hasText || proxy.selectedText.length > 0 ||
+                              nowBefore.length > 0 || nowAfter.length > 0;
+                if (hasAny) {
+                    NSString *ctx = _session.context;
+                    if (!ctx.length) {
+                        keepPostCommitState = YES;
+                    } else if (nowBefore.length > 0) {
+                        NSUInteger checkLen = MIN(nowBefore.length, ctx.length);
+                        NSString *tail = [nowBefore substringFromIndex:nowBefore.length - checkLen];
+                        keepPostCommitState = [ctx hasSuffix:tail];
+                    }
+                }
+            }
+            if (keepPostCommitState) return;
+        } else {
             return;
         }
     }
+
     // External cursor jump, field wipe, or field switch: close any active composition cleanly before reset.
-    _hasCachedSecureProxy = NO;
     _virtualCursor = 0;
-    _proxyReportedMarkedPresence = NO;
-    _markedOriginBefore = nil;
-    _markedOriginAfter = nil;
-    _markedActiveText = nil;
+    [self clearMarkedAnchors];
     if (_hasMarkedText) {
         if (!docChanged) {
             @try {
@@ -488,43 +610,69 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     return pre;
 }
 
-- (void)commitTextToProxy:(NSString *)text {
-    if (!text.length) return;
+- (BOOL)commitTextToProxy:(NSString *)text {
+    if (!text.length) return NO;
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
-    if (!proxy) return;
+    if (!proxy) return NO;
+    NSUUID *beforeDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
     [self markProxyEdited];
     if (_hasMarkedText) {
         // Confirm active IME composition via setMarkedText + unmarkText (W3C/WebKit confirmComposition / compositionend).
-        // Calling insertText directly while markedText is open leaves WKWebView contenteditable editors (e.g. ChatGPT
-        // ProseMirror in Chrome/Safari) stuck in composing=true and triggers DOM reconciliation hangs!
+        // Separate the two RPCs so an exception from unmarkText NEVER triggers a duplicate insertText: fallback,
+        // and report uncertain outcome (`NO`) if unmarkText throws so callers do not learn or append remaining tails!
         @try {
             [proxy setMarkedText:text selectedRange:NSMakeRange(text.length, 0)];
+        } @catch (NSException *e) {
+            (void)e;
+            _hasMarkedText = NO;
+            [self clearMarkedAnchors];
+            return NO;
+        }
+        _hasMarkedText = NO;
+        [self clearMarkedAnchors];
+        @try {
             [proxy unmarkText];
         } @catch (NSException *e) {
             (void)e;
-            [proxy insertText:text];
+            return NO;
         }
-        _hasMarkedText = NO;
-        _proxyReportedMarkedPresence = NO;
-        _markedOriginBefore = nil;
-        _markedOriginAfter = nil;
-        _markedActiveText = nil;
     } else {
-        [proxy insertText:text];
+        @try {
+            [proxy insertText:text];
+        } @catch (NSException *e) {
+            (void)e;
+            return NO;
+        }
     }
+    NSUUID *afterDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
+    if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) {
+        return NO;
+    }
+    return YES;
 }
 
 - (void)deliverSessionToProxy {
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if (!proxy) return;
+    NSUUID *initialDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
     NSString *commit = _session.commit;
     NSString *pending = [self formattedInlinePreedit];
     BOOL secure = [self isSecureProxy];
 
     [self markProxyEdited];
     if (commit.length) {
-        [self commitTextToProxy:commit];
-
+        BOOL committed = [self commitTextToProxy:commit];
+        secure = secure || [self isSecureProxy];
+        if (!committed) {
+            _virtualCursor = 0;
+            _hasMarkedText = NO;
+            [self clearMarkedAnchors];
+            [_session clear];
+            _keyGrid.composing = NO;
+            [self collapseExpandedCandidates];
+            [self refreshCandidateUI];
+            return;
+        }
         NSUInteger startLoc = _virtualCursor;
         _virtualCursor += commit.length;
         if (!secure && gSharedRanker.enabled) {
@@ -535,34 +683,55 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         if (!secure && gSharedLearning && !gSharedLearning.paused) {
             [_session confirmedAt:startLoc];
         } else {
+            [_session discardPendingChoices];
             [_session breakPhrase];
         }
+        [_session scheduleIdleCleanupIfNeeded];
+    }
+
+    NSUUID *nowDoc = [proxy respondsToSelector:@selector(documentIdentifier)] ? proxy.documentIdentifier : nil;
+    if (initialDoc && nowDoc && ![initialDoc isEqual:nowDoc]) {
+        _virtualCursor = 0;
+        _hasMarkedText = NO;
+        [self clearMarkedAnchors];
+        [_session clear];
+        _keyGrid.composing = NO;
+        [self collapseExpandedCandidates];
+        [self refreshCandidateUI];
+        return;
     }
 
     if (pending.length) {
-        if (!_hasMarkedText) {
-            _markedOriginBefore = [(proxy.documentContextBeforeInput ?: @"") copy];
-            _markedOriginAfter = [(proxy.documentContextAfterInput ?: @"") copy];
-            _proxyReportedMarkedPresence = NO;
+        if (!secure) {
+            if (!_hasMarkedText) {
+                @autoreleasepool {
+                    QPCaptureMarkedAnchorOrigin(&_markedAnchor,
+                                                proxy.documentContextBeforeInput ?: @"",
+                                                proxy.documentContextAfterInput ?: @"");
+                }
+                _proxyReportedMarkedPresence = NO;
+            }
+            QPUpdateMarkedAnchorPending(&_markedAnchor, pending);
+        } else {
+            [self clearMarkedAnchors];
         }
-        _markedActiveText = [pending copy];
         @try {
             [proxy setMarkedText:pending selectedRange:NSMakeRange(pending.length, 0)];
             _hasMarkedText = YES;
             if (proxy.hasText || proxy.selectedText.length > 0) {
                 _proxyReportedMarkedPresence = YES;
             }
-        } @catch (NSException *e) { (void)e; }
+        } @catch (NSException *e) {
+            (void)e;
+            [self clearMarkedAnchors];
+        }
     } else if (_hasMarkedText) {
         @try {
             [proxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
             [proxy unmarkText];
         } @catch (NSException *e) { (void)e; }
         _hasMarkedText = NO;
-        _proxyReportedMarkedPresence = NO;
-        _markedOriginBefore = nil;
-        _markedOriginAfter = nil;
-        _markedActiveText = nil;
+        [self clearMarkedAnchors];
     }
 
     _keyGrid.composing = (_session.raw.length > 0);
@@ -667,6 +836,12 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)verifyContextContinuity {
     if (_session.raw.length || !_session.context.length) return;
+    if ([self isSecureProxy]) {
+        _virtualCursor = 0;
+        [_session resetContext];
+        [_session breakPhrase];
+        return;
+    }
     NSString *before = self.textDocumentProxy.documentContextBeforeInput;
     if (!before.length) {
         _virtualCursor = 0;
@@ -919,24 +1094,55 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 #pragma mark - QPCandidateBarDelegate & QPExpandedCandidatesDelegate
 
-- (void)candidateBar:(QPCandidateBarView *)bar didSelectCandidateAtIndex:(NSUInteger)index {
+- (NSInteger)resolvedSessionIndexForCandidate:(nullable Candidate *)expected fallbackIndex:(NSUInteger)index {
+    NSArray<Candidate *> *items = _session.items;
+    if (!items.count) return NSNotFound;
+    if (!expected) return (index < items.count) ? (NSInteger)index : NSNotFound;
+    if (index < items.count) {
+        Candidate *cur = items[index];
+        if ([cur.text isEqualToString:expected.text] && cur.consumed == expected.consumed) {
+            return (NSInteger)index;
+        }
+    }
+    for (NSUInteger i = 0; i < items.count; ++i) {
+        Candidate *cur = items[i];
+        if ([cur.text isEqualToString:expected.text] && cur.consumed == expected.consumed) {
+            return (NSInteger)i;
+        }
+    }
+    return NSNotFound;
+}
+
+- (void)candidateBar:(QPCandidateBarView *)bar
+  didSelectCandidate:(nullable Candidate *)candidate
+             atIndex:(NSUInteger)index {
     (void)bar;
-    [self selectCandidateAtIndex:index];
+    [self selectCandidate:candidate atIndex:index];
 }
 
-- (void)expandedView:(QPExpandedCandidatesView *)view didSelectCandidateAtIndex:(NSUInteger)index {
+- (void)expandedView:(QPExpandedCandidatesView *)view
+  didSelectCandidate:(nullable Candidate *)candidate
+             atIndex:(NSUInteger)index {
     (void)view;
-    [self selectCandidateAtIndex:index];
+    [self selectCandidate:candidate atIndex:index];
 }
 
-- (void)selectCandidateAtIndex:(NSUInteger)index {
+- (void)selectCandidate:(nullable Candidate *)expected atIndex:(NSUInteger)index {
     [UIDevice.currentDevice playInputClick];
-    if ([_session choose:(NSInteger)index]) {
-        [self deliverSessionToProxy];
+    if (_session.items.count) {
+        NSInteger resolved = [self resolvedSessionIndexForCandidate:expected fallbackIndex:index];
+        if (resolved == NSNotFound) return;
+        if ([_session choose:resolved]) {
+            [self deliverSessionToProxy];
+        }
         return;
     }
-    if (_session.raw.length && !_session.items.count && index == 0) {
-        [self commitRawPreedit];
+    if (_session.raw.length && index == 0) {
+        NSString *literal = [_session.raw hasPrefix:@";xm"] ? [_session.raw substringFromIndex:3] : _session.raw;
+        if (!literal.length) literal = _session.preedit;
+        if (!expected || [expected.text isEqualToString:literal]) {
+            [self commitRawPreedit];
+        }
     }
 }
 
@@ -977,7 +1183,7 @@ static void QPDrawMiniKeyboardKey(QPKeyboardTheme *theme,
                                   BOOL isFunction,
                                   BOOL isSelect,
                                   BOOL isConfirm) {
-    UIColor *fg = theme.keyTextColor;
+    UIColor *fg = nil;
     if (theme.isTextured) {
         UIImage *img = nil;
         BOOL aspectFit = NO;
@@ -1336,11 +1542,15 @@ static UIImage *QPRenderMiniFullKeyboardPreview(NSString *identifier, BOOL dark)
     _candidateMenuOverlay = nil;
 }
 
-- (void)candidateBar:(QPCandidateBarView *)bar didLongPressCandidateAtIndex:(NSUInteger)index sourceView:(UIView *)view {
+- (void)candidateBar:(QPCandidateBarView *)bar
+didLongPressCandidate:(nullable Candidate *)candidate
+             atIndex:(NSUInteger)index
+          sourceView:(UIView *)view {
     (void)bar;
-    if (index >= _session.items.count || ![_session canManage:(NSInteger)index]) return;
+    NSInteger resolved = [self resolvedSessionIndexForCandidate:candidate fallbackIndex:index];
+    if (resolved == NSNotFound || ![_session canManage:resolved]) return;
     [self dismissCandidateActionMenu];
-    _managedCandidateIndex = index;
+    _managedCandidateIndex = (NSUInteger)resolved;
 
     if (QPSharedConfig.hapticsEnabled) {
         if (!_hapticLight) _hapticLight = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];

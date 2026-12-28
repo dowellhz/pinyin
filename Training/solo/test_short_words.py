@@ -1,4 +1,5 @@
 """Small deterministic tests for the offline short-word compiler."""
+import importlib.util
 import json
 from pathlib import Path
 import struct
@@ -16,6 +17,7 @@ class ShortWordTests(unittest.TestCase):
                               "西安\txi 1\t99\n很长的句子\then chang de ju zi\t100\n")
             self.assertEqual(sw.readings([source]), {("西安", ("xi", "an")): 9})
 
+    @unittest.skipIf(importlib.util.find_spec("ahocorasick") is None, "requires ahocorasick")
     def test_all_occurrences_no_match_across_breaks(self):
         tokens = ["<pad>", "<unk>", "<bos>", "<eos>", "天", "气", "好"]
         trie = sw.matcher(["天天", "天气", "天天气", "天气好", "好天", "气温"], tokens)
@@ -32,6 +34,7 @@ class ShortWordTests(unittest.TestCase):
         self.assertEqual(parts, {"天气好": 2, "今天": 1, "下雨": 1})
         self.assertNotIn("好", words)
 
+    @unittest.skipIf(importlib.util.find_spec("pypinyin") is None, "requires pypinyin")
     def test_supplements_only_fill_gaps(self):
         lexicon = {
             ("天气", ("tian", "qi")): 20, ("天气好", ("tian", "qi", "hao")): 2,

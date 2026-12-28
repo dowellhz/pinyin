@@ -3,10 +3,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
 python3 -m unittest discover -s Tests
+python3 -m unittest Training.solo.test_short_words Training.solo.test_short_eval
 clang -std=c11 -ISources -O2 -Wall -Wextra -Werror Tests/ShortEdits.c -o build/short-edits-tests
 build/short-edits-tests Resources/short.qps
 db=build/QingPin.app/Contents/Resources/words.bin
-if [[ ! -s "$db" || ! -f build/SmartRanker.o ]] || ! python3 Tools/smart.py --check-bundle build/QingPin.app; then ./build.sh; fi
+need_build=0
+if [[ ! -s "$db" || ! -f build/SmartRanker.o ]] || ! python3 Tools/smart.py --check-bundle build/QingPin.app; then
+    need_build=1
+else
+    for src in Data/*.tsv Data/NOTICE.md Data/*-LICENSE Tools/lexicon.py; do
+        if [[ "$src" -nt "$db" ]]; then need_build=1; break; fi
+    done
+fi
+if (( need_build )); then ./build.sh; fi
 # A local build can have a custom dictionary. Refresh only the test object
 # when the shared ranker interface or implementation has changed since then.
 ranker=build/SmartRanker.o

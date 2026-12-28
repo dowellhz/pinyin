@@ -29,8 +29,16 @@ static BOOL isPureChineseText(NSString *text) {
     return YES;
 }
 
+static void retractClientMark(id<IMKTextInput> client) {
+    if (!client) return;
+    @try {
+        [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:current];
+    } @catch (NSException *exception) {}
+}
+
 static void cleanAfterAbort(Session *session, id<IMKTextInput> client) {
     if (!session.clientActive || [session matchesBoundClient:client]) {
+        [session discardPendingChoices];
         [session clear];
         [session resetClientState];
     }
@@ -104,18 +112,28 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
     if (outRect) *outRect = NSZeroRect;
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) return NO;
     const NSUInteger gen = self.clientGeneration;
+    const BOOL hadMarkOnClient = [self ownsMarkInClient:client];
     self.deliveringClient = YES;
     NSRect caret = NSZeroRect;
     @try {
-        [client attributesForCharacterIndex:0 lineHeightRectangle:&caret];
-    } @catch (NSException *exception) {
-        caret = NSZeroRect;
+        @try {
+            [client attributesForCharacterIndex:0 lineHeightRectangle:&caret];
+        } @catch (NSException *exception) {
+            caret = NSZeroRect;
+        }
+        if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
+            cleanAfterAbort(self, client);
+            return NO;
+        }
+        if (isSecureInputActive()) {
+            [self discardPendingChoices];
+            [self clear];
+            [self resetClientState];
+            if (hadMarkOnClient) retractClientMark(client);
+            return NO;
+        }
     } @finally {
         self.deliveringClient = NO;
-    }
-    if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
-        cleanAfterAbort(self, client);
-        return NO;
     }
     if (outRect) *outRect = caret;
     return YES;
@@ -191,9 +209,7 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
                 [self discardPendingChoices];
                 [self clear];
                 [self resetClientState];
-                @try {
-                    [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:current];
-                } @catch (NSException *exception) {}
+                retractClientMark(client);
                 return NO;
             }
             // Partial preedit is not yet committed to the host document: keep `self.context`
@@ -261,7 +277,7 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
             learn = commit.length && flushLearn;
             smart = fullCommit.length && self.ranker.enabled && !secure;
             applyCommittedContext(self, client, fullCommit, fullLocation, postCursor, smart);
-            if (flushLearn) {
+            if (flushLearn && [self hasPendingLearningForCommit:learn]) {
                 BOOL persisted = [self.learning performBatch:^{
                     [self flushPendingChoices];
                     if (learn) [self confirmedAt:segLocation];
@@ -277,6 +293,7 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
                 [self breakPhrase];
             }
             [self resetClientState];
+            [self scheduleIdleCleanupIfNeeded];
             return YES;
         }
 
@@ -307,9 +324,7 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
                 [self discardPendingChoices];
                 [self clear];
                 [self resetClientState];
-                @try {
-                    [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:current];
-                } @catch (NSException *exception) {}
+                retractClientMark(client);
                 return NO;
             }
             self.clientMarked = YES;

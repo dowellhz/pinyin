@@ -3,17 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 
-# 1. Stage offline dictionary & 8M INT8 model resources for the iOS Keyboard Extension.
-res="$root/build/ios-resources/QingPinData"
-mkdir -p "$res/Smart" "$root/build/ios-tools"
-python3 "$root/Tools/lexicon.py" "$res/words.next"
-mv "$res/words.next" "$res/words.bin"
-cp "$root/Resources/short.qps" "$root/Resources/pairs.qpl" "$root/Resources/name-scores.json" "$res/"
-cp "$root/Resources/Smart/lm.qpc" "$root/Resources/Smart/model.json" \
-   "$root/Resources/Smart/vocab.json" "$root/Resources/Smart/variants.qpv" \
-   "$root/Resources/Smart/NOTICE" "$res/Smart/"
-rm -rf "$res/Themes"
-cp -R "$root/iOS/Themes" "$res/Themes"
+# 1. Stage offline dictionary, 8M INT8 model & license attributions for the iOS Keyboard Extension.
+mkdir -p "$root/build/ios-tools"
+bash "$root/iOS/stage_resources.sh"
 
 # 2. Render full-bleed 1024x1024 iOS AppIcon asset catalog using CoreGraphics.
 iconset="$root/iOS/App/Assets.xcassets/AppIcon.appiconset"
@@ -116,8 +108,14 @@ xcodebuild -project "$root/iOS/QingPinIOS.xcodeproj" \
 sim_app="$derived/Build/Products/Release-iphonesimulator/QingPin.app"
 dev_app="$derived/Build/Products/Release-iphoneos/QingPin.app"
 test -s "$sim_app/PlugIns/QingPinKeyboard.appex/QingPinData/words.bin"
+test -s "$sim_app/PlugIns/QingPinKeyboard.appex/QingPinData/NOTICE.md"
+test -s "$sim_app/PlugIns/QingPinKeyboard.appex/QingPinData/THUOCL-LICENSE"
 test -s "$sim_app/PlugIns/QingPinKeyboard.appex/QingPinData/Smart/lm.qpc"
+test -s "$sim_app/PlugIns/QingPinKeyboard.appex/QingPinData/Smart/LCCC-LICENSE"
 test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/words.bin"
+test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/NOTICE.md"
+test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/THUOCL-LICENSE"
 test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/Smart/lm.qpc"
+test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/Smart/LCCC-LICENSE"
 echo "iOS Simulator app: $sim_app ($(du -sh "$sim_app" | cut -f1))"
 echo "iOS Device app:    $dev_app ($(du -sh "$dev_app" | cut -f1))"
