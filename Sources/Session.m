@@ -75,6 +75,10 @@ enum { SessionRetiredClients = 8 };
     NSTimeInterval _contextIdleTimeout;
     uint64_t _contextStamp;
     dispatch_source_t _contextTimer;
+    NSString *_unresolvedMarkText;
+    NSTimeInterval _unresolvedMarkTime;
+    uint64_t _unresolvedMarkStamp;
+    dispatch_source_t _unresolvedMarkTimer;
     // In character mode the original input stays intact until the final pick.
     NSArray<NSString *> *_parts;
     NSArray<NSArray<Candidate *> *> *_lists;
@@ -107,6 +111,10 @@ enum { SessionRetiredClients = 8 };
     if (_contextTimer) {
         dispatch_source_cancel(_contextTimer);
         _contextTimer = nil;
+    }
+    if (_unresolvedMarkTimer) {
+        dispatch_source_cancel(_unresolvedMarkTimer);
+        _unresolvedMarkTimer = nil;
     }
 }
 - (void)rememberRetiredPointer:(const void *)ptr {
@@ -156,6 +164,45 @@ enum { SessionRetiredClients = 8 };
 - (BOOL)ownsMarkInClient:(id)client {
     return client && _clientMarked && _markedClient != NULL && _markedClient == (__bridge const void *)client;
 }
+- (void)cancelUnresolvedMarkTimer {
+    ++_unresolvedMarkStamp;
+    if (_unresolvedMarkTimer) {
+        dispatch_source_cancel(_unresolvedMarkTimer);
+        _unresolvedMarkTimer = nil;
+    }
+}
+- (void)scheduleUnresolvedMarkExpiry {
+    [self cancelUnresolvedMarkTimer];
+    NSTimeInterval timeout = _contextIdleTimeout > 0 ? _contextIdleTimeout : 15.0;
+    uint64_t stamp = _unresolvedMarkStamp;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!timer) return;
+    _unresolvedMarkTimer = timer;
+    int64_t delayNs = (int64_t)(timeout * (double)NSEC_PER_SEC);
+    uint64_t leewayNs = delayNs > (int64_t)(200 * NSEC_PER_MSEC) ? 50 * NSEC_PER_MSEC : 2 * NSEC_PER_MSEC;
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, delayNs), DISPATCH_TIME_FOREVER, leewayNs);
+    __weak Session *weakSelf = self;
+    dispatch_source_set_event_handler(timer, ^{
+        Session *s = weakSelf;
+        if (s && s->_unresolvedMarkStamp == stamp) {
+            [s clearUnresolvedMark];
+        }
+    });
+    dispatch_resume(timer);
+}
+- (BOOL)expireUnresolvedMarkIfNeeded {
+    if (!_unresolvedMarkClient && !_unresolvedMarkText) return NO;
+    NSTimeInterval limit = _contextIdleTimeout > 0 ? _contextIdleTimeout : 15.0;
+    if (_unresolvedMarkTime <= 0 || NSProcessInfo.processInfo.systemUptime - _unresolvedMarkTime > limit) {
+        [self clearUnresolvedMark];
+        return YES;
+    }
+    return NO;
+}
+- (NSString *)unresolvedMarkText {
+    [self expireUnresolvedMarkIfNeeded];
+    return _unresolvedMarkText;
+}
 - (void)recordUnresolvedMarkForClient:(id)client
                                  text:(NSString *)text
                              location:(NSUInteger)location
@@ -170,19 +217,23 @@ enum { SessionRetiredClients = 8 };
     _unresolvedMarkFallbackCursor = fallbackCursor;
     _unresolvedMarkFallbackLen = fallbackLen;
     _unresolvedMarkRangeSupported = rangeSupported;
-    if (!_contextTimer) [self scheduleContextExpiry];
+    _unresolvedMarkTime = NSProcessInfo.processInfo.systemUptime;
+    [self scheduleUnresolvedMarkExpiry];
 }
 - (BOOL)hasUnresolvedMarkForClient:(id)client {
+    [self expireUnresolvedMarkIfNeeded];
     return client && _unresolvedMarkClient != NULL &&
            _unresolvedMarkClient == (__bridge const void *)client && _unresolvedMarkText.length > 0;
 }
 - (void)clearUnresolvedMark {
+    [self cancelUnresolvedMarkTimer];
     _unresolvedMarkClient = NULL;
     _unresolvedMarkText = nil;
     _unresolvedMarkLocation = NSNotFound;
     _unresolvedMarkFallbackCursor = NSNotFound;
     _unresolvedMarkFallbackLen = 0;
     _unresolvedMarkRangeSupported = NO;
+    _unresolvedMarkTime = 0;
 }
 - (void)invalidateClientSession {
     if (_boundClient) [self rememberRetiredPointer:_boundClient];
@@ -1104,7 +1155,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
             NSString *seg = [_raw hasPrefix:@";"] ? self.preedit : (fullPinyin ? item.text : fallbackRaw);
             BOOL chineseSeg = fullPinyin && containsChineseText(seg);
             if (effPrefixLen + seg.length > MaxInlinePrefix) {
-                if (!chineseSeg || c == '\'') {
+                if (!_commitPaused && (!chineseSeg || c == '\'')) {
                     // Flush raw/non-Chinese run (plus current key) in one insertText: with empty pending,
                     // preserving 100% of characters while keeping at most 1 host mutation per keystroke.
                     _commit = _commit.length ? [[_commit stringByAppendingString:seg] stringByAppendingString:tail]

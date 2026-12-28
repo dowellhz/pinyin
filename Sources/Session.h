@@ -69,6 +69,7 @@ enum { MaxInlinePrefix = 128 };
 #endif
 @property(nonatomic) BOOL clientMarked;
 @property(nonatomic) BOOL deliveringClient;
+@property(nonatomic) BOOL commitPaused;
 @property(nonatomic, readonly) BOOL clientActive;
 @property(nonatomic, readonly) NSUInteger clientGeneration;
 @property(nonatomic, readonly) BOOL hasActiveComposition;

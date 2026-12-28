@@ -767,12 +767,25 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     if (!context.length && !list.firstObject.corrected && !list.firstObject.composedInitials &&
         (list.firstObject.text.length==3 || list.firstObject.text.length==4) &&
         [key rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"aeiouv"]].location!=NSNotFound) {
+        BOOL hasHomophone=NO;
         for (NSUInteger i=1; i<list.count; ++i) {
             Candidate *c=list[i];
             if (!c.corrected && !c.personalName && !c.composedInitials && c.consumed==key.length &&
                 c.text.length==list.firstObject.text.length && (!c.sentencePrefixLength || c.shortFullWord)) {
-                return rankSentences(engine,model,context,key,list);
+                hasHomophone=YES;
+                break;
             }
+        }
+        if (hasHomophone) {
+            NSArray<NSString *> *syls=[engine syllables:key];
+            BOOL fullSyls=(syls.count>=list.firstObject.text.length);
+            for (NSString *sy in syls) {
+                if (sy.length==1 && ![sy isEqual:@"a"] && ![sy isEqual:@"e"] && ![sy isEqual:@"o"]) {
+                    fullSyls=NO;
+                    break;
+                }
+            }
+            if (fullSyls) return rankSentences(engine,model,context,key,list);
         }
     }
     NSString *first=list.firstObject.text;
@@ -984,27 +997,50 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         ordinary=items.count>=2 && items.firstObject.consumed==key.length && han(items.firstObject.text);
         if (!items.firstObject.sentencePrefixLength) {
             BOOL twoCharCorrectedModern = NO;
+            BOOL threeFourHomophoneModern = NO;
 #ifdef QP_NATIVE_ONLY
             twoCharCorrectedModern = !context.length && items.firstObject.corrected &&
                                      items.firstObject.text.length == 2 &&
                                      !items.firstObject.personalName && !items.firstObject.composedInitials &&
                                      key.length >= 3 && key.length <= 12;
+            if (!context.length && !items.firstObject.corrected && !items.firstObject.personalName &&
+                !items.firstObject.composedInitials &&
+                (items.firstObject.text.length == 3 || items.firstObject.text.length == 4) &&
+                key.length >= 5 && key.length <= 24) {
+                for (NSUInteger i = 1; i < items.count; ++i) {
+                    Candidate *c = items[i];
+                    if (!c.corrected && !c.personalName && !c.composedInitials && c.consumed == key.length &&
+                        c.text.length == items.firstObject.text.length && (!c.sentencePrefixLength || c.shortFullWord)) {
+                        threeFourHomophoneModern = YES;
+                        break;
+                    }
+                }
+            }
 #endif
-            // With no context, only equal-length initial sequences (or a corrected 2-char check) reach
-            // the scorer below. A full direct word already has its lexical rank.
-            if (key.length>24 || (!context.length && !twoCharCorrectedModern &&
+            // With no context, only equal-length initial sequences (or a corrected 2-char / 3-4 char homophone check)
+            // reach the scorer below. A single uncontested direct word already has its lexical rank.
+            if (key.length>(context.length ? 32u : 24u) || (!context.length && !twoCharCorrectedModern && !threeFourHomophoneModern &&
                 (key.length<4 || key.length>8 || items.firstObject.text.length!=key.length ||
                  items.firstObject.personalName))) ordinary=NO;
         }
         BOOL interiorShortAscii = NO;
+        BOOL hasCorrected16 = NO;
 #ifdef QP_NATIVE_ONLY
         interiorShortAscii = items.firstObject.consumed==key.length && !items.firstObject.rawLetters &&
                              qp_variant::hasAccidentalInteriorAscii(items.firstObject.text);
+        if (items.firstObject.text.length > 10 && items.firstObject.text.length <= 16 && han(items.firstObject.text)) {
+            for (Candidate *c in items) {
+                if (c.corrected && c.consumed == key.length && c.text.length <= 16 && han(c.text)) {
+                    hasCorrected16 = YES;
+                    break;
+                }
+            }
+        }
 #endif
         variants=self.supportsVariants && key.length>=3 && key.length<=42 &&
             !items.firstObject.personalName && (items.firstObject.consumed!=key.length ||
             items.firstObject.rawLetters || interiorShortAscii ||
-            (items.firstObject.text.length<=10 && han(items.firstObject.text)));
+            ((items.firstObject.text.length<=10 || hasCorrected16) && han(items.firstObject.text)));
     }
     if (!self.ready || (!ordinary && !variants) || (!t9 && key.length>MaxInput) ||
         (!t9 && [key rangeOfCharacterFromSet:NSCharacterSet.lowercaseLetterCharacterSet.invertedSet].location!=NSNotFound))

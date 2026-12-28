@@ -163,6 +163,71 @@ inline double repairEvidence(EditKind k, bool parseable) {
     }
 }
 
+inline bool matchTwoClassicPhonetic(const Key &key, NSString *word, const Readings &index,
+                                    Engine *literal, int *outLexCost) {
+    if (!word || word.length < 3 || word.length > 16) return false;
+    const char *raw = key.c_str();
+    const size_t n = key.size();
+    struct OneStep { Key sp; size_t pos; };
+    std::vector<OneStep> ones;
+    ones.reserve(12);
+    char b1[MaxInput + 2];
+    auto tryMatch = [&](const char *s, size_t len, bool checkNow) -> bool {
+        if (len < 3 || len > MaxInput || !index.canParse(s, len)) return false;
+        Key k(s, len);
+        if (checkNow && index.matches(word, k, false)) {
+            const int c = [literal fullPathCost:k.c_str() length:int(len)];
+            if (c != INT_MAX) {
+                if (outLexCost) *outLexCost = c;
+                return true;
+            }
+        }
+        return false;
+    };
+    for (size_t i = 0; i < n; ++i) {
+        if (!isPhoneticInsertOrDelete(raw, n, i, raw[i], false)) continue;
+        std::memcpy(b1, raw, i);
+        std::memcpy(b1 + i, raw + i + 1, n - i - 1);
+        if (tryMatch(b1, n - 1, true)) return true;
+        if (n - 1 >= 3) ones.push_back({Key(b1, n - 1), i});
+    }
+    if (n + 1 <= MaxInput) {
+        for (size_t i = 0; i <= n; ++i) {
+            for (char c : {'h', 'g'}) {
+                if (!isPhoneticInsertOrDelete(raw, n, i, c, true)) continue;
+                std::memcpy(b1, raw, i);
+                b1[i] = c;
+                std::memcpy(b1 + i + 1, raw + i, n - i);
+                if (tryMatch(b1, n + 1, true)) return true;
+                ones.push_back({Key(b1, n + 1), i + 1});
+            }
+        }
+    }
+    char b2[MaxInput + 2];
+    for (const auto &st : ones) {
+        const char *s1 = st.sp.c_str();
+        const size_t n1 = st.sp.size();
+        for (size_t j = st.pos; j < n1; ++j) {
+            if (!isPhoneticInsertOrDelete(s1, n1, j, s1[j], false)) continue;
+            std::memcpy(b2, s1, j);
+            std::memcpy(b2 + j, s1 + j + 1, n1 - j - 1);
+            if (tryMatch(b2, n1 - 1, true)) return true;
+        }
+        if (n1 + 1 <= MaxInput) {
+            for (size_t j = st.pos; j <= n1; ++j) {
+                for (char c : {'h', 'g'}) {
+                    if (!isPhoneticInsertOrDelete(s1, n1, j, c, true)) continue;
+                    std::memcpy(b2, s1, j);
+                    b2[j] = c;
+                    std::memcpy(b2 + j + 1, s1 + j, n1 - j);
+                    if (tryMatch(b2, n1 + 1, true)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings &index,
                                                   Engine *literal, bool parseable,
                                                   uint64_t leftMask, uint64_t rightMask,
@@ -282,22 +347,30 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
         }
     }
 
-    if (rawCands.empty()) return {};
-    std::sort(rawCands.begin(), rawCands.end(), [](const RawRepair &a, const RawRepair &b) {
-        if (a.spelling != b.spelling) return a.spelling < b.spelling;
-        if (int(a.kind) != int(b.kind)) return int(a.kind) < int(b.kind);
-        return a.qBonus > b.qBonus;
-    });
-    rawCands.erase(std::unique(rawCands.begin(), rawCands.end(), [](const RawRepair &a, const RawRepair &b) {
-        return a.spelling == b.spelling;
-    }), rawCands.end());
+    if (!rawCands.empty()) {
+        std::sort(rawCands.begin(), rawCands.end(), [](const RawRepair &a, const RawRepair &b) {
+            if (a.spelling != b.spelling) return a.spelling < b.spelling;
+            if (int(a.kind) != int(b.kind)) return int(a.kind) < int(b.kind);
+            return a.qBonus > b.qBonus;
+        });
+        rawCands.erase(std::unique(rawCands.begin(), rawCands.end(), [](const RawRepair &a, const RawRepair &b) {
+            return a.spelling == b.spelling;
+        }), rawCands.end());
+    }
 
-    std::vector<RepairProposal> phonetics, keyboards;
+    std::vector<RepairProposal> phonetics, fallbackPhonetics, keyboards;
     for (const auto &[cand, kind, qBonus] : rawCands) {
         const int cost = [literal fullPathCost:cand.c_str() length:int(cand.size())];
         if (cost == INT_MAX) continue;
         if (kind == EditKind::phonetic) {
-            if (parseable && origCost != INT_MAX && cost > origCost + (allowRepeatBypass ? 80 : 40)) continue;
+            if (parseable && origCost != INT_MAX && cost > origCost + (allowRepeatBypass ? 80 : 40)) {
+                if (!attestedTwoWhole && origChars >= 3 &&
+                    origCost >= int(origChars) * (origChars >= 5 ? 312 : 290) &&
+                    cost <= origCost + (allowRepeatBypass ? 115 : 85)) {
+                    fallbackPhonetics.push_back({cand, kind, cost, -0.25f});
+                }
+                continue;
+            }
             phonetics.push_back({cand, kind, cost, 0.0f});
         } else {
             if (parseable && origCost != INT_MAX) {
@@ -310,11 +383,77 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
         }
     }
 
-    auto rankByLex = [](const RepairProposal &a, const RepairProposal &b) {
-        const int sa = a.lexCost + lexBias(a.kind) - int(std::round(35.0f * a.qwertyBonus));
-        const int sb = b.lexCost + lexBias(b.kind) - int(std::round(35.0f * b.qwertyBonus));
+    auto rankByLex = [parseable](const RepairProposal &a, const RepairProposal &b) {
+        const int extraA = (!parseable && a.kind == EditKind::phonetic && a.qwertyBonus < -0.20f) ? 55 : 0;
+        const int extraB = (!parseable && b.kind == EditKind::phonetic && b.qwertyBonus < -0.20f) ? 55 : 0;
+        const int sa = a.lexCost + lexBias(a.kind) + extraA - int(std::round(35.0f * a.qwertyBonus));
+        const int sb = b.lexCost + lexBias(b.kind) + extraB - int(std::round(35.0f * b.qwertyBonus));
         return sa != sb ? sa < sb : a.spelling < b.spelling;
     };
+    if (phonetics.empty() && !fallbackPhonetics.empty()) {
+        std::sort(fallbackPhonetics.begin(), fallbackPhonetics.end(), rankByLex);
+        phonetics.push_back(fallbackPhonetics.front());
+    }
+    // Tier-2 fallback: dialectal initial confusables (n<->l, r<->l, f<->h, hu<->f) when no classic phonetic edit exists.
+    if (phonetics.empty() &&
+        (!parseable || (!attestedTwoWhole && origChars >= 2 && origCost >= int(origChars) * 305))) {
+        auto isPhonVowel = [](char c) {
+            return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'v';
+        };
+        RepairProposal bestInit{{}, EditKind::phonetic, INT_MAX, -0.36f};
+        auto offerInit = [&](const char *candBuf, size_t candLen) {
+            if (candLen < 2 || candLen > MaxInput || (candLen == n && !std::memcmp(candBuf, raw, n))) return;
+            if (!index.canParse(candBuf, candLen)) return;
+            const int c = [literal fullPathCost:candBuf length:int(candLen)];
+            if (c == INT_MAX) return;
+            if (parseable && origCost != INT_MAX && c > origCost - (origChars <= 2 ? 320 : 250)) return;
+            if (!parseable && c > int(n) * 150) return;
+            if (c < bestInit.lexCost) bestInit = {Key(candBuf, candLen), EditKind::phonetic, c, -0.36f};
+        };
+        for (size_t i = lo; i < hi && i + 1 < n; ++i) {
+            if (parseable && !((leftMask >> i) & 1)) continue;
+            if (!parseable && i > 0 && !((leftMask >> i) & 1) &&
+                (raw[i - 1] == 'z' || raw[i - 1] == 'c' || raw[i - 1] == 's')) continue;
+            const char ch = raw[i], nx = raw[i + 1];
+            if (!isPhonVowel(nx)) continue;
+            if (ch == 'n') {
+                std::memcpy(buf, raw, n); buf[i] = 'l'; offerInit(buf, n);
+            } else if (ch == 'l') {
+                std::memcpy(buf, raw, n); buf[i] = 'n'; offerInit(buf, n);
+                if (nx != 'v') { buf[i] = 'r'; offerInit(buf, n); }
+            } else if (ch == 'r' && nx != 'v') {
+                std::memcpy(buf, raw, n); buf[i] = 'l'; offerInit(buf, n);
+            } else if (ch == 'f' && (nx == 'a' || nx == 'e' || nx == 'o' || nx == 'u') &&
+                       !(i > 0 && (raw[i - 1] == 'z' || raw[i - 1] == 'c' || raw[i - 1] == 's'))) {
+                std::memcpy(buf, raw, n); buf[i] = 'h'; offerInit(buf, n);
+                if (nx == 'a' && n + 1 <= MaxInput) {
+                    std::memcpy(buf, raw, i); buf[i] = 'h'; buf[i + 1] = 'u';
+                    std::memcpy(buf + i + 2, raw + i + 1, n - i - 1); offerInit(buf, n + 1);
+                } else if (nx == 'e' && i + 2 < n) {
+                    if (raw[i + 2] == 'i' || (raw[i + 2] == 'n' && !(i + 3 < n && raw[i + 3] == 'g'))) {
+                        std::memcpy(buf, raw, n); buf[i] = 'h'; buf[i + 1] = 'u'; offerInit(buf, n);
+                    } else if (raw[i + 2] == 'n' && i + 3 < n && raw[i + 3] == 'g') {
+                        std::memcpy(buf, raw, n); buf[i] = 'h'; buf[i + 1] = 'o'; offerInit(buf, n);
+                    }
+                }
+            } else if (ch == 'h' && (nx == 'a' || nx == 'e' || nx == 'o' || nx == 'u') &&
+                       !(i > 0 && (raw[i - 1] == 'z' || raw[i - 1] == 'c' || raw[i - 1] == 's'))) {
+                std::memcpy(buf, raw, n); buf[i] = 'f'; offerInit(buf, n);
+                if (nx == 'u' && i + 2 < n) {
+                    if (raw[i + 2] == 'a') {
+                        std::memcpy(buf, raw, i); buf[i] = 'f';
+                        std::memcpy(buf + i + 1, raw + i + 2, n - i - 2); offerInit(buf, n - 1);
+                    } else if (raw[i + 2] == 'i' || (raw[i + 2] == 'n' && !(i + 3 < n && raw[i + 3] == 'g'))) {
+                        std::memcpy(buf, raw, n); buf[i] = 'f'; buf[i + 1] = 'e'; offerInit(buf, n);
+                    }
+                } else if (nx == 'o' && i + 3 < n && raw[i + 2] == 'n' && raw[i + 3] == 'g') {
+                    std::memcpy(buf, raw, n); buf[i] = 'f'; buf[i + 1] = 'e'; offerInit(buf, n);
+                }
+            }
+        }
+        if (bestInit.lexCost != INT_MAX) phonetics.push_back(bestInit);
+    }
+    if (phonetics.empty() && keyboards.empty()) return {};
     std::sort(phonetics.begin(), phonetics.end(), rankByLex);
     std::sort(keyboards.begin(), keyboards.end(), rankByLex);
 
@@ -1104,12 +1243,26 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                                       : 0.0;
             const double ev = repairEvidence(prop.kind, parseable) - lexLag + 0.55 * double(prop.qwertyBonus);
             const NSUInteger perProp = parseable ? 3 : (idx < 2 ? 5 : 3);
+            const NSUInteger maxCandLen = (!parseable || (original && original.length > 10)) ? 16 : 10;
             NSString *query = @(prop.spelling.c_str());
+            NSArray<Candidate *> *looked = [literal lookup:query];
+            NSMutableOrderedSet<NSString *> *propWords =
+                [NSMutableOrderedSet orderedSetWithArray:QPCompleteCandidates(literal, query, looked, perProp)];
+            if (maxCandLen > 12 && propWords.count < perProp) {
+                for (Candidate *c in looked) {
+                    if (c.consumed == query.length && !c.personalName && c.text.length > 12 &&
+                        c.text.length <= maxCandLen && han(c.text))
+                        [propWords addObject:c.text];
+                    if (propWords.count >= perProp) break;
+                }
+            }
             NSUInteger j = 0;
-            for (NSString *s in QPCompleteCandidates(literal, query, [literal lookup:query], perProp)) {
-                if (s.length < 2 || s.length > 10 || !index.matches(s, prop.spelling, false)) continue;
-                const bool allowParseableTwo = parseable && s.length == 2 && j == 0 && prop.lexCost < 480 &&
-                                               first.sentencePrefixLength > 0 && parseOrigCost >= 900 &&
+            for (NSString *s in propWords) {
+                if (s.length < 2 || s.length > maxCandLen || !index.matches(s, prop.spelling, false)) continue;
+                const bool allowParseableTwo = parseable && s.length == 2 && j == 0 &&
+                                               first.sentencePrefixLength > 0 &&
+                                               prop.lexCost < (isPhon ? 600 : 480) &&
+                                               parseOrigCost >= (isPhon ? 960 : 900) &&
                                                prop.lexCost + 320 < parseOrigCost;
                 if (s.length >= 3 || (!parseable && s.length == 2) || allowParseableTwo)
                     pushOpt(s, Source::edit, ev - .65 * std::log1p(double(j)), isPhon, 2, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
@@ -1119,7 +1272,9 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                 int altAdded = 0;
                 for (NSString *alt in [literal sentenceAlternatives:query]) {
                     if (altAdded >= 2) break;
-                    if (alt.length >= 4 && alt.length <= 10 && index.matches(alt, prop.spelling, false)) {
+                    if ([propWords containsObject:alt]) continue;
+                    if (alt.length >= 4 && alt.length <= maxCandLen && han(alt) &&
+                        index.matches(alt, prop.spelling, false)) {
                         pushOpt(alt, Source::edit, ev - .35 - .35 * double(altAdded), isPhon, 2, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
                         ++altAdded;
                     }
@@ -1150,6 +1305,26 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                                 ++bAdded;
                             }
                         });
+                    }
+                }
+            }
+        }
+        // Tier-3 fallback: exact 2-edit classic phonetic sentence candidate from Engine.m when no 1-edit phonetic option exists.
+        if (!parseable || (first.sentencePrefixLength > 0 && (!original || parseOrigCost >= int(original.length) * 295))) {
+            bool hasPhonOpt = false;
+            for (const auto &opt : options) if (opt.isPhon) { hasPhonOpt = true; break; }
+            if (!hasPhonOpt) {
+                for (Candidate *c in items) {
+                    if (!c.corrected || c.consumed != input.length || c.personalName ||
+                        c.text.length < 3 || c.text.length > 16 || !han(c.text)) continue;
+                    if (original && [c.text isEqual:original]) continue;
+                    int twoLex = INT_MAX;
+                    if (matchTwoClassicPhonetic(key, c.text, index, literal, &twoLex) &&
+                        (!parseable || parseOrigCost == INT_MAX || twoLex <= parseOrigCost - 180)) {
+                        hasAnyEditProposal = true;
+                        pushOpt(c.text, Source::edit, parseable ? -0.55 : 1.55, true, 2,
+                                uint8_t(1u << unsigned(EditKind::phonetic)), twoLex, 1.0f, -0.25f);
+                        break;
                     }
                 }
             }
@@ -1383,7 +1558,10 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         const auto &mc = merged[i];
         float bestOtherComb = origSp.comb;
         for (size_t j = 0; j < merged.size(); ++j) {
-            if (j != i && merged[j].sp.comb > bestOtherComb) bestOtherComb = merged[j].sp.comb;
+            if (j == i) continue;
+            if (mc.isPhon && mc.bestQwertyBonus >= -0.10f && merged[j].isPhon && merged[j].bestQwertyBonus < -0.20f)
+                continue;
+            if (merged[j].sp.comb > bestOtherComb) bestOtherComb = merged[j].sp.comb;
         }
         const double thresh = computeThresh(mc.text, mc.bestSource, mc.sp.comb);
         const bool exactMixed = hasVowel && !parseable && index.matches(mc.text, key, true);
@@ -1427,7 +1605,10 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         float residual = qp_variant_mlp::evalResidual(feat);
         if (first.corrected && !exactMixed) {
             residual = 0.0f;
-        } else if (parseable && !hasRepeat && original && original.length <= 4 && !(mc.editMask & 1) && residual > 0.0f) {
+        } else if (parseable && !hasRepeat && residual > 0.0f &&
+                   (mc.bestQwertyBonus < -0.20f ||
+                    (mc.bestLexCost < INT_MAX && parseOrigCost < INT_MAX && mc.bestLexCost > parseOrigCost + 40) ||
+                    (original && original.length <= 4 && !(mc.editMask & 1)))) {
             residual = 0.0f;
         } else if (parseable && !hasRepeat && original && original.length >= 6 && residual > 0.0f) {
             residual = (original.length >= 8) ? 0.0f : (0.35f * residual);

@@ -204,13 +204,33 @@ static void checkOutputHistory(Engine *engine, SmartRanker *smart) {
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.18]];
     [s setValue:@1.30 forKey:@"contextIdleTimeout"];
     type(s,doc,@"fashengle ");
-    assert([[s valueForKey:@"_context"] isEqual:@"病毒发生了"]);
+    NSTimeInterval secondCommitAt = NSProcessInfo.processInfo.systemUptime;
+    NSString *ctxAfterSecond = [s valueForKey:@"_context"];
+    if (![ctxAfterSecond isEqual:@"病毒发生了"]) {
+        fprintf(stderr, "[SmartTests] post-second-commit context mismatch: dt=%.3fs ctxLen=%lu\n",
+                secondCommitAt - firstCommitAt, (unsigned long)ctxAfterSecond.length);
+    }
+    assert([ctxAfterSecond isEqual:@"病毒发生了"]);
     while (NSProcessInfo.processInfo.systemUptime - firstCommitAt < 0.72) {
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
     }
-    assert([[s valueForKey:@"_context"] isEqual:@"病毒发生了"]);
+    NSTimeInterval afterFirstWindowAt = NSProcessInfo.processInfo.systemUptime;
+    NSString *ctxAfterFirstWindow = [s valueForKey:@"_context"];
+    if (![ctxAfterFirstWindow isEqual:@"病毒发生了"]) {
+        fprintf(stderr, "[SmartTests] stale-timer window context mismatch: dt1=%.3fs dt2=%.3fs ctxLen=%lu\n",
+                afterFirstWindowAt - firstCommitAt, afterFirstWindowAt - secondCommitAt,
+                (unsigned long)ctxAfterFirstWindow.length);
+    }
+    assert([ctxAfterFirstWindow isEqual:@"病毒发生了"]);
     waitUntilNilKey(s, @"_context", 2.5);
-    assert([s valueForKey:@"_context"] == nil);
+    NSString *ctxAfterExpiry = [s valueForKey:@"_context"];
+    if (ctxAfterExpiry != nil) {
+        fprintf(stderr, "[SmartTests] expiry timeout mismatch: dt1=%.3fs dt2=%.3fs ctxLen=%lu\n",
+                NSProcessInfo.processInfo.systemUptime - firstCommitAt,
+                NSProcessInfo.processInfo.systemUptime - secondCommitAt,
+                (unsigned long)ctxAfterExpiry.length);
+    }
+    assert(ctxAfterExpiry == nil);
     [s setValue:@15.0 forKey:@"contextIdleTimeout"];
     s.learning=[[LearnedWords alloc] initWithPath:@":memory:"];
     s.learning.paused=YES;

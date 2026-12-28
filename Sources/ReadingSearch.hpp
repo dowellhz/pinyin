@@ -192,10 +192,12 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             struct AnchoredCand {
                 int delta;
                 int absCost;
+                int site;
+                unichar altChar;
                 unichar text[24];
             };
             std::vector<AnchoredCand> anchored;
-            anchored.reserve(20);
+            anchored.reserve(24);
             auto collectSingleSite = [&](const unichar *srcChars, int bonusBias) {
                 for (int j = 0; j < n - 1; ++j) {
                     if (compoundWords & (1ULL << j)) continue;
@@ -214,13 +216,13 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
                         else if (bi < best2) { best2 = bi; c2 = alt; }
                     }
                     if (c1) {
-                        AnchoredCand ac{best1 - baseBi + bonusBias, best1, {}};
+                        AnchoredCand ac{best1 - baseBi + bonusBias, best1, bonusBias == 0 ? j : -1, c1, {}};
                         std::memcpy(ac.text, srcChars, n * sizeof(unichar));
                         ac.text[j] = c1;
                         anchored.push_back(ac);
                     }
                     if (c2 && bonusBias == 0) {
-                        AnchoredCand ac{best2 - baseBi, best2, {}};
+                        AnchoredCand ac{best2 - baseBi, best2, -1, c2, {}};
                         std::memcpy(ac.text, srcChars, n * sizeof(unichar));
                         ac.text[j] = c2;
                         anchored.push_back(ac);
@@ -275,13 +277,13 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
                     }
                 }
                 if (p1a) {
-                    AnchoredCand ac{best1 - baseTri, best1, {}};
+                    AnchoredCand ac{best1 - baseTri, best1, -1, 0, {}};
                     std::memcpy(ac.text, baseChars, n * sizeof(unichar));
                     ac.text[j] = p1a; ac.text[j + 1] = p1b;
                     anchored.push_back(ac);
                 }
                 if (p2a) {
-                    AnchoredCand ac{best2 - baseTri, best2, {}};
+                    AnchoredCand ac{best2 - baseTri, best2, -1, 0, {}};
                     std::memcpy(ac.text, baseChars, n * sizeof(unichar));
                     ac.text[j] = p2a; ac.text[j + 1] = p2b;
                     anchored.push_back(ac);
@@ -290,8 +292,24 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             std::sort(anchored.begin(), anchored.end(), [](const AnchoredCand &a, const AnchoredCand &b) {
                 return a.delta != b.delta ? a.delta < b.delta : a.absCost < b.absCost;
             });
-            const size_t take = std::min<size_t>(anchored.size(), 5);
+            const size_t take = std::min<size_t>(anchored.size(), 6);
             for (size_t k = 0; k < take; ++k) add(anchored[k].text);
+            if (n >= 5) {
+                int combAdded = 0;
+                for (size_t a = 0; a < anchored.size() && combAdded < 2; ++a) {
+                    if (anchored[a].site < 0 || anchored[a].delta > 4) continue;
+                    for (size_t b = a + 1; b < anchored.size() && combAdded < 2; ++b) {
+                        if (anchored[b].site < 0 || anchored[b].delta > 4) continue;
+                        if (std::abs(anchored[a].site - anchored[b].site) < 2) continue;
+                        unichar dual[24];
+                        std::memcpy(dual, baseChars, n * sizeof(unichar));
+                        dual[anchored[a].site] = anchored[a].altChar;
+                        dual[anchored[b].site] = anchored[b].altChar;
+                        add(dual);
+                        ++combAdded;
+                    }
+                }
+            }
         }
         prefixes(trans, parts, n, begin, add);
     }

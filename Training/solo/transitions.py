@@ -16,7 +16,12 @@ COUNT = 0xA000 - HAN
 
 def digest(path):
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        if hasattr(hashlib, "file_digest"):
+            return hashlib.file_digest(f, "sha256").hexdigest()
+        h = hashlib.sha256()
+        while chunk := f.read(1 << 16):
+            h.update(chunk)
+        return h.hexdigest()
 
 
 def schedule():

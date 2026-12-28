@@ -20,6 +20,7 @@ typedef NS_ENUM(NSUInteger, QPMarkReconcileState) {
                                       hasOrphanHostMark:(BOOL *)outOrphanMark
                                      hasForeignHostMark:(BOOL *)outForeignMark
                                   hasUnverifiedHostMark:(BOOL *)outUnverifiedMark;
+- (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)clientHasActiveHostMark:(id<IMKTextInput>)client;
 - (void)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;

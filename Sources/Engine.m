@@ -379,6 +379,18 @@ static BOOL keepShortcut(const Row *direct, NSString *first, const ShortList *li
     return NO;
 }
 
+static inline BOOL hasAmbiguousSyllableSpan(const char *s, int len) {
+    for (int i = 1; i < len; ++i) {
+        char c = s[i];
+        if (c != 'a' && c != 'e' && c != 'o') continue;
+        char p = s[i - 1];
+        if (p == 'n' || p == 'g' || p == 'r' ||
+            p == 'a' || p == 'e' || p == 'i' || p == 'o' || p == 'u' || p == 'v')
+            return YES;
+    }
+    return NO;
+}
+
 - (int)shortWords:(NSMutableArray<Candidate *> *)out key:(const char *)key length:(int)n
               path:(const Path *)path ends:(uint64_t)ends {
     if (!_short.words || n < 2 || n > (ends ? 24 : 19)) return 0;
@@ -397,10 +409,13 @@ static BOOL keepShortcut(const Row *direct, NSString *first, const ShortList *li
         // When the compact lexicon over-splits an interior vowel syllable
         // (e.g. fu+qi+an for fu+qian, xiu+xi+an+zhuang for xiu+xian+zhuang),
         // check exact full-syllable whole words in short.qps across alternate boundaries.
-        if (!direct && length >= 3 && length <= 5 && n >= 4 && n <= 20) {
+        if (!direct && length >= 2 && length <= 5 && n >= 4 && n <= 20 &&
+            hasAmbiguousSyllableSpan(key, n)) {
             ShortList alt = {0};
             shortWalkFull(&_short, &alt, key, n, 0, 0, (uint32_t)ends, 0, 0, 0, 0);
-            for (int i = 0; i < MIN(2, alt.count); ++i) {
+            int altCap = (length == 2) ? 1 : 2;
+            for (int i = 0; i < MIN(altCap, alt.count); ++i) {
+                if (length == 2 && alt.scores[i] < PairFloor + 6) break;
                 Candidate *ins = insertShortWord(out, alt.items[i], n, MIN((NSUInteger)(i + 1), out.count));
                 if (ins) ins.shortFullWord = YES;
             }
@@ -672,9 +687,12 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
     int size=__builtin_popcountll(cuts)-1;
     if (size<3 || size>SentenceLimit) return @[];
     BOOL allCompounds = YES;
+    BOOL hasAbbrev = NO;
     for (int end=n; end; end=path.prev[end]) {
         const Row *r=path.best[end];
-        if (!r || !r->breaks || r->cost>DirectPairCost) { allCompounds = NO; break; }
+        if (!r || !r->breaks || r->cost>DirectPairCost) allCompounds = NO;
+        if (r && (r->data[0]=='~' || (r->keySize==1 && r->data[0]!='a' && r->data[0]!='e' && r->data[0]!='o')))
+            hasAbbrev = YES;
     }
 
     Beam beams[MaxInput+1]={0};
@@ -684,30 +702,62 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
         Path suffix={0};
         [self extend:&suffix from:0 key:key+start length:n-start breaks:0 abbreviated:NO];
         for (int end=start+1; end<=n; ++end) {
-            if (_short.words && size <= 16 && (cuts & (1ULL << start)) && (cuts & (1ULL << end)) &&
-                end - start >= 2 && end - start <= 12) {
+            if (!hasAbbrev && _short.words && size <= 16 && (cuts & (1ULL << start)) && (cuts & (1ULL << end)) &&
+                end - start >= 2 && end - start <= 22) {
                 uint32_t subEnds = (uint32_t)((cuts >> start) & ((1ULL << (end - start + 1)) - 1) & ~1ULL);
                 int subSylls = __builtin_popcount(subEnds);
-                if (subSylls == 2 || (subSylls == 3 && size >= 5)) {
+                int pLim = MIN(4, beams[start].count);
+                if (subSylls >= 2 && subSylls <= 4) {
                     ShortList sub = {0};
-                    if (subSylls == 2)
-                        shortWalk(&_short, &sub, key + start, end - start, 0, subEnds, 0, 0, 0);
-                    else
-                        shortWalkFull(&_short, &sub, key + start, end - start, 0, 0, subEnds, 0, 0, 0, 0);
-                    int pLim = MIN(4, beams[start].count);
+                    shortWalk(&_short, &sub, key + start, end - start, 0, subEnds, 0, 0, 0);
+                    int minScore = PairFloor + (subSylls - 2) * 10;
                     int addedSub = 0;
-                    for (int si = 0; si < sub.count && addedSub < 2 && sub.scores[si] >= PairFloor; ++si) {
-                        if (sub.items[si]->text[2] != 0) continue;
-                        uint16_t c0 = sub.items[si]->text[0], c1 = sub.items[si]->text[1];
-                        if (c0 < 0x4e00 || c0 > 0x9fff || c1 < 0x4e00 || c1 > 0x9fff) continue;
-                        char u8[6] = {
-                            (char)(0xe0 | (c0 >> 12)), (char)(0x80 | ((c0 >> 6) & 63)), (char)(0x80 | (c0 & 63)),
-                            (char)(0xe0 | (c1 >> 12)), (char)(0x80 | ((c1 >> 6) & 63)), (char)(0x80 | (c1 & 63))
-                        };
-                        int scCost = MAX(320, 1865 - (sub.scores[si] * 100) / 16);
+                    for (int si = 0; si < sub.count && addedSub < 2 && sub.scores[si] >= minScore; ++si) {
+                        int wlen = sub.items[si]->text[3] ? 4 : (sub.items[si]->text[2] ? 3 : 2);
+                        if (wlen != subSylls) continue;
+                        char u8[12];
+                        BOOL okCjk = YES;
+                        for (int ci = 0; ci < wlen; ++ci) {
+                            uint16_t ch = sub.items[si]->text[ci];
+                            if (ch < 0x4e00 || ch > 0x9fff) { okCjk = NO; break; }
+                            u8[3 * ci]     = (char)(0xe0 | (ch >> 12));
+                            u8[3 * ci + 1] = (char)(0x80 | ((ch >> 6) & 63));
+                            u8[3 * ci + 2] = (char)(0x80 | (ch & 63));
+                        }
+                        if (!okCjk) continue;
+                        int adjScore = MAX(0, (int)sub.scores[si] - (wlen - 2) * 9);
+                        int scCost = MAX(300, (2000 - 135 * (wlen - 1)) - (adjScore * 100) / 16);
                         for (int j = 0; j < pLim; ++j)
-                            offerBytes(&beams[end], &beams[start].top[j], u8, 2, scCost);
+                            offerBytes(&beams[end], &beams[start].top[j], u8, wlen, scCost);
                         ++addedSub;
+                    }
+                }
+                if (((subSylls == 2 && end - start >= 4 && end - start <= 11) ||
+                     (subSylls == 3 && end - start >= 4 && end - start <= 15)) &&
+                    hasAmbiguousSyllableSpan(key + start, end - start)) {
+                    ShortList alt = {0};
+                    shortWalkFull(&_short, &alt, key + start, end - start, 0, 0, subEnds, 0, 0, 0, 0);
+                    int addedAlt = 0;
+                    for (int si = 0; si < alt.count && addedAlt < 2; ++si) {
+                        int wlen = alt.items[si]->text[3] ? 4 : (alt.items[si]->text[2] ? 3 : 2);
+                        if (wlen != subSylls && !(subSylls == 3 && size >= 5 && wlen == 2)) continue;
+                        int minAltScore = PairFloor + 6 + (wlen - 2) * 10;
+                        if (alt.scores[si] < minAltScore) break;
+                        char u8[12];
+                        BOOL okCjk = YES;
+                        for (int ci = 0; ci < wlen; ++ci) {
+                            uint16_t ch = alt.items[si]->text[ci];
+                            if (ch < 0x4e00 || ch > 0x9fff) { okCjk = NO; break; }
+                            u8[3 * ci]     = (char)(0xe0 | (ch >> 12));
+                            u8[3 * ci + 1] = (char)(0x80 | ((ch >> 6) & 63));
+                            u8[3 * ci + 2] = (char)(0x80 | (ch & 63));
+                        }
+                        if (!okCjk) continue;
+                        int adjScore = MAX(0, (int)alt.scores[si] - (wlen - 2) * 9);
+                        int scCost = MAX(320, (2000 - 135 * (wlen - 1)) - (adjScore * 100) / 16);
+                        for (int j = 0; j < pLim; ++j)
+                            offerBytes(&beams[end], &beams[start].top[j], u8, wlen, scCost);
+                        ++addedAlt;
                     }
                 }
             }
@@ -742,7 +792,7 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
     NSMutableArray *result=[NSMutableArray array];
     for (int i=0; i<beams[n].count && result.count<16; ++i) {
         int csize = (int)beams[n].top[i].chars;
-        if (csize != size && !(size >= 5 && csize == size - 1 && beams[n].top[i].cost <= path.costs[n] + 220))
+        if (csize != size && !(!hasAbbrev && size >= 5 && csize == size - 1 && beams[n].top[i].cost <= path.costs[n] + 220))
             continue;
         NSString *text=[[NSString alloc] initWithBytes:beams[n].top[i].text length:3*csize encoding:NSUTF8StringEncoding];
         if (text.length==(NSUInteger)csize) {

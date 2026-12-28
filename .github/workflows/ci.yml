@@ -3,8 +3,22 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'LICENSE'
+      - 'docs/**'
+      - 'Training/**/*.md'
+      - 'MobileBench/**/*.md'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'LICENSE'
+      - 'docs/**'
+      - 'Training/**/*.md'
+      - 'MobileBench/**/*.md'
   workflow_dispatch:
 
 concurrency:
@@ -12,16 +26,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  macos-arm64:
-    name: Build & Verify (macOS & iOS Apple Silicon)
-    runs-on: macos-15
+  linux-portable:
+    name: Portable Lexicon, Bundle & C11 Checks (Linux)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Record Linux toolchain diagnostics
+        run: |
+          uname -a
+          python3 --version
+          clang --version
 
       - name: Python lexicon & bundle unit tests
         run: |
           python3 -m unittest discover -s Tests
           python3 -m unittest Training.solo.test_short_words Training.solo.test_short_eval
+          mkdir -p build
+          python3 Tools/lexicon.py build/linux-words.bin
+
+      - name: C11 short-word index & edit-distance tests
+        run: |
+          mkdir -p build
+          clang -std=c11 -ISources -O2 -Wall -Wextra -Werror Tests/ShortEdits.c -o build/short-edits-tests
+          build/short-edits-tests Resources/short.qps
+
+  macos-arm64:
+    name: Build & Verify (macOS & iOS Apple Silicon)
+    needs: linux-portable
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record macOS image & toolchain diagnostics
+        run: |
+          sw_vers
+          uname -m
+          xcode-select -p
+          xcodebuild -version
+          clang --version
+          python3 --version
 
       - name: Build QingPin.app & Installer
         run: |

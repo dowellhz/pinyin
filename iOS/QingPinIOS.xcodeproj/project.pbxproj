@@ -313,8 +313,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = 1.3.0;
-				CURRENT_PROJECT_VERSION = 34;
+				MARKETING_VERSION = 1.3.1;
+				CURRENT_PROJECT_VERSION = 35;
 				PRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -326,8 +326,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = 1.3.0;
-				CURRENT_PROJECT_VERSION = 34;
+				MARKETING_VERSION = 1.3.1;
+				CURRENT_PROJECT_VERSION = 35;
 				PRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -339,8 +339,8 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				INFOPLIST_FILE = Keyboard/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
-				MARKETING_VERSION = 1.3.0;
-				CURRENT_PROJECT_VERSION = 34;
+				MARKETING_VERSION = 1.3.1;
+				CURRENT_PROJECT_VERSION = 35;
 				PRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.keyboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -353,8 +353,8 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				INFOPLIST_FILE = Keyboard/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
-				MARKETING_VERSION = 1.3.0;
-				CURRENT_PROJECT_VERSION = 34;
+				MARKETING_VERSION = 1.3.1;
+				CURRENT_PROJECT_VERSION = 35;
 				PRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.keyboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -366,8 +366,8 @@
 			buildSettings = {
 				INFOPLIST_FILE = Tests/UITests-Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
-				MARKETING_VERSION = 1.3.0;
-				CURRENT_PROJECT_VERSION = 34;
+				MARKETING_VERSION = 1.3.1;
+				CURRENT_PROJECT_VERSION = 35;
 				PRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_TARGET_NAME = QingPin;
@@ -379,8 +379,8 @@
 			buildSettings = {
 				INFOPLIST_FILE = Tests/UITests-Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
-				MARKETING_VERSION = 1.3.0;
-				CURRENT_PROJECT_VERSION = 34;
+				MARKETING_VERSION = 1.3.1;
+				CURRENT_PROJECT_VERSION = 35;
 				PRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_TARGET_NAME = QingPin;
