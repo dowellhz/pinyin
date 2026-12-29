@@ -207,6 +207,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     _isDisappearing = YES;
+    BOOL wasMarked = _hasMarkedText;
+    NSUUID *ownedDoc = _lastDocumentID;
+    _hasMarkedText = NO;
     _needsUnmarkBeforeNextEdit = NO;
     _lastDeliveredRaw = nil;
     _lastDeliveredT9Filter = nil;
@@ -216,13 +219,16 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [self collapseExpandedCandidates];
     [_actionToast removeFromSuperview];
     _actionToast = nil;
-    if (_hasMarkedText) {
-        [self markProxyEdited];
-        QPProxyPerformWrite(self.textDocumentProxy, ^{
-            [self.textDocumentProxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
-            [self.textDocumentProxy unmarkText];
-        });
-        _hasMarkedText = NO;
+    if (wasMarked && ownedDoc != nil) {
+        id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+        NSUUID *curDoc = nil;
+        if (proxy && QPQueryProxyDocumentID(proxy, &curDoc) && curDoc != nil && [curDoc isEqual:ownedDoc]) {
+            [self markProxyEdited];
+            BOOL switchedOrLost = NO;
+            [self setAndUnmarkText:@"" inProxy:proxy expectedDoc:ownedDoc outSwitchedOrLost:&switchedOrLost];
+            _hasMarkedText = NO;
+            _needsUnmarkBeforeNextEdit = NO;
+        }
     }
     [_session clear];
     _keyGrid.composing = NO;
@@ -345,22 +351,18 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [self applyLayoutModePreference];
 }
 
-// Always queries secureTextEntry live (never cached across synchronous XPC boundaries) and fails closed.
-- (BOOL)queryLiveProxySecure:(nullable id<UITextDocumentProxy>)proxy outSecure:(BOOL *)outSecure {
-    BOOL sec = NO;
-    BOOL secOK = QPQueryProxySecure(proxy, &sec);
-    BOOL effectiveSecure = (!secOK || sec);
-    if (effectiveSecure) {
+// Always queries secureTextEntry live (never cached across synchronous XPC boundaries).
+// Only QPProxySecureConfirmedNonSecure is treated as non-secure; ConfirmedSecure and Unknown both fail closed.
+- (QPProxySecureStatus)queryLiveProxySecureStatus:(nullable id<UITextDocumentProxy>)proxy {
+    QPProxySecureStatus status = QPQueryProxySecureStatus(proxy);
+    if (status != QPProxySecureConfirmedNonSecure) {
         [self purgeTransientPrivacyState:(!_session.raw.length)];
     }
-    if (outSecure) *outSecure = effectiveSecure;
-    return secOK;
+    return status;
 }
 
 - (BOOL)isSecureProxy {
-    BOOL sec = YES;
-    [self queryLiveProxySecure:self.textDocumentProxy outSecure:&sec];
-    return sec;
+    return [self queryLiveProxySecureStatus:self.textDocumentProxy] != QPProxySecureConfirmedNonSecure;
 }
 
 - (BOOL)isSystemOrProxyDark {
@@ -468,14 +470,22 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [self refreshCandidateUI];
 }
 
+- (void)resetForSilentTargetTransitionTo:(nullable NSUUID *)newDoc
+                             docSwitched:(BOOL)docSwitched
+                                  secure:(BOOL)secureNow
+                          discardChoices:(BOOL)discardChoices {
+    BOOL wasMarked = _hasMarkedText;
+    _hasMarkedText = NO;
+    _needsUnmarkBeforeNextEdit = (!docSwitched && wasMarked);
+    _lastSpaceTime = 0;
+    if (docSwitched && newDoc) _lastDocumentID = newDoc;
+    [self abortCompositionAndRefreshUIWithDiscard:discardChoices secure:secureNow refreshTraits:docSwitched];
+}
+
 - (void)resetForSilentProxySwitchTo:(nullable NSUUID *)newDoc
                              secure:(BOOL)secureNow
                      discardChoices:(BOOL)discardChoices {
-    _hasMarkedText = NO;
-    _needsUnmarkBeforeNextEdit = NO;
-    _lastSpaceTime = 0;
-    if (newDoc) _lastDocumentID = newDoc;
-    [self abortCompositionAndRefreshUIWithDiscard:discardChoices secure:secureNow refreshTraits:YES];
+    [self resetForSilentTargetTransitionTo:newDoc docSwitched:YES secure:secureNow discardChoices:discardChoices];
 }
 
 - (void)applyPostRPCDocState:(nullable NSUUID *)afterDoc
@@ -500,17 +510,19 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (outTargetVerified) *outTargetVerified = NO;
     NSUUID *afterDoc = nil;
     BOOL afterDocOK = QPQueryProxyDocumentID(proxy, &afterDoc);
-    BOOL afterSecure = YES;
-    BOOL afterSecOK = [self queryLiveProxySecure:proxy outSecure:&afterSecure];
-    BOOL switched = (beforeDoc && afterDocOK && afterDoc && ![beforeDoc isEqual:afterDoc]) ||
-                    (afterSecOK && afterSecure && anchorValid);
-    if (switched) {
-        [self resetForSilentProxySwitchTo:afterDoc secure:(afterSecOK && afterSecure) discardChoices:YES];
+    QPProxySecureStatus secStatus = [self queryLiveProxySecureStatus:proxy];
+    BOOL docSwitched = (beforeDoc && afterDocOK && afterDoc && ![beforeDoc isEqual:afterDoc]);
+    BOOL turnedSecure = (secStatus == QPProxySecureConfirmedSecure && anchorValid);
+    if (docSwitched || turnedSecure) {
+        [self resetForSilentTargetTransitionTo:afterDoc
+                                   docSwitched:docSwitched
+                                        secure:(secStatus != QPProxySecureConfirmedNonSecure)
+                                discardChoices:YES];
         return YES;
     }
     if (outTargetVerified) {
         *outTargetVerified = (beforeDoc && afterDocOK && afterDoc && [beforeDoc isEqual:afterDoc] &&
-                              afterSecOK && !afterSecure);
+                              secStatus == QPProxySecureConfirmedNonSecure);
     }
     return NO;
 }
@@ -530,8 +542,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     NSUUID *midDoc = nil;
     BOOL midDocOK = QPQueryProxyDocumentID(proxy, &midDoc);
     BOOL midSwitched = midDocOK && QPProxyDocumentSwitched(beforeDoc, midDoc);
-    BOOL midSec = YES;
-    [self queryLiveProxySecure:proxy outSecure:&midSec];
+    BOOL midSec = ([self queryLiveProxySecureStatus:proxy] != QPProxySecureConfirmedNonSecure);
     if (midSwitched) {
         if (outSwitched) *outSwitched = YES;
         [self resetForSilentProxySwitchTo:midDoc secure:midSec discardChoices:YES];
@@ -545,8 +556,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     NSUUID *endDoc = nil;
     BOOL endDocOK = QPQueryProxyDocumentID(proxy, &endDoc);
     BOOL endSwitched = endDocOK && QPProxyDocumentSwitched(beforeDoc, endDoc);
-    BOOL endSec = YES;
-    [self queryLiveProxySecure:proxy outSecure:&endSec];
+    BOOL endSec = ([self queryLiveProxySecureStatus:proxy] != QPProxySecureConfirmedNonSecure);
     if (endSwitched) {
         if (outSwitched) *outSwitched = YES;
         [self resetForSilentProxySwitchTo:endDoc secure:endSec discardChoices:YES];
@@ -562,24 +572,28 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         _candidateMenuOverlay != nil) return;
 
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    // Capture non-secure anchor validity BEFORE querying live secure status (which purges `_markedAnchor`).
+    const BOOL hadNonSecureAnchor = _markedAnchor.valid;
     NSUUID *currentDoc = nil;
     BOOL docOK = QPQueryProxyDocumentID(proxy, &currentDoc);
-    BOOL nowSecure = YES;
-    BOOL secOK = [self queryLiveProxySecure:proxy outSecure:&nowSecure];
+    QPProxySecureStatus secStatus = [self queryLiveProxySecureStatus:proxy];
 
     BOOL preSwitched = docOK && currentDoc != nil &&
                        ((_lastDocumentID != nil && ![_lastDocumentID isEqual:currentDoc]) ||
                         (_lastDocumentID == nil && (_session.raw.length > 0 || _hasMarkedText)));
-    if (preSwitched || (secOK && nowSecure)) {
-        if (preSwitched || (nowSecure && _markedAnchor.valid)) {
-            [self resetForSilentProxySwitchTo:currentDoc secure:nowSecure discardChoices:YES];
-        }
+    BOOL turnedSecure = (secStatus == QPProxySecureConfirmedSecure &&
+                         (hadNonSecureAnchor || _session.raw.length > 0 || _hasMarkedText));
+    if (preSwitched || turnedSecure) {
+        [self resetForSilentTargetTransitionTo:currentDoc
+                                   docSwitched:preSwitched
+                                        secure:(secStatus != QPProxySecureConfirmedNonSecure)
+                                discardChoices:YES];
         return;
     }
 
     const BOOL isT9 = _session.t9Mode;
-    // Abandon asynchronous lateRanking whenever target identity or secure status cannot be verified.
-    if (!proxy || !docOK || !secOK ||
+    // Abandon asynchronous lateRanking whenever target identity or non-secure status cannot be verified.
+    if (!proxy || !docOK || secStatus != QPProxySecureConfirmedNonSecure ||
         (_lastDocumentID != nil && currentDoc == nil) ||
         (isT9 && _hasMarkedText && (currentDoc == nil || _lastDocumentID == nil))) {
         return;
@@ -701,24 +715,33 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                         (_session.raw.length > 0 || _hasMarkedText || _virtualCursor > 0 || _session.context.length > 0)));
     if (docID) _lastDocumentID = docID;
 
-    BOOL secure = [self isSecureProxy];
+    const BOOL hadNonSecureAnchor = _markedAnchor.valid;
+    QPProxySecureStatus secStatus = [self queryLiveProxySecureStatus:proxy];
+    BOOL secure = (secStatus != QPProxySecureConfirmedNonSecure);
 
     BOOL initialHasAny = NO;
-    if (!docChanged && _hasMarkedText && QPProxyReadHasTextOrSelection(proxy, &initialHasAny) && initialHasAny) {
+    if (!docChanged && _hasMarkedText && !secure && QPProxyReadHasTextOrSelection(proxy, &initialHasAny) && initialHasAny) {
         _proxyReportedMarkedPresence = YES;
     }
 
     NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - _lastProxyEditTime;
     if (!docChanged && _session.raw.length && _hasMarkedText) {
         if (secure) {
-            if (elapsed < 0.42) return;
-        } else if (_markedAnchor.valid) {
+            if (secStatus != QPProxySecureConfirmedSecure && !hadNonSecureAnchor && elapsed < 0.42) return;
+        } else if (hadNonSecureAnchor) {
             BOOL keepComposing = NO;
             @autoreleasepool {
                 NSString *nowBefore = @"";
                 NSString *nowAfter = @"";
                 BOOL hasTextOrSel = NO;
-                if (QPProxyReadSurroundingContext(proxy, &nowBefore, &nowAfter, &hasTextOrSel)) {
+                QPProxyContextReadStatus ctxSt = QPProxyReadVerifiedSurroundingContext(proxy,
+                                                                                       docID,
+                                                                                       (docID != nil),
+                                                                                       &nowBefore,
+                                                                                       &nowAfter,
+                                                                                       &hasTextOrSel,
+                                                                                       NULL);
+                if (ctxSt.ok) {
                     // Preserve composition across XPC echoes and streaming web DOM updates when surrounding
                     // anchors remain intact, while immediately catching Clear (x) taps & cursor jumps.
                     keepComposing = QPMarkedAnchorMatchesSurroundingContext(&_markedAnchor,
@@ -727,6 +750,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                                                                             _proxyReportedMarkedPresence,
                                                                             hasTextOrSel,
                                                                             elapsed < 0.42);
+                } else if (ctxSt.secureStatus != QPProxySecureConfirmedNonSecure) {
+                    [self purgeTransientPrivacyState:NO];
+                    secure = YES;
                 }
             }
             if (keepComposing) return;
@@ -740,7 +766,14 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                 NSString *nowBefore = @"";
                 NSString *nowAfter = @"";
                 BOOL hasTextOrSel = NO;
-                if (QPProxyReadSurroundingContext(proxy, &nowBefore, &nowAfter, &hasTextOrSel)) {
+                QPProxyContextReadStatus ctxSt = QPProxyReadVerifiedSurroundingContext(proxy,
+                                                                                       docID,
+                                                                                       (docID != nil),
+                                                                                       &nowBefore,
+                                                                                       &nowAfter,
+                                                                                       &hasTextOrSel,
+                                                                                       NULL);
+                if (ctxSt.ok) {
                     BOOL hasAny = hasTextOrSel || nowBefore.length > 0 || nowAfter.length > 0;
                     if (hasAny) {
                         NSString *ctx = _session.context;
@@ -752,6 +785,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                             keepPostCommitState = [ctx hasSuffix:tail];
                         }
                     }
+                } else if (ctxSt.secureStatus != QPProxySecureConfirmedNonSecure) {
+                    [self purgeTransientPrivacyState:YES];
+                    secure = YES;
                 }
             }
             if (keepPostCommitState) return;
@@ -770,7 +806,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         }
         _hasMarkedText = NO;
     }
-    [self abortCompositionAndRefreshUIWithDiscard:YES secure:NO refreshTraits:YES];
+    [self abortCompositionAndRefreshUIWithDiscard:YES secure:secure refreshTraits:YES];
 }
 
 #pragma mark - Preedit & Commit Delivery
@@ -829,9 +865,12 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         return QPProxyContinuityUnverified;
     }
     if (curDoc != nil && (_lastDocumentID == nil || ![_lastDocumentID isEqual:curDoc])) {
-        BOOL sec = YES;
-        [self queryLiveProxySecure:proxy outSecure:&sec];
+        BOOL sec = ([self queryLiveProxySecureStatus:proxy] != QPProxySecureConfirmedNonSecure);
         [self resetForSilentProxySwitchTo:curDoc secure:sec discardChoices:YES];
+        return QPProxyContinuitySwitched;
+    }
+    if (_markedAnchor.valid && [self queryLiveProxySecureStatus:proxy] == QPProxySecureConfirmedSecure) {
+        [self resetForSilentTargetTransitionTo:curDoc docSwitched:NO secure:YES discardChoices:YES];
         return QPProxyContinuitySwitched;
     }
     return QPProxyContinuityIntact;
@@ -1008,17 +1047,16 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         BOOL committed = [self commitTextToProxy:commit];
         NSUUID *afterCommitDoc = nil;
         BOOL afterCommitOK = QPQueryProxyDocumentID(proxy, &afterCommitDoc);
-        BOOL afterCommitSec = YES;
-        BOOL afterSecOK = [self queryLiveProxySecure:proxy outSecure:&afterCommitSec];
+        BOOL afterCommitSec = ([self queryLiveProxySecureStatus:proxy] != QPProxySecureConfirmedNonSecure);
         BOOL switchedDuringCommit = afterCommitOK && QPProxyDocumentSwitched(initialDoc, afterCommitDoc);
         if (!committed || !afterCommitOK || switchedDuringCommit) {
             [self applyPostRPCDocState:afterCommitDoc docOK:afterCommitOK switched:switchedDuringCommit markMutated:NO];
             [self abortCompositionAndRefreshUIWithDiscard:YES
-                                                   secure:(!afterSecOK || afterCommitSec)
+                                                   secure:afterCommitSec
                                             refreshTraits:switchedDuringCommit];
             return NO;
         }
-        secure = secure || !afterSecOK || afterCommitSec;
+        secure = secure || afterCommitSec;
         _lastDeliveredRaw = nil;
         _lastDeliveredT9Filter = nil;
         NSUInteger startLoc = _virtualCursor;
@@ -1054,33 +1092,37 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             if (!_hasMarkedText) {
                 NSString *nowBefore = @"";
                 NSString *nowAfter = @"";
-                BOOL ctxReadOK = NO;
-                @autoreleasepool {
-                    ctxReadOK = QPProxyReadSurroundingContext(proxy, &nowBefore, &nowAfter, NULL);
-                }
                 NSUUID *postReadDoc = nil;
-                BOOL postReadDocOK = QPQueryProxyDocumentID(proxy, &postReadDoc);
-                BOOL postReadSec = YES;
-                BOOL postReadSecOK = [self queryLiveProxySecure:proxy outSecure:&postReadSec];
-                BOOL postReadSwitched = postReadDocOK && QPProxyDocumentSwitched(initialDoc, postReadDoc);
-                if (postReadSwitched) {
+                QPProxyContextReadStatus ctxSt;
+                @autoreleasepool {
+                    ctxSt = QPProxyReadVerifiedSurroundingContext(proxy,
+                                                                  initialDoc,
+                                                                  YES,
+                                                                  &nowBefore,
+                                                                  &nowAfter,
+                                                                  NULL,
+                                                                  &postReadDoc);
+                }
+                if (ctxSt.docSwitched) {
+                    BOOL postReadSec = (ctxSt.secureStatus != QPProxySecureConfirmedNonSecure);
+                    if (postReadSec) [self purgeTransientPrivacyState:YES];
                     [self applyPostRPCDocState:postReadDoc docOK:YES switched:YES markMutated:NO];
                     [self abortCompositionAndRefreshUIWithDiscard:YES
-                                                           secure:(!postReadSecOK || postReadSec)
+                                                           secure:postReadSec
                                                     refreshTraits:YES];
                     return NO;
                 }
-                if (!ctxReadOK || !postReadDocOK) {
+                if (ctxSt.docOK && ctxSt.secureStatus != QPProxySecureConfirmedNonSecure) {
+                    [self purgeTransientPrivacyState:NO];
+                    secure = YES;
+                    [self clearMarkedAnchors];
+                } else if (!ctxSt.ok || !ctxSt.docOK) {
                     [self clearMarkedAnchors];
                     [_session restoreRaw:@"" t9Filter:nil];
                     _keyGrid.composing = NO;
                     [self collapseExpandedCandidates];
                     [self refreshCandidateUI];
                     return NO;
-                }
-                if (!postReadSecOK || postReadSec) {
-                    secure = YES;
-                    [self clearMarkedAnchors];
                 } else {
                     QPCaptureMarkedAnchorOrigin(&_markedAnchor, nowBefore, nowAfter);
                     _proxyReportedMarkedPresence = NO;
@@ -1098,8 +1140,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             [proxy setMarkedText:pending selectedRange:NSMakeRange(pending.length, 0)];
             NSUUID *postSetDoc = nil;
             BOOL postSetOK = QPQueryProxyDocumentID(proxy, &postSetDoc);
-            BOOL postSetSec = YES;
-            [self queryLiveProxySecure:proxy outSecure:&postSetSec];
+            BOOL postSetSec = ([self queryLiveProxySecureStatus:proxy] != QPProxySecureConfirmedNonSecure);
             BOOL postSetSwitched = postSetOK && QPProxyDocumentSwitched(initialDoc, postSetDoc);
             if (!postSetOK || postSetSwitched) {
                 [self applyPostRPCDocState:postSetDoc docOK:postSetOK switched:postSetSwitched markMutated:YES];
@@ -1531,8 +1572,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         BOOL readOK = QPProxyReadBeforeContext(proxy, &before);
         NSUUID *afterReadDoc = nil;
         BOOL afterReadDocOK = QPQueryProxyDocumentID(proxy, &afterReadDoc);
-        BOOL afterReadSec = YES;
-        [self queryLiveProxySecure:proxy outSecure:&afterReadSec];
+        BOOL afterReadSec = ([self queryLiveProxySecureStatus:proxy] != QPProxySecureConfirmedNonSecure);
         BOOL readSwitched = afterReadDocOK && QPProxyDocumentSwitched(beforeDoc, afterReadDoc);
         if (readSwitched) {
             _lastSpaceTime = 0;

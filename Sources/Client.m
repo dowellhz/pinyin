@@ -141,6 +141,35 @@ static BOOL qpRPCReadSelection(QPRPCGuard *g, NSRange *outSel) {
     return !qpRPCAborted(g);
 }
 
+static BOOL qpRPCReadTargetID(QPRPCGuard *g, QPTargetIDStatus *outStatus, NSString **outTargetID) {
+    if (outStatus) *outStatus = QPTargetIDNone;
+    if (outTargetID) *outTargetID = nil;
+    if (!g->client || ![(id)g->client respondsToSelector:@selector(uniqueClientIdentifierString)]) {
+        return YES;
+    }
+    NSString *ident = nil;
+    BOOL threw = NO;
+    @try {
+        ident = [g->client uniqueClientIdentifierString];
+    } @catch (NSException *exception) {
+        threw = YES;
+        ident = nil;
+    }
+    if (qpRPCAborted(g)) {
+        if (outStatus) *outStatus = QPTargetIDQueryFailed;
+        return NO;
+    }
+    if (threw) {
+        if (outStatus) *outStatus = QPTargetIDQueryFailed;
+        return YES;
+    }
+    if (ident.length > 0) {
+        if (outStatus) *outStatus = QPTargetIDValue;
+        if (outTargetID) *outTargetID = [ident copy];
+    }
+    return YES;
+}
+
 typedef NS_ENUM(NSUInteger, QPHostMarkEvidence) {
     QPHostMarkEvidenceAborted = 0,
     QPHostMarkEvidencePresentRange,         // Non-empty markedRange {loc, len} observed
@@ -574,17 +603,54 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     return report;
 }
 
-- (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client {
+- (QPTargetIDStatus)queryTargetID:(NSString **)outTargetID inClient:(id<IMKTextInput>)client {
+    if (outTargetID) *outTargetID = nil;
+    if (self.deliveringClient || !client || ![self matchesBoundClient:client]) {
+        return QPTargetIDQueryFailed;
+    }
+    QPRPCGuard guard = qpMakeRPCGuard(self, client, self.clientActive);
+    QPTargetIDStatus status = QPTargetIDNone;
+    NSString *ident = nil;
+    self.deliveringClient = YES;
+    @try {
+        if (!qpRPCReadTargetID(&guard, &status, &ident)) {
+            qpCleanAbortedRPC(&guard, NO, YES, YES);
+            return QPTargetIDQueryFailed;
+        }
+    } @finally {
+        self.deliveringClient = NO;
+    }
+    if (outTargetID) *outTargetID = ident;
+    return status;
+}
+
+- (QPMarkReconcileState)probeHostMarkInClient:(id<IMKTextInput>)client
+                          retryTransientEmpty:(BOOL)retryTransientEmpty
+                              outTargetStatus:(QPTargetIDStatus *)outTargetStatus
+                                  outTargetID:(NSString **)outTargetID {
+    if (outTargetStatus) *outTargetStatus = QPTargetIDQueryFailed;
+    if (outTargetID) *outTargetID = nil;
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
         return QPMarkReconcileAborted;
     }
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
+    QPTargetIDStatus tStatus = QPTargetIDNone;
+    NSString *tID = nil;
     self.deliveringClient = YES;
     @try {
-        QPHostMarkEvidence ev = qpProbeHostMark(&guard, YES, NULL);
+        if (!qpRPCReadTargetID(&guard, &tStatus, &tID)) {
+            qpCleanAbortedRPC(&guard, NO, YES, YES);
+            return QPMarkReconcileAborted;
+        }
+        QPHostMarkEvidence ev = qpProbeHostMark(&guard, retryTransientEmpty, NULL);
+        if (ev == QPHostMarkEvidenceAborted) {
+            qpCleanAbortedRPC(&guard, NO, YES, YES);
+            return QPMarkReconcileAborted;
+        }
+        if (outTargetStatus) *outTargetStatus = tStatus;
+        if (outTargetID) *outTargetID = tID;
         switch (ev) {
             case QPHostMarkEvidenceAborted:
-                qpCleanAbortedRPC(&guard, NO, YES, YES);
                 return QPMarkReconcileAborted;
             case QPHostMarkEvidencePresentRange:
             case QPHostMarkEvidencePresentFlagOnly:

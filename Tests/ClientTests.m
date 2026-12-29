@@ -2525,68 +2525,241 @@ static void checkController(Engine *engine) {
                 }
             }
 
-            // Target-identifier switch B -> C ("target-B" -> "target-C") cross-matrix:
-            // Changing `uniqueClientIdentifierString` only proves we left B, NEVER that C is empty!
-            // Cross-test C empty ("C:") vs C already composing ("C:" + mark "hao") across:
-            //   hasMarkAPI = 0 / 1  x  cUnavailable = 0 (normal) / 1 ({NSNotFound, NSNotFound})
+            // Target-identifier switch B -> C ("target-B" -> "target-C") & out-of-order end-callback cross-matrix:
+            // Changing `uniqueClientIdentifierString` or receiving an end callback from an earlier session MUST NEVER
+            // authorize overwriting target C's active preedit ("hao"), while confirmed-empty C composes from key 1.
+            // Cross-test:
+            //   hasMarkAPI = 0 / 1
+            //   cUnavailable = 0 (normal markedRange) / 1 ({NSNotFound, NSNotFound})
+            //   cHasMark = 0 ("C:") / 1 ("C:" + mark "hao")
+            //   cbKind = 0 (none), 1 (commitComposition:), 2 (deactivateServer: + activateServer:)
+            //   cbTiming = 0 (before B->C switch), 1 (during switch under nil focus),
+            //              2 (during switch with throwing clientIdentifier), 3 (after B->C switch before 1st key)
             for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
                 for (int cUnavailable = 0; cUnavailable <= 1; ++cUnavailable) {
                     for (int cHasMark = 0; cHasMark <= 1; ++cHasMark) {
-                        Document *cDoc = [Document new];
-                        cDoc.text = @"A:";
-                        cDoc.clientIdentifier = @"target-A";
-                        NoHasMarkedTextClientProxy *cProxy = nil;
-                        id<IMKTextInput> cClient = (id<IMKTextInput>)cDoc;
-                        if (!hasMarkAPI) {
-                            cProxy = [NoHasMarkedTextClientProxy new];
-                            cProxy.target = cDoc;
-                            cClient = (id<IMKTextInput>)cProxy;
-                        }
-                        QingInputController *cCtl = [[QingInputController alloc] initForTestingWithEngine:engine
-                                                                                                   ranker:(SmartRanker *)[StubRanker new]
-                                                                                                 learning:[[LearnedWords alloc] initWithPath:@":memory:"]
-                                                                                                    modes:nil
-                                                                                                   client:cClient];
-                        [cCtl activateServer:cClient];
-                        for (NSString *ch in @[@"d", @"a", @"n"]) {
-                            cDoc.turnMutations = 0;
-                            assert([cCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:cClient]);
-                        }
-                        [cCtl setSimulatedFocusedClient:nil];
-                        assert(![cCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:cClient]);
-                        cDoc.text = @"B:";
-                        cDoc.marked = @"shi";
-                        cDoc.clientIdentifier = @"target-B";
-                        [cCtl setSimulatedFocusedClient:cClient];
-                        assert(![cCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:cClient]);
+                        for (int cbKind = 0; cbKind < 3; ++cbKind) {
+                            int timingCount = (cbKind == 0) ? 1 : 4;
+                            for (int cbTiming = 0; cbTiming < timingCount; ++cbTiming) {
+                                Document *cDoc = [Document new];
+                                cDoc.text = @"A:";
+                                cDoc.clientIdentifier = @"target-A";
+                                NoHasMarkedTextClientProxy *cProxy = nil;
+                                id<IMKTextInput> cClient = (id<IMKTextInput>)cDoc;
+                                if (!hasMarkAPI) {
+                                    cProxy = [NoHasMarkedTextClientProxy new];
+                                    cProxy.target = cDoc;
+                                    cClient = (id<IMKTextInput>)cProxy;
+                                }
+                                QingInputController *cCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                           ranker:(SmartRanker *)[StubRanker new]
+                                                                                                         learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                            modes:nil
+                                                                                                           client:cClient];
+                                [cCtl activateServer:cClient];
+                                for (NSString *ch in @[@"d", @"a", @"n"]) {
+                                    cDoc.turnMutations = 0;
+                                    assert([cCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:cClient]);
+                                }
+                                [cCtl setSimulatedFocusedClient:nil];
+                                assert(![cCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:cClient]);
+                                cDoc.text = @"B:";
+                                cDoc.marked = @"shi";
+                                cDoc.clientIdentifier = @"target-B";
+                                [cCtl setSimulatedFocusedClient:cClient];
+                                assert(![cCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:cClient]);
 
-                        // Proxy now points to target C ("target-C"), either empty or already holding "hao":
-                        cDoc.text = @"C:";
-                        cDoc.marked = cHasMark ? @"hao" : @"";
-                        cDoc.clientIdentifier = @"target-C";
-                        cDoc.unavailableMarkedRange = (cUnavailable != 0);
-                        NSUInteger setBefore = cDoc.setMarkedCalls;
-                        NSUInteger insBefore = cDoc.insertCalls;
+                                void (^fireEndCallback)(void) = ^{
+                                    if (cbKind == 1) {
+                                        [cCtl commitComposition:cClient];
+                                    } else if (cbKind == 2) {
+                                        [cCtl deactivateServer:cClient];
+                                        [cCtl activateServer:cClient];
+                                    }
+                                };
 
-                        if (cHasMark || !hasMarkAPI) {
-                            // NEVER overwrite C's "hao", and NEVER assume C is empty without `-hasMarkedText`!
-                            cDoc.turnMutations = 0;
-                            BOOL r1 = [cCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:cClient];
-                            cDoc.turnMutations = 0;
-                            BOOL r2 = [cCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:cClient];
-                            assert(!r1 && !r2);
-                            assert([cDoc.text isEqual:@"C:"] && [cDoc.marked isEqual:(cHasMark ? @"hao" : @"")]);
-                            assert(cDoc.setMarkedCalls == setBefore && cDoc.insertCalls == insBefore);
-                        } else {
-                            // C is empty AND `-hasMarkedText` explicitly confirmed NO: compose from 1st key!
-                            cDoc.turnMutations = 0;
-                            assert([cCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:cClient]);
-                            assert([cDoc.marked isEqual:@"n"] && cDoc.setMarkedCalls == setBefore + 1);
-                            cDoc.turnMutations = 0;
-                            assert([cCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:cClient]);
-                            assert([cDoc.marked isEqual:@"ni"] && cDoc.setMarkedCalls == setBefore + 2);
+                                if (cbKind != 0 && cbTiming == 0) {
+                                    // Timing 0: End callback arrives BEFORE switching from B to C.
+                                    fireEndCallback();
+                                } else if (cbKind != 0 && cbTiming == 1) {
+                                    // Timing 1: End callback arrives DURING switch while focus is nil.
+                                    [cCtl setSimulatedFocusedClient:nil];
+                                    fireEndCallback();
+                                } else if (cbKind != 0 && cbTiming == 2) {
+                                    // Timing 2: End callback arrives DURING switch while target ID throws.
+                                    cDoc.throwClientIdentifier = YES;
+                                    fireEndCallback();
+                                    cDoc.throwClientIdentifier = NO;
+                                }
+
+                                // Proxy now points to target C ("target-C"), either empty or already holding "hao":
+                                cDoc.text = @"C:";
+                                cDoc.marked = cHasMark ? @"hao" : @"";
+                                cDoc.clientIdentifier = @"target-C";
+                                cDoc.unavailableMarkedRange = (cUnavailable != 0);
+                                [cCtl setSimulatedFocusedClient:cClient];
+
+                                if (cbKind != 0 && cbTiming == 3) {
+                                    // Timing 3: End callback arrives AFTER switching to C, right before 1st key!
+                                    fireEndCallback();
+                                }
+
+                                NSUInteger setBefore = cDoc.setMarkedCalls;
+                                NSUInteger insBefore = cDoc.insertCalls;
+
+                                if (cHasMark || !hasMarkAPI) {
+                                    // NEVER overwrite C's "hao", and NEVER let B's/unverified callback unlock C without `-hasMarkedText`!
+                                    cDoc.turnMutations = 0;
+                                    BOOL r1 = [cCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:cClient];
+                                    cDoc.turnMutations = 0;
+                                    BOOL r2 = [cCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:cClient];
+                                    assert(!r1 && !r2);
+                                    assert([cDoc.text isEqual:@"C:"] && [cDoc.marked isEqual:(cHasMark ? @"hao" : @"")]);
+                                    assert(cDoc.setMarkedCalls == setBefore && cDoc.insertCalls == insBefore);
+
+                                    // Once C itself genuinely finishes ("C:") and emits its OWN commitComposition: while on "target-C",
+                                    // C must recover cleanly from the 1st key!
+                                    if (!cHasMark) {
+                                        [cCtl commitComposition:cClient];
+                                        cDoc.turnMutations = 0;
+                                        assert([cCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.08) client:cClient]);
+                                        assert([cDoc.marked isEqual:@"n"] && cDoc.setMarkedCalls == setBefore + 1);
+                                        cDoc.turnMutations = 0;
+                                        assert([cCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.10) client:cClient]);
+                                        assert([cDoc.marked isEqual:@"ni"] && cDoc.setMarkedCalls == setBefore + 2);
+                                    }
+                                } else {
+                                    // C is empty AND `-hasMarkedText` explicitly confirmed NO: compose from 1st key!
+                                    cDoc.turnMutations = 0;
+                                    assert([cCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:cClient]);
+                                    assert([cDoc.marked isEqual:@"n"] && cDoc.setMarkedCalls == setBefore + 1);
+                                    cDoc.turnMutations = 0;
+                                    assert([cCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:cClient]);
+                                    assert([cDoc.marked isEqual:@"ni"] && cDoc.setMarkedCalls == setBefore + 2);
+                                }
+                            }
                         }
                     }
+                }
+            }
+
+            // Even on a proxy WITHOUT `uniqueClientIdentifierString` (`clientIdentifier == nil`), if a live mark ("hao")
+            // is readable via `markedRange` or `hasMarkedText`, neither `commitComposition:`, `deactivateServer:` +
+            // `activateServer:`, nor `recoverBlockedInput:` before key 1 may overwrite "hao"!
+            for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
+                for (int endAction = 0; endAction < 3; ++endAction) {
+                    Document *pDoc = [Document new];
+                    pDoc.text = @"A:";
+                    NoHasMarkedTextClientProxy *pProxy = nil;
+                    id<IMKTextInput> pClient = (id<IMKTextInput>)pDoc;
+                    if (!hasMarkAPI) {
+                        pProxy = [NoHasMarkedTextClientProxy new];
+                        pProxy.target = pDoc;
+                        pClient = (id<IMKTextInput>)pProxy;
+                    }
+                    QingInputController *pCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                               ranker:(SmartRanker *)[StubRanker new]
+                                                                                             learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                modes:nil
+                                                                                               client:pClient];
+                    [pCtl activateServer:pClient];
+                    for (NSString *ch in @[@"d", @"a", @"n"]) {
+                        pDoc.turnMutations = 0;
+                        assert([pCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:pClient]);
+                    }
+                    [pCtl setSimulatedFocusedClient:nil];
+                    assert(![pCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:pClient]);
+                    pDoc.text = @"C:";
+                    pDoc.marked = @"hao";
+                    [pCtl setSimulatedFocusedClient:pClient];
+                    assert(![pCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:pClient]);
+
+                    if (endAction == 0) {
+                        [pCtl commitComposition:pClient];
+                    } else if (endAction == 1) {
+                        [pCtl deactivateServer:pClient];
+                        [pCtl activateServer:pClient];
+                    } else {
+                        [pCtl recoverBlockedInput:nil];
+                    }
+                    NSUInteger setBefore = pDoc.setMarkedCalls;
+                    NSUInteger insBefore = pDoc.insertCalls;
+                    assert(![pCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:pClient]);
+                    assert(![pCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:pClient]);
+                    assert([pDoc.text isEqual:@"C:"] && [pDoc.marked isEqual:@"hao"]);
+                    assert(pDoc.setMarkedCalls == setBefore && pDoc.insertCalls == insBefore);
+                    NSMenu *stillBlockedMenu = [pCtl menu];
+                    assert([stillBlockedMenu.itemArray.firstObject.title isEqual:@"恢复当前窗口输入"]);
+                }
+            }
+
+            // External pinyin ended WITHOUT host end callback on a proxy lacking `-hasMarkedText`:
+            //   1. Long period without callback (`contextIdleTimeout` expired, continuous empty range):
+            //      stays fail-safe (never overwrites an active `omitMarkedRange` preedit by timeout alone)
+            //      and exposes "恢复当前窗口输入" in the menu.
+            //   2. Recovery via blur + deactivate + reactivate (`deactivateServer:` -> `activateServer:`)
+            //      AND manual menu recovery (`recoverBlockedInput:`) across cancelled, equal-length, and variable-length bodies!
+            for (int bodyCase = 0; bodyCase < 4; ++bodyCase) {
+                for (int recoverViaMenu = 0; recoverViaMenu <= 1; ++recoverViaMenu) {
+                    Document *nbDoc = [Document new];
+                    nbDoc.text = @"A:";
+                    NoHasMarkedTextClientProxy *nbProxy = [NoHasMarkedTextClientProxy new];
+                    nbProxy.target = nbDoc;
+                    id<IMKTextInput> nbClient = (id<IMKTextInput>)nbProxy;
+                    QingInputController *nbCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                ranker:(SmartRanker *)[StubRanker new]
+                                                                                              learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                 modes:nil
+                                                                                                client:nbClient];
+                    nbCtl.session.contextIdleTimeout = 0.02;
+                    [nbCtl activateServer:nbClient];
+                    for (NSString *ch in @[@"d", @"a", @"n"]) {
+                        nbDoc.turnMutations = 0;
+                        assert([nbCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:nbClient]);
+                    }
+                    [nbCtl setSimulatedFocusedClient:nil];
+                    assert(![nbCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:nbClient]);
+                    nbDoc.text = @"B:";
+                    nbDoc.marked = @"shi";
+                    [nbCtl setSimulatedFocusedClient:nbClient];
+                    assert(![nbCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:nbClient]);
+
+                    // B's external pinyin finishes silently WITHOUT calling commitComposition: or deactivateServer:
+                    NSString *expectBody = (bodyCase == 0) ? @"B:" :
+                                           (bodyCase == 1) ? @"B:一二三" :
+                                           (bodyCase == 2) ? @"B:shi" : @"B:是";
+                    nbDoc.text = expectBody;
+                    nbDoc.marked = @"";
+                    NSUInteger setBefore = nbDoc.setMarkedCalls;
+                    NSUInteger insBefore = nbDoc.insertCalls;
+
+                    // Wait past idle timeout with zero callbacks: same proxy keeps focus, keys hand back to host safely.
+                    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
+                    assert(![nbCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.06) client:nbClient]);
+                    assert(![nbCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.08) client:nbClient]);
+                    assert(nbDoc.setMarkedCalls == setBefore && nbDoc.insertCalls == insBefore);
+                    assert([[nbCtl menu].itemArray.firstObject.title isEqual:@"恢复当前窗口输入"]);
+
+                    if (recoverViaMenu) {
+                        [nbCtl recoverBlockedInput:nil];
+                        assert(![[nbCtl menu].itemArray.firstObject.title isEqual:@"恢复当前窗口输入"]);
+                    } else {
+                        [nbCtl setSimulatedFocusedClient:nil];
+                        [nbCtl deactivateServer:nbClient];
+                        [nbCtl activateServer:nbClient];
+                    }
+                    nbDoc.turnMutations = 0;
+                    assert([nbCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.10) client:nbClient]);
+                    assert([nbDoc.marked isEqual:@"n"] && nbDoc.setMarkedCalls == setBefore + 1);
+                    nbDoc.turnMutations = 0;
+                    assert([nbCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.12) client:nbClient]);
+                    assert([nbDoc.marked isEqual:@"ni"] && nbDoc.setMarkedCalls == setBefore + 2);
+                    for (NSString *ch in @[@"h", @"a", @"o", @" "]) {
+                        nbDoc.turnMutations = 0;
+                        assert([nbCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.14) client:nbClient]);
+                    }
+                    assert([nbDoc.text isEqual:[expectBody stringByAppendingString:@"你好"]] && !nbDoc.marked.length);
+                    assert(nbDoc.insertCalls == insBefore + 1);
                 }
             }
 

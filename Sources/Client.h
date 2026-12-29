@@ -14,6 +14,12 @@ typedef NS_ENUM(NSUInteger, QPMarkReconcileState) {
     QPMarkReconcileAborted
 };
 
+typedef NS_ENUM(NSUInteger, QPTargetIDStatus) {
+    QPTargetIDNone = 0,
+    QPTargetIDValue,
+    QPTargetIDQueryFailed
+};
+
 typedef struct {
     QPMarkReconcileState state;
     BOOL orphanHostMark;
@@ -26,7 +32,11 @@ typedef struct {
 - (BOOL)clearIfSecure:(BOOL)secure inClient:(id<IMKTextInput>)client;
 - (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client;
 - (QPMarkReconcileResult)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client;
-- (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client;
+- (QPTargetIDStatus)queryTargetID:(NSString **)outTargetID inClient:(id<IMKTextInput>)client;
+- (QPMarkReconcileState)probeHostMarkInClient:(id<IMKTextInput>)client
+                          retryTransientEmpty:(BOOL)retryTransientEmpty
+                              outTargetStatus:(QPTargetIDStatus *)outTargetStatus
+                                  outTargetID:(NSString **)outTargetID;
 - (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;

@@ -105,5 +105,7 @@ jobs:
           build/session-tests build/small.bin
           build/client-tests build/small.bin
 
-      - name: Build iOS App & Keyboard Extension (Simulator & Device)
-        run: ./iOS/build.sh
+      - name: Build & Verify iOS App & Keyboard Extension (Simulator & Device)
+        run: |
+          ./iOS/build.sh
+          ./iOS/Tests/run.sh
