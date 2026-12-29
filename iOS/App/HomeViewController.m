@@ -756,7 +756,7 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
 
 - (UIColor *)canvasColor { return QPDualColor(0xEEEDE9, 0x121212); }
 - (UIColor *)surfaceColor { return QPDualColor(0xFEFEFE, 0x1E1E1E); }
-- (UIColor *)logoSurfaceColor { return QPDualColor(0xFEFEFE, 0x242424); }
+- (UIColor *)logoSurfaceColor { return QPDualColor(0xFBF4DF, 0xFBF4DF); }
 - (UIColor *)primaryTextColor { return QPDualColor(0x181818, 0xE8E8E8); }
 - (UIColor *)secondaryTextColor { return QPDualColor(0x6E6D6A, 0x9A9A9A); }
 - (UIColor *)placeholderColor { return QPDualColor(0x787774, 0x8A8A8A); }

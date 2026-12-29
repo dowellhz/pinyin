@@ -947,6 +947,11 @@ enum { NilFocusDisplacedCap = 8 };
         } else {
             if (![s deliverTo:clickClient] || !s.clientActive ||
                 s.clientGeneration != clickGen || ![s matchesBoundClient:clickClient]) {
+                BOOL foreignMark = NO;
+                if ([s consumeLastDeliveryTargetSwitch:&foreignMark] && foreignMark) {
+                    [controller recordForeignMarkForClient:clickClient];
+                    [controller clearNilFocusDisplaced];
+                }
                 if (!s.clientActive || [s matchesBoundClient:clickClient]) {
                     [s clear];
                     [s resetClientState];
@@ -1272,12 +1277,18 @@ enum { NilFocusDisplacedCap = 8 };
         }
         if (![_session deliverTo:sender] || !_session.clientActive ||
             _session.clientGeneration != eventGen || ![_session isBoundToClient:sender]) {
+            BOOL foreignMark = NO;
+            BOOL switchedTarget = [_session consumeLastDeliveryTargetSwitch:&foreignMark];
+            if (switchedTarget && foreignMark) {
+                [self recordForeignMarkForClient:sender];
+                [self clearNilFocusDisplaced];
+            }
             if (!_session.clientActive || [_session matchesBoundClient:sender]) {
                 [_session clear];
                 [_session resetClientState];
             }
             [self hidePalettes];
-            return YES;
+            return switchedTarget ? NO : YES;
         }
         if (!_session.clientMarked) _hasCaret = NO;
         if (!_session.hasActiveComposition) [self clearNilFocusDisplaced];

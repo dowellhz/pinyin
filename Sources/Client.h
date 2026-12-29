@@ -89,6 +89,7 @@ typedef struct {
 - (QPHostMarkProbeResult)probeHostMarkInClient:(id<IMKTextInput>)client
                            retryTransientEmpty:(BOOL)retryTransientEmpty;
 - (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
+- (BOOL)consumeLastDeliveryTargetSwitch:(BOOL *)outForeignHostMark;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;
 - (BOOL)deliverTo:(id<IMKTextInput>)client;

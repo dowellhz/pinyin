@@ -18,11 +18,11 @@ static void drawMacTile(CGContextRef c, CGFloat size, CGImageRef artwork) {
     CGPathRef base = CGPathCreateWithRoundedRect(tileRect, 185.4, 185.4, NULL);
 
     CGContextSaveGState(c);
-    CGFloat shadowComp[] = {0.04, 0.05, 0.02, 0.24};
+    CGFloat shadowComp[] = {0.04, 0.04, 0.03, 0.22};
     CGColorRef shadow = CGColorCreate(space, shadowComp);
     CGContextSetShadowWithColor(c, CGSizeMake(0.0, -size * 0.012), size * 0.025, shadow);
     CGContextAddPath(c, base);
-    CGContextSetRGBFillColor(c, 0.80, 1.00, 0.00, 1.0);
+    CGContextSetRGBFillColor(c, 251.0 / 255.0, 244.0 / 255.0, 223.0 / 255.0, 1.0);
     CGContextFillPath(c);
     CGColorRelease(shadow);
     CGContextRestoreGState(c);
@@ -59,6 +59,31 @@ static BOOL writeIconPNG(NSString *path, NSUInteger size, CGImageRef artwork) {
     return ok;
 }
 
+static void drawMenuBoltTemplate(CGContextRef c, CGRect box) {
+    CGFloat s = box.size.width / 200.0;
+    CGFloat ox = box.origin.x;
+    CGFloat oy = box.origin.y;
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathAddEllipseInRect(path, NULL, box);
+    static const CGFloat pts[7][2] = {
+        {34.0, 88.0}, {68.0, 52.0}, {165.0, 31.0}, {105.0, 108.0},
+        {167.0, 94.0}, {36.0, 168.0}, {78.0, 80.0}
+    };
+    for (size_t i = 0; i < 7; ++i) {
+        CGFloat x = ox + pts[i][0] * s;
+        CGFloat y = oy + (200.0 - pts[i][1]) * s;
+        if (i == 0) CGPathMoveToPoint(path, NULL, x, y);
+        else CGPathAddLineToPoint(path, NULL, x, y);
+    }
+    CGPathCloseSubpath(path);
+    CGContextSaveGState(c);
+    CGContextSetRGBFillColor(c, 0.0, 0.0, 0.0, 1.0);
+    CGContextAddPath(c, path);
+    CGContextEOFillPath(c);
+    CGContextRestoreGState(c);
+    CGPathRelease(path);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 3) return 1;
@@ -69,22 +94,20 @@ int main(int argc, char **argv) {
             if (appImg) CGImageRelease(appImg);
             return 4;
         }
+        CGImageRelease(menuImg);
 
         CGRect frame = CGRectMake(0.0, 0.0, 18.0, 18.0);
         NSURL *pdfURL = [NSURL fileURLWithPath:@(argv[1])];
         CGContextRef pdf = CGPDFContextCreateWithURL((__bridge CFURLRef)pdfURL, &frame, NULL);
         if (!pdf) {
-            CGImageRelease(menuImg);
             CGImageRelease(appImg);
             return 2;
         }
         CGPDFContextBeginPage(pdf, NULL);
-        CGContextSetInterpolationQuality(pdf, kCGInterpolationHigh);
-        CGContextDrawImage(pdf, frame, menuImg);
+        drawMenuBoltTemplate(pdf, CGRectMake(1.0, 1.0, 16.0, 16.0));
         CGPDFContextEndPage(pdf);
         CGPDFContextClose(pdf);
         CGContextRelease(pdf);
-        CGImageRelease(menuImg);
 
         for (NSNumber *base in @[@16, @32, @128, @256, @512]) {
             for (NSUInteger scale = 1; scale <= 2; ++scale) {

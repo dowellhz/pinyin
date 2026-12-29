@@ -185,6 +185,8 @@ static void reuseTest(NSString *folder) {
         check(a,@[@"打字",@"大字"],@"我在");
     }
     net->temp.forceFp32MatMul=false;
+    printf("Prefix cache parity OK (%s)\n",
+           bnnsFp32 ? "AMX-BNNS + forced FP32-SGEMM cross-checked" : "FP32-SGEMM fallback active");
 }
 
 static void pairTest() {

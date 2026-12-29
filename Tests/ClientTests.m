@@ -319,6 +319,12 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 }
 @end
 
+// Models Apple's real `_IPMDServerClientWrapperModern` class prefix (`0` XPC calls to `-uniqueClientIdentifierString`).
+@interface _IPMDServerClientWrapperTestMock : RealIMKNonceClientProxy
+@end
+@implementation _IPMDServerClientWrapperTestMock
+@end
+
 static void deliver(Session *session, Document *doc) {
     doc.turnMutations = 0;
     assert([session deliverTo:(id<IMKTextInput>)doc]);
@@ -3882,7 +3888,31 @@ static void checkController(Engine *engine) {
                 assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 11.0 + i * 0.02) client:imkClient]);
             }
             assert([imkDoc.text isEqual:@"现在输入不了中文"] && !imkDoc.marked.length);
-            assert(imkProxy.identifierCalls == 5); // Confirmed nonce on Key 1 (3 pre + 2 post), zero calls on Keys 2..27!
+            NSUInteger callsAfterPhrase1 = imkProxy.identifierCalls;
+            // Custom non-Apple nonce stream uses bounded 2-sample checks per target read (O(1)/key),
+            // while real Apple `_IPMDServerClientWrapper*` below makes 0 calls.
+            assert(callsAfterPhrase1 >= 5 && callsAfterPhrase1 <= 5 + 6 * phrase.length);
+
+            // Real Apple `_IPMDServerClientWrapper*` class prefix is statically recognized with ZERO XPC identifier calls:
+            {
+                Document *sysDoc = [Document new];
+                sysDoc.text = @"";
+                _IPMDServerClientWrapperTestMock *sysWrapper = [_IPMDServerClientWrapperTestMock new];
+                sysWrapper.target = sysDoc;
+                id<IMKTextInput> sysClient = (id<IMKTextInput>)sysWrapper;
+                QingInputController *sysCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                             ranker:(SmartRanker *)[StubRanker new]
+                                                                                           learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                              modes:nil
+                                                                                             client:sysClient];
+                for (NSUInteger i = 0; i < phrase.length; ++i) {
+                    NSString *ch = [phrase substringWithRange:NSMakeRange(i, 1)];
+                    sysDoc.turnMutations = 0;
+                    assert([sysCtl handleEvent:keyDownEvent(0, ch, 0, 11.5 + i * 0.01) client:sysClient]);
+                }
+                assert([sysDoc.text isEqual:@"现在输入不了中文"] && !sysDoc.marked.length);
+                assert(sysWrapper.identifierCalls == 0);
+            }
 
             // Line-wrap NBSP under blur/refocus on real IMK nonce session:
             for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
@@ -3896,7 +3926,6 @@ static void checkController(Engine *engine) {
             imkDoc.turnMutations = 0;
             assert([imkCtl handleEvent:keyDownEvent(0, @" ", 0, 12.2) client:imkClient]);
             assert([imkDoc.text isEqual:@"现在输入不了中文单独"] && !imkDoc.marked.length);
-            assert(imkProxy.identifierCalls == 5);
 
             // Secure Event Input retracts active inline mark cleanly without false target mismatch:
             for (NSString *ch in @[@"n", @"i"]) {
@@ -3938,7 +3967,6 @@ static void checkController(Engine *engine) {
                 assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 13.4) client:imkClient]);
             }
             assert([imkDoc.text isEqual:@"现在输入不了中文单独好"] && !imkDoc.marked.length);
-            assert(imkProxy.identifierCalls == 5);
 
             // Real `_IMKServerLegacy` wrapper reconnect & spurious `activateServer:` -> `deactivateServer:` race:
             //   (a) Controller initialized with `imkClient` (`wrapper_1`), then `_IMKServerLegacy` reuses the controller
@@ -3970,7 +3998,7 @@ static void checkController(Engine *engine) {
                 assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 14.0 + i * 0.02) client:imkClient2]);
             }
             assert([imkDoc2.text isEqual:@"这台机器也是一样"] && !imkDoc2.marked.length);
-            assert(imkProxy2.identifierCalls == 5);
+            assert(imkProxy2.identifierCalls >= 5 && imkProxy2.identifierCalls <= 8 + 6 * phrase2.length);
         }
 
         // 3i. Non-sticky target-ID verification when initial reads straddle a real cross-field switch:
@@ -3986,6 +4014,8 @@ static void checkController(Engine *engine) {
             NSArray<NSArray<NSString *> *> *initialScripts = @[
                 @[@"window-1", @"window-A"],
                 @[@"window-1", @"window-X", @"window-A"],
+                @[@"window-A", @"window-B", @"window-A", @"window-B", @"window-A"],
+                @[@"W1", @"W2", @"W3", @"W4", @"window-A"],
             ];
             for (NSArray<NSString *> *script in initialScripts) {
                 for (int coldStart = 0; coldStart <= 1; ++coldStart) {
@@ -4108,6 +4138,183 @@ static void checkController(Engine *engine) {
                                 assert([aCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:aClient]);
                             }
                             assert([aDoc.text isEqual:@"行尾单独你好"] && !aDoc.marked.length);
+                        }
+                    }
+                }
+            }
+
+            // Explicit pre-input sequences (`A -> B -> A -> B -> A` alternating AND 7-distinct `W1..W6 -> window-A`
+            // exceeding the 5-nonce threshold BEFORE typing "dandu" in stable `window-A`), followed by switching to `window-2`:
+            NSArray<NSArray<NSString *> *> *preInputScripts = @[
+                @[@"window-A", @"window-B", @"window-A", @"window-B", @"window-A"],
+                @[@"W1", @"W2", @"W3", @"W4", @"W5", @"W6", @"window-A"],
+            ];
+            for (NSArray<NSString *> *preScript in preInputScripts) {
+                for (int commitViaClick = 0; commitViaClick <= 1; ++commitViaClick) {
+                    Document *altDoc = [Document new];
+                    altDoc.text = @"行尾";
+                    altDoc.scriptedClientIdentifiers = [preScript mutableCopy];
+                    id<IMKTextInput> altClient = (id<IMKTextInput>)altDoc;
+                    QingInputController *altCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                 ranker:(SmartRanker *)[StubRanker new]
+                                                                                               learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                  modes:nil
+                                                                                                 client:altClient];
+                    while (altDoc.scriptedClientIdentifiers.count > 0) {
+                        (void)[altCtl.session queryTargetSnapshotInClient:altClient];
+                    }
+                    assert([altDoc.clientIdentifier isEqual:@"window-A"]);
+                    [altCtl activateServer:altClient];
+                    for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
+                        altDoc.turnMutations = 0;
+                        assert([altCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:altClient]);
+                    }
+                    void (^altClick)(NSInteger) = altCtl.candidateClickHandler;
+                    assert(altClick != nil);
+                    if (commitViaClick) {
+                        [altCtl setValue:@YES forKey:@"_deferredUnderNilFocus"];
+                    } else {
+                        [altCtl setSimulatedFocusedClient:nil];
+                        assert(![altCtl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.03) client:altClient]);
+                        [altCtl setSimulatedFocusedClient:altClient];
+                    }
+                    altDoc.text = @"二窗";
+                    altDoc.marked = @"dan\u00A0du";
+                    altDoc.clientIdentifier = @"window-2";
+                    NSUInteger setB = altDoc.setMarkedCalls, insB = altDoc.insertCalls;
+                    if (commitViaClick) {
+                        altClick(0);
+                    } else {
+                        assert(![altCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.04) client:altClient]);
+                    }
+                    assert([altDoc.text isEqual:@"二窗"] && [altDoc.marked isEqual:@"dan\u00A0du"]);
+                    assert(altDoc.insertCalls == insB && altDoc.setMarkedCalls == setB);
+                }
+            }
+        }
+
+        // 3j. Pre-mutation TOCTOU regression: target switches specifically during `deliverTo:`'s FINAL `markedRange`
+        // query (after `reconcileDeferredMarkInClient:` and `deliverTo:`'s entry target check already saw `window-1`):
+        //   Covers BOTH full commits ("单独" via Space, Mouse click, Digit 1, Punctuation) AND partial selections
+        //   (picking 1-char "单" leaving "du" via Digit key or Mouse click), across zero-blur and post-blur paths,
+        //   with and without `-hasMarkedText`, and target switching `window-1 -> window-2`, `window-1 -> nil`, or
+        //   `window-1 -> throwing`:
+        //   Field B ("二窗" + `dan\u00A0du` / `hao\u00A0ni` / `""`) MUST receive ZERO `insertText:` and ZERO `setMarkedText:`,
+        //   and if Field B holds a live preedit, subsequent keys on Field B remain guarded until B's preedit clears.
+        {
+            NSArray<NSString *> *bMarks = @[@"dan\u00A0du", @"hao\u00A0ni", @""];
+            for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
+                for (int bIDMode = 0; bIDMode < 3; ++bIDMode) {
+                    for (NSString *bMark in bMarks) {
+                        for (int postBlur = 0; postBlur <= 1; ++postBlur) {
+                            // action: 0 = Space full commit, 1 = Mouse click full commit,
+                            //         2 = Digit 1 full commit, 3 = Punctuation ',' full commit,
+                            //         4 = Partial 1-char pick via Digit key, 5 = Partial 1-char pick via Mouse click
+                            for (int action = 0; action < 6; ++action) {
+                                Document *mDoc = [Document new];
+                                mDoc.text = @"行尾";
+                                mDoc.clientIdentifier = @"window-1";
+                                NoHasMarkedTextClientProxy *mProxy = nil;
+                                id<IMKTextInput> mClient = (id<IMKTextInput>)mDoc;
+                                if (!hasMarkAPI) {
+                                    mProxy = [NoHasMarkedTextClientProxy new];
+                                    mProxy.target = mDoc;
+                                    mClient = (id<IMKTextInput>)mProxy;
+                                }
+                                LearnedWords *mLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                                QingInputController *mCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                           ranker:(SmartRanker *)[StubRanker new]
+                                                                                                         learning:mLearn
+                                                                                                            modes:nil
+                                                                                                           client:mClient];
+                                [mCtl activateServer:mClient];
+                                for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
+                                    mDoc.turnMutations = 0;
+                                    assert([mCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:mClient]);
+                                }
+                                NSInteger partialIdx = NSNotFound;
+                                for (NSUInteger ci = 0; ci < MIN((NSUInteger)8, mCtl.session.items.count); ++ci) {
+                                    Candidate *cand = mCtl.session.items[ci];
+                                    if (cand.consumed > 0 && cand.consumed < mCtl.session.raw.length) {
+                                        partialIdx = (NSInteger)ci;
+                                        break;
+                                    }
+                                }
+                                assert(partialIdx != NSNotFound);
+                                void (^clickHandler)(NSInteger) = mCtl.candidateClickHandler;
+                                assert(clickHandler != nil);
+
+                                if (postBlur) {
+                                    if (action == 1 || action == 5) {
+                                        [mCtl setValue:@YES forKey:@"_deferredUnderNilFocus"];
+                                    } else {
+                                        [mCtl setSimulatedFocusedClient:nil];
+                                        assert(![mCtl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.03) client:mClient]);
+                                        [mCtl setSimulatedFocusedClient:mClient];
+                                    }
+                                }
+
+                                // In `postBlur == 1`, `reconcileDeferredMarkInClient:` queries `markedRange` once first
+                                // (while still on `window-1` with intact `"dandu"`), and `deliverTo:` queries `markedRange`
+                                // on the 2nd call! In `postBlur == 0`, `deliverTo:`'s `markedRange` is the 1st call!
+                                __block NSUInteger triggerOnMarkedQuery = postBlur ? 2 : 1;
+                                __weak Document *weakMDoc = mDoc;
+                                __block void (^installHook)(void) = nil;
+                                void (^markedHook)(void) = ^{
+                                    Document *d = weakMDoc;
+                                    if (!d) return;
+                                    if (triggerOnMarkedQuery > 1) {
+                                        --triggerOnMarkedQuery;
+                                        d.onMarkedRangeQuery = installHook;
+                                        return;
+                                    }
+                                    d.text = @"二窗";
+                                    d.marked = bMark;
+                                    if (bIDMode == 0) {
+                                        d.clientIdentifier = @"window-2";
+                                    } else if (bIDMode == 1) {
+                                        d.clientIdentifier = nil;
+                                    } else {
+                                        d.throwClientIdentifier = YES;
+                                    }
+                                };
+                                installHook = markedHook;
+                                mDoc.onMarkedRangeQuery = markedHook;
+
+                                NSUInteger setBefore = mDoc.setMarkedCalls;
+                                NSUInteger insBefore = mDoc.insertCalls;
+                                mDoc.turnMutations = 0;
+
+                                if (action == 0) {
+                                    assert(![mCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.05) client:mClient]);
+                                } else if (action == 1) {
+                                    clickHandler(0);
+                                } else if (action == 2) {
+                                    assert(![mCtl handleEvent:keyDownEvent(0, @"1", 0, gSimEventClock + 0.05) client:mClient]);
+                                } else if (action == 3) {
+                                    assert(![mCtl handleEvent:keyDownEvent(0, @",", 0, gSimEventClock + 0.05) client:mClient]);
+                                } else if (action == 4) {
+                                    NSString *digit = [NSString stringWithFormat:@"%ld", (long)(partialIdx + 1)];
+                                    assert(![mCtl handleEvent:keyDownEvent(0, digit, 0, gSimEventClock + 0.05) client:mClient]);
+                                } else {
+                                    clickHandler(partialIdx);
+                                }
+
+                                // Verify the switch actually fired inside `deliverTo:`'s `markedRange` and was blocked:
+                                assert([mDoc.text isEqual:@"二窗"]);
+                                assert([mDoc.marked isEqual:bMark]);
+                                assert(mDoc.insertCalls == insBefore && mDoc.setMarkedCalls == setBefore);
+                                assert(![mLearn rank:@[] input:@"dandu"].count);
+                                assert(![mLearn rank:@[] input:@"dan"].count);
+
+                                // If Field B has a live preedit, subsequent keystrokes must NOT overwrite B's preedit either:
+                                if (bMark.length > 0 && bIDMode < 2) {
+                                    mDoc.turnMutations = 0;
+                                    assert(![mCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.07) client:mClient]);
+                                    assert([mDoc.text isEqual:@"二窗"] && [mDoc.marked isEqual:bMark]);
+                                    assert(mDoc.insertCalls == insBefore && mDoc.setMarkedCalls == setBefore);
+                                }
+                            }
                         }
                     }
                 }
