@@ -78,6 +78,10 @@ static double footprintMiB(void) {
 @property(nonatomic) BOOL failNextHasText;
 @property(nonatomic) BOOL switchDocOnNextSetMarked;
 @property(nonatomic) BOOL switchToSecureOnNextSetMarked;
+@property(nonatomic) BOOL silentSwitchDocOnNextSetMarked;
+@property(nonatomic, copy) NSUUID *silentSwitchTargetDocID;
+@property(nonatomic, copy) NSString *silentSwitchTargetPreedit;
+@property(nonatomic) NSUInteger unmarkCallCount;
 @property(nonatomic) BOOL failNextUnmark;
 @property(nonatomic) BOOL failNextUnmarkBeforeEffect;
 @property(nonatomic) NSUInteger failUnmarkBeforeEffectCount;
@@ -120,6 +124,9 @@ static double footprintMiB(void) {
 }
 
 - (void)reset {
+    _setMarkedCallCount = 0;
+    _unmarkCallCount = 0;
+    _contextReadCount = 0;
     [_storage setString:@""];
     _cursor = 0;
     _markedRange = NSMakeRange(NSNotFound, 0);
@@ -211,6 +218,15 @@ static double footprintMiB(void) {
         _markedRange = NSMakeRange(_cursor, s.length);
         _cursor = NSMaxRange(_markedRange);
     }
+    if (_silentSwitchDocOnNextSetMarked) {
+        _silentSwitchDocOnNextSetMarked = NO;
+        _documentIdentifier = _silentSwitchTargetDocID;
+        NSString *bPre = _silentSwitchTargetPreedit ?: @"";
+        [_storage setString:[@"B:" stringByAppendingString:bPre]];
+        _markedRange = bPre.length ? NSMakeRange(2, bPre.length) : NSMakeRange(NSNotFound, 0);
+        _cursor = _storage.length;
+        return;
+    }
     if (_switchDocOnNextSetMarked) {
         _switchDocOnNextSetMarked = NO;
         _documentIdentifier = [NSUUID UUID];
@@ -231,6 +247,7 @@ static double footprintMiB(void) {
 
 // Authentic UIKit semantics: unmarkText KEEPS the marked text in storage and clears only the mark!
 - (void)unmarkText {
+    _unmarkCallCount++;
     if (_failUnmarkBeforeEffectCount > 0) {
         _failUnmarkBeforeEffectCount--;
         [NSException raise:@"SimulatedProxyError" format:@"unmarkText threw before clearing mark (counted)"];
@@ -1785,6 +1802,96 @@ int main(int argc, char *argv[]) {
                     assert(t9Sess.raw.length == 0 && !grid.composing && findByID(bar, @"cand_0") == nil);
                     assert([[vc valueForKey:@"_lastDocumentID"] isEqual:bUUID]);
                     [vc textDidChange:nil];
+                }
+
+                // (b2-midcommit) Audit iOS High: Two-step commit (`setMarkedText:` -> `unmarkText`) where Step 1 returns
+                // NORMALLY (no exception!) while the proxy has ALREADY switched to Field B (holding active preedit "shi"):
+                //   idMode 0 = normal return + switched to non-nil UUID_B (`UUID_A -> UUID_B`)
+                //   idMode 1 = normal return + documentIdentifier changed from non-nil to nil (`UUID_A -> nil`)
+                // across:
+                //   opMode 0 = partial candidate selection ("nihao" from "nihaoshijie" with remaining tail "shijie"!)
+                //   opMode 1 = full candidate commit via Space
+                //   opMode 2 = Backspace clearing 1-key preedit to empty (`setMarkedText:@""` -> `unmarkText`)
+                // Verify B receives ZERO `unmarkText` calls (`unmarkCallCount == 0`), ZERO tail string, and ZERO wrong learning!
+                for (int idMode = 0; idMode < 2; ++idMode) {
+                    for (int opMode = 0; opMode < 3; ++opMode) {
+                        [t9Sess.learning erase];
+                        t9Sess.learning.paused = NO;
+                        [t9Sess clear];
+                        [t9Sess purgeIdleState];
+                        [proxy reset];
+                        proxy.secureTextEntry = NO;
+                        NSUUID *aUUID = [NSUUID UUID];
+                        proxy.documentIdentifier = aUUID;
+                        [vc textDidChange:nil];
+                        assert([[vc valueForKey:@"_lastDocumentID"] isEqual:aUUID]);
+
+                        if (opMode == 0) {
+                            // Type 4-syllable T9 "64426744543" ("nihaoshijie") and pick a partial 2-char prefix candidate if present,
+                            // or switch temporarily to 26-key to guarantee partial candidate + remaining tail!
+                            if (grid.t9Layout) tapUIButton(bar, @"cand_layout");
+                            assert(!grid.t9Layout);
+                            for (NSUInteger i = 0; i < 11; ++i) {
+                                NSString *ch = [@"nihaoshijie" substringWithRange:NSMakeRange(i, 1)];
+                                tapGridKey(grid, [NSString stringWithFormat:@"key_%@", ch]);
+                            }
+                            assert([t9Sess.raw isEqualToString:@"nihaoshijie"] && proxy.markedRange.location != NSNotFound);
+                            NSInteger partialIdx = -1;
+                            for (NSUInteger ci = 0; ci < t9Sess.items.count; ++ci) {
+                                if (t9Sess.items[ci].consumed > 0 && t9Sess.items[ci].consumed < t9Sess.raw.length) {
+                                    partialIdx = (NSInteger)ci;
+                                    break;
+                                }
+                            }
+                            assert(partialIdx >= 0);
+                            NSUUID *targetDoc = (idMode == 0) ? [NSUUID UUID] : nil;
+                            proxy.unmarkCallCount = 0;
+                            proxy.silentSwitchTargetDocID = targetDoc;
+                            proxy.silentSwitchTargetPreedit = @"shi";
+                            proxy.silentSwitchDocOnNextSetMarked = YES;
+                            [vc candidateBar:bar didSelectCandidate:nil atIndex:partialIdx];
+                            assert(proxy.unmarkCallCount == 0);
+                            assert([proxy.storage isEqualToString:@"B:shi"] && NSEqualRanges(proxy.markedRange, NSMakeRange(2, 3)));
+                            assert(t9Sess.raw.length == 0 && t9Sess.context.length == 0);
+                            assert([t9Sess.learning rank:@[] input:@"nihao"].count == 0);
+                            assert([t9Sess.learning rank:@[] input:@"nihaoshijie"].count == 0);
+                            if (idMode == 0) assert([[vc valueForKey:@"_lastDocumentID"] isEqual:targetDoc]);
+                            else assert([vc valueForKey:@"_lastDocumentID"] == nil);
+                            if (!grid.t9Layout) tapUIButton(bar, @"cand_layout");
+                        } else if (opMode == 1) {
+                            for (NSUInteger i = 0; i < 4; ++i) {
+                                NSString *d = [@"6442" substringWithRange:NSMakeRange(i, 1)];
+                                tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                            }
+                            assert(t9Sess.raw.length == 4 && proxy.markedRange.location != NSNotFound);
+                            NSUUID *targetDoc = (idMode == 0) ? [NSUUID UUID] : nil;
+                            proxy.unmarkCallCount = 0;
+                            proxy.silentSwitchTargetDocID = targetDoc;
+                            proxy.silentSwitchTargetPreedit = @"shi";
+                            proxy.silentSwitchDocOnNextSetMarked = YES;
+                            tapGridKey(grid, @"key_space");
+                            assert(proxy.unmarkCallCount == 0);
+                            assert([proxy.storage isEqualToString:@"B:shi"] && NSEqualRanges(proxy.markedRange, NSMakeRange(2, 3)));
+                            assert(t9Sess.raw.length == 0 && t9Sess.context.length == 0);
+                            assert([t9Sess.learning rank:@[] input:@"6442"].count == 0);
+                            assert([t9Sess.learning rank:@[] input:@"niha"].count == 0);
+                        } else {
+                            tapGridKey(grid, @"key_t9_6");
+                            assert(t9Sess.raw.length == 1 && proxy.markedRange.location != NSNotFound);
+                            NSUUID *targetDoc = (idMode == 0) ? [NSUUID UUID] : nil;
+                            proxy.unmarkCallCount = 0;
+                            proxy.silentSwitchTargetDocID = targetDoc;
+                            proxy.silentSwitchTargetPreedit = @"shi";
+                            proxy.silentSwitchDocOnNextSetMarked = YES;
+                            tapGridKey(grid, @"key_backspace");
+                            assert(proxy.unmarkCallCount == 0);
+                            assert([proxy.storage isEqualToString:@"B:shi"] && NSEqualRanges(proxy.markedRange, NSMakeRange(2, 3)));
+                            assert(t9Sess.raw.length == 0);
+                        }
+                        proxy.silentSwitchDocOnNextSetMarked = NO;
+                        proxy.documentIdentifier = [NSUUID UUID];
+                        [vc textDidChange:nil];
+                    }
                 }
 
                 // Fault modes across Candidate Selection (Space), Return, and Backspace:

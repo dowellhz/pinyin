@@ -1570,10 +1570,12 @@ struct Model {
     return [self scores:words context:ctx key:nil includeEos:NO];
 }
 - (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx key:(NSString *)key includeEos:(BOOL)includeEos {
+    if (!_runner) return @[];
     try { return _runner->scores(words, ctx, key, includeEos); }
     catch (const std::exception &) { return @[]; }
 }
 - (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx tree:(const CandidateTree *)tree {
+    if (!_runner) return @[];
     try { return tree ? _runner->scores(*tree) : _runner->scores(words, ctx); }
     catch (const std::exception &) { return @[]; }
 }

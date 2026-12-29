@@ -58,6 +58,10 @@ static void decodeTest() {
     for (NSString *s in texts) [scores addObject:[s isEqual:@"电灯"] ? @2 : @0];
     return scores;
 }
+- (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)texts context:(NSString *)context key:(NSString *)key includeEos:(BOOL)includeEos {
+    (void)key; (void)includeEos;
+    return [self scores:texts context:context];
+}
 @end
 
 static void prefixTest() {
@@ -128,7 +132,9 @@ static void reuseTest(NSString *folder) {
     check(b,@[@"变",@"编"],@"");
     check(b,@[@"变异",@"编译"],@"");
     check(b,@[@"变异了",@"编译"],@"");
-    check(b,@[@"今天没有时间开会",@"明天下午一起去吃饭",@"晚上回家再说",@"下周再安排一次"],
+    check(b,@[@"今天没有时间开会",@"明天下午一起去吃饭",@"晚上回家再说",@"下周再安排一次",
+              @"这个方案还可以继续调整",@"先把最重要的问题记下来",@"大家讨论之后再做决定",@"如果来不及就改到后天",
+              @"收到通知以后马上回复他",@"请把最新的材料发给大家",@"下午三点准时在会议室见",@"有什么不清楚的地方随时问"],
           @"刚刚接到对方的消息说需要重新商量这次会议时间");
     assert(b.count==Prefix::limit);
     a.abandoned.store(true);
@@ -154,11 +160,11 @@ static void pairTest() {
     [(Candidate *)words[5] setConsumed:4];
     [(Candidate *)words[6] setComposedInitials:YES];
     [(Candidate *)words[7] setPersonalName:YES];
-    NSArray *out=rankTails(probe,@"",words);
+    NSArray *out=rankTails(probe,@"",@"diandeng",words);
     assert(out.count==words.count && out[0]==words[1] && out[1]==words[0]);
     assert(!probe.left.length && [probe.seen isEqual:(@[ @"点等",@"电灯",@"点灯",@"点登" ])]);
     NSArray *single=@[words[0],words[3]];
-    assert(rankTails(probe,@"",single)==single);
+    assert(rankTails(probe,@"",@"diandeng",single)==single);
     assert([probe.left isEqual:@"点"] && [probe.seen isEqual:(@[ @"等",@"登" ])]);
 }
 

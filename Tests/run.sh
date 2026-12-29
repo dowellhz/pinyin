@@ -51,6 +51,9 @@ clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/SmartTests.m "$ranke
 build/smart-tests build/QingPin.app/Contents Tests/RankingCases.tsv
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/VariantTests.m "$ranker" -lc++ -framework Accelerate -o build/variant-tests
 build/variant-tests build/QingPin.app/Contents
+clang++ -fobjc-arc -ISources -Wall -Wextra -Werror -O2 -DQP_NATIVE_ONLY -std=c++17 -c Training/solo/native_tests.mm -o build/native-tests.o
+clang "${flags[@]}" Sources/Engine.m build/native-tests.o -lc++ -framework Accelerate -o build/native-tests
+build/native-tests build/QingPin.app/Contents/Resources/Smart
 clang "${flags[@]}" Sources/{Engine,Session,InputModes}.m Tests/ProductivityTests.m -o build/productivity-tests
 build/productivity-tests "$db"
 build/session-tests "$db"

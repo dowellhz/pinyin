@@ -112,6 +112,17 @@ static NSUUID *QPProxyDocumentID(id<UITextDocumentProxy> proxy) {
     return doc;
 }
 
+static BOOL QPProxyDocumentSwitched(NSUUID *beforeDoc, NSUUID *afterDoc) {
+    if (beforeDoc == nil && afterDoc == nil) return NO;
+    if (beforeDoc == nil || afterDoc == nil) return YES;
+    return ![beforeDoc isEqual:afterDoc];
+}
+
+static BOOL QPProxyDocumentChangedOrLost(NSUUID *beforeDoc, BOOL afterOK, NSUUID *afterDoc) {
+    if (!afterOK) return YES;
+    return QPProxyDocumentSwitched(beforeDoc, afterDoc);
+}
+
 static BOOL QPQueryProxySecure(id<UITextDocumentProxy> proxy, BOOL *outSecure) {
     if (outSecure) *outSecure = NO;
     if (!proxy) return NO;
@@ -945,7 +956,8 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
         [self verifyActiveProxyContinuity:proxy] != QPProxyContinuityIntact) {
         return NO;
     }
-    NSUUID *beforeDoc = QPProxyDocumentID(proxy);
+    NSUUID *beforeDoc = nil;
+    if (!QPQueryProxyDocumentID(proxy, &beforeDoc)) return NO;
     if (_needsUnmarkBeforeNextEdit) {
         BOOL retryFailed = NO;
         @try {
@@ -956,9 +968,10 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
             (void)e;
             retryFailed = YES;
         }
-        NSUUID *afterDoc = QPProxyDocumentID(proxy);
-        BOOL switched = (afterDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:afterDoc]));
-        if (switched || retryFailed) {
+        NSUUID *afterDoc = nil;
+        BOOL afterOK = QPQueryProxyDocumentID(proxy, &afterDoc);
+        BOOL switched = afterOK && QPProxyDocumentSwitched(beforeDoc, afterDoc);
+        if (switched || !afterOK || retryFailed) {
             _virtualCursor = 0;
             _lastDeliveredRaw = nil;
             _lastDeliveredT9Filter = nil;
@@ -966,7 +979,9 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
                 _hasMarkedText = NO;
                 _needsUnmarkBeforeNextEdit = NO;
                 _lastSpaceTime = 0;
-                if (afterDoc) _lastDocumentID = afterDoc;
+                _lastDocumentID = afterDoc;
+            } else if (!afterOK) {
+                _needsUnmarkBeforeNextEdit = YES;
             }
             [self clearMarkedAnchors];
             [_session clear];
@@ -994,15 +1009,18 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
             orphanUnmarkFailed = YES;
         }
         [self clearMarkedAnchors];
-        NSUUID *afterDoc = QPProxyDocumentID(proxy);
-        BOOL switched = (afterDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:afterDoc]));
-        if (switched || orphanUnmarkFailed) {
+        NSUUID *afterDoc = nil;
+        BOOL afterOK = QPQueryProxyDocumentID(proxy, &afterDoc);
+        BOOL switched = afterOK && QPProxyDocumentSwitched(beforeDoc, afterDoc);
+        if (switched || !afterOK || orphanUnmarkFailed) {
             _virtualCursor = 0;
             if (switched) {
                 _hasMarkedText = NO;
                 _needsUnmarkBeforeNextEdit = NO;
                 _lastSpaceTime = 0;
-                if (afterDoc) _lastDocumentID = afterDoc;
+                _lastDocumentID = afterDoc;
+            } else if (!afterOK && !orphanUnmarkFailed) {
+                _hasMarkedText = NO;
             }
             [_session clear];
             [_session purgeIdleState];
@@ -1019,38 +1037,57 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     if (!text.length) return NO;
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if (!proxy) return NO;
-    NSUUID *beforeDoc = QPProxyDocumentID(proxy);
+    NSUUID *beforeDoc = nil;
+    if (!QPQueryProxyDocumentID(proxy, &beforeDoc)) return NO;
     [self markProxyEdited];
     if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:NO]) return NO;
     if (_hasMarkedText) {
         // Confirm active IME composition via setMarkedText + unmarkText (W3C/WebKit confirmComposition / compositionend).
-        // Separate the two RPCs so an exception from unmarkText NEVER triggers a duplicate insertText: fallback,
-        // and preserve truthful mark state so a subsequent key neither overwrites committed text nor violates markedRange!
+        // Re-verify documentIdentifier between the two RPCs so if the proxy switched to field B (including UUID -> nil)
+        // after setMarkedText: returned normally, we NEVER call unmarkText on B's preedit!
         @try {
             [proxy setMarkedText:text selectedRange:NSMakeRange(text.length, 0)];
         } @catch (NSException *e) {
             (void)e;
             [self clearMarkedAnchors];
-            NSUUID *errDoc = QPProxyDocumentID(proxy);
-            if (errDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:errDoc])) {
+            NSUUID *errDoc = nil;
+            BOOL errOK = QPQueryProxyDocumentID(proxy, &errDoc);
+            if (errOK && QPProxyDocumentSwitched(beforeDoc, errDoc)) {
                 _hasMarkedText = NO;
+                _needsUnmarkBeforeNextEdit = NO;
                 _lastDeliveredRaw = nil;
                 _lastDeliveredT9Filter = nil;
+                _lastDocumentID = errDoc;
             }
             return NO;
         }
         _lastDeliveredRaw = nil;
         _lastDeliveredT9Filter = nil;
         [self clearMarkedAnchors];
+        NSUUID *midDoc = nil;
+        BOOL midOK = QPQueryProxyDocumentID(proxy, &midDoc);
+        if (!midOK || QPProxyDocumentSwitched(beforeDoc, midDoc)) {
+            _hasMarkedText = NO;
+            if (midOK) {
+                _needsUnmarkBeforeNextEdit = NO;
+                _lastDocumentID = midDoc;
+            } else {
+                _needsUnmarkBeforeNextEdit = YES;
+            }
+            return NO;
+        }
         @try {
             [proxy unmarkText];
             _hasMarkedText = NO;
         } @catch (NSException *e) {
             (void)e;
             _hasMarkedText = NO;
-            NSUUID *errDoc = QPProxyDocumentID(proxy);
-            BOOL switched = (errDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:errDoc]));
-            if (!switched) {
+            NSUUID *errDoc = nil;
+            BOOL errOK = QPQueryProxyDocumentID(proxy, &errDoc);
+            if (errOK && QPProxyDocumentSwitched(beforeDoc, errDoc)) {
+                _needsUnmarkBeforeNextEdit = NO;
+                _lastDocumentID = errDoc;
+            } else {
                 _needsUnmarkBeforeNextEdit = YES;
             }
             return NO;
@@ -1063,10 +1100,14 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
             return NO;
         }
     }
-    NSUUID *afterDoc = QPProxyDocumentID(proxy);
-    if (afterDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:afterDoc])) {
+    NSUUID *afterDoc = nil;
+    BOOL afterOK = QPQueryProxyDocumentID(proxy, &afterDoc);
+    if (!afterOK || QPProxyDocumentSwitched(beforeDoc, afterDoc)) {
         _hasMarkedText = NO;
-        _needsUnmarkBeforeNextEdit = NO;
+        if (afterOK) {
+            _needsUnmarkBeforeNextEdit = NO;
+            _lastDocumentID = afterDoc;
+        }
         _lastDeliveredRaw = nil;
         _lastDeliveredT9Filter = nil;
         return NO;
@@ -1078,7 +1119,8 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if (!proxy) return NO;
     if ([self verifyActiveProxyContinuity:proxy] != QPProxyContinuityIntact) return NO;
-    NSUUID *initialDoc = QPProxyDocumentID(proxy);
+    NSUUID *initialDoc = nil;
+    if (!QPQueryProxyDocumentID(proxy, &initialDoc)) return NO;
     if (!_hasMarkedText && initialDoc) _lastDocumentID = initialDoc;
     NSString *commit = _session.commit;
     NSString *pending = [self formattedInlinePreedit];
@@ -1089,9 +1131,10 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     if (commit.length) {
         BOOL committed = [self commitTextToProxy:commit];
         secure = secure || [self isSecureProxy];
-        NSUUID *afterCommitDoc = QPProxyDocumentID(proxy);
-        BOOL switchedDuringCommit = (afterCommitDoc != nil && (initialDoc == nil || ![initialDoc isEqual:afterCommitDoc]));
-        if (!committed || switchedDuringCommit) {
+        NSUUID *afterCommitDoc = nil;
+        BOOL afterCommitOK = QPQueryProxyDocumentID(proxy, &afterCommitDoc);
+        BOOL switchedDuringCommit = afterCommitOK && QPProxyDocumentSwitched(initialDoc, afterCommitDoc);
+        if (!committed || !afterCommitOK || switchedDuringCommit) {
             _virtualCursor = 0;
             _lastDeliveredRaw = nil;
             _lastDeliveredT9Filter = nil;
@@ -1099,7 +1142,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
                 _hasMarkedText = NO;
                 _needsUnmarkBeforeNextEdit = NO;
                 _lastSpaceTime = 0;
-                if (afterCommitDoc) _lastDocumentID = afterCommitDoc;
+                _lastDocumentID = afterCommitDoc;
             }
             [self clearMarkedAnchors];
             [_session clear];
@@ -1127,15 +1170,18 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
         [_session scheduleIdleCleanupIfNeeded];
     }
 
-    NSUUID *nowDoc = QPProxyDocumentID(proxy);
-    if (nowDoc != nil && (initialDoc == nil || ![initialDoc isEqual:nowDoc])) {
+    NSUUID *nowDoc = nil;
+    BOOL nowDocOK = QPQueryProxyDocumentID(proxy, &nowDoc);
+    if (!nowDocOK || QPProxyDocumentSwitched(initialDoc, nowDoc)) {
         _virtualCursor = 0;
-        _hasMarkedText = NO;
-        _needsUnmarkBeforeNextEdit = NO;
+        if (nowDocOK) {
+            _hasMarkedText = NO;
+            _needsUnmarkBeforeNextEdit = NO;
+            _lastSpaceTime = 0;
+            _lastDocumentID = nowDoc;
+        }
         _lastDeliveredRaw = nil;
         _lastDeliveredT9Filter = nil;
-        _lastSpaceTime = 0;
-        _lastDocumentID = nowDoc;
         [self clearMarkedAnchors];
         [_session clear];
         [_session purgeIdleState];
@@ -1163,6 +1209,28 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
         }
         @try {
             [proxy setMarkedText:pending selectedRange:NSMakeRange(pending.length, 0)];
+            NSUUID *postSetDoc = nil;
+            BOOL postSetOK = QPQueryProxyDocumentID(proxy, &postSetDoc);
+            if (!postSetOK || QPProxyDocumentSwitched(initialDoc, postSetDoc)) {
+                _virtualCursor = 0;
+                _hasMarkedText = NO;
+                if (postSetOK) {
+                    _needsUnmarkBeforeNextEdit = NO;
+                    _lastDocumentID = postSetDoc;
+                } else {
+                    _needsUnmarkBeforeNextEdit = YES;
+                }
+                _lastDeliveredRaw = nil;
+                _lastDeliveredT9Filter = nil;
+                _lastSpaceTime = 0;
+                [self clearMarkedAnchors];
+                [_session clear];
+                [_session purgeIdleState];
+                _keyGrid.composing = NO;
+                [self collapseExpandedCandidates];
+                [self refreshCandidateUI];
+                return NO;
+            }
             _hasMarkedText = YES;
             if (initialDoc) _lastDocumentID = initialDoc;
             _lastDeliveredRaw = [_session.raw copy];
@@ -1172,8 +1240,9 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
             }
         } @catch (NSException *e) {
             (void)e;
-            NSUUID *errDoc = QPProxyDocumentID(proxy);
-            if (errDoc != nil && (initialDoc == nil || ![initialDoc isEqual:errDoc])) {
+            NSUUID *errDoc = nil;
+            BOOL errOK = QPQueryProxyDocumentID(proxy, &errDoc);
+            if (errOK && QPProxyDocumentSwitched(initialDoc, errDoc)) {
                 _virtualCursor = 0;
                 _hasMarkedText = NO;
                 _needsUnmarkBeforeNextEdit = NO;
@@ -1207,12 +1276,41 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     } else if (_hasMarkedText) {
         @try {
             [proxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
+            NSUUID *midDoc = nil;
+            BOOL midOK = QPQueryProxyDocumentID(proxy, &midDoc);
+            if (!midOK || QPProxyDocumentSwitched(initialDoc, midDoc)) {
+                _virtualCursor = 0;
+                _hasMarkedText = NO;
+                if (midOK) {
+                    _needsUnmarkBeforeNextEdit = NO;
+                    _lastDocumentID = midDoc;
+                } else {
+                    _needsUnmarkBeforeNextEdit = YES;
+                }
+                _lastDeliveredRaw = nil;
+                _lastDeliveredT9Filter = nil;
+                _lastSpaceTime = 0;
+                [self clearMarkedAnchors];
+                [_session clear];
+                [_session purgeIdleState];
+                _keyGrid.composing = NO;
+                [self collapseExpandedCandidates];
+                [self refreshCandidateUI];
+                return NO;
+            }
             [proxy unmarkText];
             _hasMarkedText = NO;
         } @catch (NSException *e) {
             (void)e;
             _hasMarkedText = NO;
-            _needsUnmarkBeforeNextEdit = YES;
+            NSUUID *errDoc = nil;
+            BOOL errOK = QPQueryProxyDocumentID(proxy, &errDoc);
+            if (errOK && QPProxyDocumentSwitched(initialDoc, errDoc)) {
+                _needsUnmarkBeforeNextEdit = NO;
+                _lastDocumentID = errDoc;
+            } else {
+                _needsUnmarkBeforeNextEdit = YES;
+            }
         }
         _lastDeliveredRaw = nil;
         _lastDeliveredT9Filter = nil;
@@ -1247,7 +1345,14 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     }
     NSString *raw = [self fallbackLiteralForSession];
     [_session clear];
-    NSUUID *beforeDoc = QPProxyDocumentID(proxy);
+    NSUUID *beforeDoc = nil;
+    if (!QPQueryProxyDocumentID(proxy, &beforeDoc)) {
+        [_session purgeIdleState];
+        _keyGrid.composing = NO;
+        [self collapseExpandedCandidates];
+        [self refreshCandidateUI];
+        return NO;
+    }
     [self markProxyEdited];
     BOOL ok = YES;
     if (raw.length) {
@@ -1257,24 +1362,48 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     } else if (_hasMarkedText) {
         @try {
             [proxy setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
-            [proxy unmarkText];
-            _hasMarkedText = NO;
+            NSUUID *midDoc = nil;
+            BOOL midOK = QPQueryProxyDocumentID(proxy, &midDoc);
+            if (!midOK || QPProxyDocumentSwitched(beforeDoc, midDoc)) {
+                _hasMarkedText = NO;
+                if (midOK) {
+                    _needsUnmarkBeforeNextEdit = NO;
+                    _lastDocumentID = midDoc;
+                } else {
+                    _needsUnmarkBeforeNextEdit = YES;
+                }
+                _lastSpaceTime = 0;
+                ok = NO;
+            } else {
+                [proxy unmarkText];
+                _hasMarkedText = NO;
+            }
         } @catch (NSException *e) {
             (void)e;
             _hasMarkedText = NO;
-            _needsUnmarkBeforeNextEdit = YES;
+            NSUUID *errDoc = nil;
+            BOOL errOK = QPQueryProxyDocumentID(proxy, &errDoc);
+            if (errOK && QPProxyDocumentSwitched(beforeDoc, errDoc)) {
+                _needsUnmarkBeforeNextEdit = NO;
+                _lastDocumentID = errDoc;
+            } else {
+                _needsUnmarkBeforeNextEdit = YES;
+            }
             ok = NO;
         }
         [_session purgeIdleState];
     }
     _lastDeliveredRaw = nil;
     _lastDeliveredT9Filter = nil;
-    NSUUID *afterDoc = QPProxyDocumentID(proxy);
-    if (afterDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:afterDoc])) {
+    NSUUID *afterDoc = nil;
+    BOOL afterOK = QPQueryProxyDocumentID(proxy, &afterDoc);
+    if (!afterOK || QPProxyDocumentSwitched(beforeDoc, afterDoc)) {
         _hasMarkedText = NO;
-        _needsUnmarkBeforeNextEdit = NO;
+        if (afterOK) {
+            _needsUnmarkBeforeNextEdit = NO;
+            _lastDocumentID = afterDoc;
+        }
         _lastSpaceTime = 0;
-        _lastDocumentID = afterDoc;
         ok = NO;
     }
     _keyGrid.composing = NO;
@@ -1388,7 +1517,8 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     if (!proxy) return;
     QPProxyContinuityState cont = [self verifyActiveProxyContinuity:proxy];
     if (cont == QPProxyContinuityUnverified) return;
-    NSUUID *beforeDoc = QPProxyDocumentID(proxy);
+    NSUUID *beforeDoc = nil;
+    if (!QPQueryProxyDocumentID(proxy, &beforeDoc)) return;
     if (_session.raw.length) {
         BOOL isDigit = (text.length == 1 && [text characterAtIndex:0] >= '0' && [text characterAtIndex:0] <= '9');
         if (!isDigit && [_session key:0 characters:text flags:0]) {
@@ -1398,8 +1528,9 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
         if (![self commitTopCandidateOrRaw]) {
             return;
         }
-        NSUUID *afterDoc = QPProxyDocumentID(proxy);
-        if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) {
+        NSUUID *afterDoc = nil;
+        BOOL afterOK = QPQueryProxyDocumentID(proxy, &afterDoc);
+        if (QPProxyDocumentChangedOrLost(beforeDoc, afterOK, afterDoc)) {
             return;
         }
     }
@@ -1467,11 +1598,13 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     BOOL wasComposing = (_session.raw.length > 0 || _hasMarkedText || _needsUnmarkBeforeNextEdit);
     QPProxyContinuityState cont = [self verifyActiveProxyContinuity:proxy];
     if (cont != QPProxyContinuityIntact && wasComposing) return;
-    NSUUID *beforeDoc = QPProxyDocumentID(proxy);
+    NSUUID *beforeDoc = nil;
+    if (!QPQueryProxyDocumentID(proxy, &beforeDoc)) return;
     if (_session.raw.length) {
         if (![self commitRawPreedit]) return;
-        NSUUID *afterDoc = QPProxyDocumentID(proxy);
-        if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) return;
+        NSUUID *afterDoc = nil;
+        BOOL afterOK = QPQueryProxyDocumentID(proxy, &afterDoc);
+        if (QPProxyDocumentChangedOrLost(beforeDoc, afterOK, afterDoc)) return;
     }
     if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES]) return;
     if (_session.predicting) {
