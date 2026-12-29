@@ -9,6 +9,9 @@
 - (dispatch_time_t)rankingDeadline {
     return self.expire ? DISPATCH_TIME_NOW : dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC);
 }
+- (NSUInteger)lateRankingWindowMilliseconds {
+    return 2000;
+}
 @end
 
 #define Check(condition) do { if (!(condition)) { fprintf(stderr,"Variant check failed, line %d\n",__LINE__); return 1; } } while (0)
@@ -20,7 +23,13 @@ static BOOL type(Session *s, NSString *keys) {
 
 static void finish(dispatch_queue_t worker) {
     dispatch_sync(worker,^{});
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.005]];
+    __block BOOL drained=NO;
+    dispatch_async(dispatch_get_main_queue(),^{ drained=YES; });
+    NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:2.0];
+    while (!drained && [limit timeIntervalSinceNow]>0) {
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+                               beforeDate:[NSDate dateWithTimeIntervalSinceNow:.002]];
+    }
 }
 
 int main(int argc,char **argv) {
@@ -94,15 +103,32 @@ int main(int argc,char **argv) {
             finish(worker);
             engine.disableCorrections=NO;
             if (!mode) {
-                Check(updates==1 && [s.items.firstObject.text isEqual:word]);
+                if (updates!=1 || ![s.items.firstObject.text isEqual:word]) {
+                    fprintf(stderr,"Variant mode 0 mismatch: updates=%u got=%s expected=%s\n",
+                            updates,s.items.firstObject.text.UTF8String ?: "(null)",word.UTF8String);
+                }
+                Check(updates==1);
+                Check([s.items.firstObject.text isEqual:word]);
                 Check(type(s,@" ") && [s.commit isEqual:word] && !s.raw.length);
             } else if (mode==5) {
                 // Backspace schedules a valid new lookup. The stale full-key
                 // response must not be visible, even when both jobs finish.
-                Check(updates<=1 && [s.items.firstObject.text isEqual:shorter]);
+                if (updates>1 || ![s.items.firstObject.text isEqual:shorter]) {
+                    fprintf(stderr,"Variant mode 5 backspace mismatch: updates=%u got=%s expected=%s raw=%s\n",
+                            updates,s.items.firstObject.text.UTF8String ?: "(null)",
+                            shorter.UTF8String ?: "(null)",s.raw.UTF8String ?: "(null)");
+                }
+                Check(updates<=1);
+                Check([s.items.firstObject.text isEqual:shorter]);
                 Check([s.raw isEqual:[keys substringToIndex:keys.length-1]]);
             } else {
-                Check(!updates && (before==s.items.firstObject.text || [s.items.firstObject.text isEqual:before]));
+                if (updates || !(before==s.items.firstObject.text || [s.items.firstObject.text isEqual:before])) {
+                    fprintf(stderr,"Variant mode %d invalidation mismatch: updates=%u got=%s before=%s\n",
+                            mode,updates,s.items.firstObject.text.UTF8String ?: "(null)",
+                            before.UTF8String ?: "(null)");
+                }
+                Check(!updates);
+                Check(before==s.items.firstObject.text || [s.items.firstObject.text isEqual:before]);
                 if (mode==1) Check([s.commit isEqual:literal] && !s.raw.length);
             }
         }

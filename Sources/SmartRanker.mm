@@ -1882,6 +1882,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
 - (dispatch_time_t)rankingDeadline {
     return dispatch_time(DISPATCH_TIME_NOW,6*NSEC_PER_MSEC);
 }
+- (NSUInteger)lateRankingWindowMilliseconds {
+    return 60;
+}
 - (QPRankState *)newCompositionState {
     return [QPRankState new];
 }
@@ -1989,7 +1992,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     void (^publish)(NSArray<Candidate *> *, BOOL) = nil;
     if (state) publish = state.lateRanking;
     const uint64_t ticket=state ? state->request.load() : 0;
-    const auto expires=qp_native::Decode::Clock::now()+std::chrono::milliseconds(60);
+    const auto expires=qp_native::Decode::Clock::now()+std::chrono::milliseconds([self lateRankingWindowMilliseconds]);
     dispatch_semaphore_t ranked=ordinary && variants ? dispatch_semaphore_create(0) : nullptr;
 #endif
     dispatch_async(_queue,^{ @autoreleasepool {

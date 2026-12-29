@@ -83,6 +83,7 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 @property(nonatomic) BOOL unavailableMarkedRange;
 @property(nonatomic) NSUInteger throwHasMarkedTextCount;
 @property(nonatomic, copy) NSString *clientIdentifier;
+@property(nonatomic, strong) NSMutableArray<NSString *> *scriptedClientIdentifiers;
 @property(nonatomic) BOOL throwClientIdentifier;
 @property(nonatomic, copy) void (^onTargetIDQuery)(void);
 @property(nonatomic, copy) void (^onHasMarkedTextQuery)(void);
@@ -148,6 +149,11 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 - (NSString *)uniqueClientIdentifierString {
     if (_throwClientIdentifier) {
         [NSException raise:@"SimulatedIPCError" format:@"uniqueClientIdentifierString failed"];
+    }
+    if (_scriptedClientIdentifiers.count > 0) {
+        NSString *next = _scriptedClientIdentifiers.firstObject;
+        [_scriptedClientIdentifiers removeObjectAtIndex:0];
+        _clientIdentifier = [next isKindOfClass:NSString.class] ? next : nil;
     }
     NSString *val = _clientIdentifier;
     if (_onTargetIDQuery) {
@@ -3876,7 +3882,7 @@ static void checkController(Engine *engine) {
                 assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 11.0 + i * 0.02) client:imkClient]);
             }
             assert([imkDoc.text isEqual:@"现在输入不了中文"] && !imkDoc.marked.length);
-            assert(imkProxy.identifierCalls == 2); // Calibrated once on Key 1, zero calls on Keys 2..27!
+            assert(imkProxy.identifierCalls == 5); // Confirmed nonce on Key 1 (3 pre + 2 post), zero calls on Keys 2..27!
 
             // Line-wrap NBSP under blur/refocus on real IMK nonce session:
             for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
@@ -3890,7 +3896,7 @@ static void checkController(Engine *engine) {
             imkDoc.turnMutations = 0;
             assert([imkCtl handleEvent:keyDownEvent(0, @" ", 0, 12.2) client:imkClient]);
             assert([imkDoc.text isEqual:@"现在输入不了中文单独"] && !imkDoc.marked.length);
-            assert(imkProxy.identifierCalls == 2);
+            assert(imkProxy.identifierCalls == 5);
 
             // Secure Event Input retracts active inline mark cleanly without false target mismatch:
             for (NSString *ch in @[@"n", @"i"]) {
@@ -3932,7 +3938,7 @@ static void checkController(Engine *engine) {
                 assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 13.4) client:imkClient]);
             }
             assert([imkDoc.text isEqual:@"现在输入不了中文单独好"] && !imkDoc.marked.length);
-            assert(imkProxy.identifierCalls == 2);
+            assert(imkProxy.identifierCalls == 5);
 
             // Real `_IMKServerLegacy` wrapper reconnect & spurious `activateServer:` -> `deactivateServer:` race:
             //   (a) Controller initialized with `imkClient` (`wrapper_1`), then `_IMKServerLegacy` reuses the controller
@@ -3964,7 +3970,148 @@ static void checkController(Engine *engine) {
                 assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 14.0 + i * 0.02) client:imkClient2]);
             }
             assert([imkDoc2.text isEqual:@"这台机器也是一样"] && !imkDoc2.marked.length);
-            assert(imkProxy2.identifierCalls == 2);
+            assert(imkProxy2.identifierCalls == 5);
+        }
+
+        // 3i. Non-sticky target-ID verification when initial reads straddle a real cross-field switch:
+        //   Covers both `window-1 -> window-A` (first two reads differ, then stabilize on `window-A`) and
+        //   `window-1 -> window-X -> window-A` (three distinct initial reads before stabilizing on `window-A`),
+        //   with and without `activateServer:`, across both multi-letter ("dandu") and 1-letter ("d") compositions:
+        //   (1) Switching `window-A -> window-2` (where B holds "二窗" and identical-offset NBSP `dan\u00A0du` or `d`)
+        //       MUST block Space, Mouse click, Digit 1, Escape, Backspace, commitComposition:, deactivateServer:,
+        //       and Secure Event Input (`insertCalls == 0`, `setMarkedCalls == 0`).
+        //   (2) Staying in `window-A` with line-wrap NBSP `dan\u00A0du` commits "行尾单独" via Space or Mouse click
+        //       and continues typing normally.
+        {
+            NSArray<NSArray<NSString *> *> *initialScripts = @[
+                @[@"window-1", @"window-A"],
+                @[@"window-1", @"window-X", @"window-A"],
+            ];
+            for (NSArray<NSString *> *script in initialScripts) {
+                for (int coldStart = 0; coldStart <= 1; ++coldStart) {
+                    for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
+                        for (int singleChar = 0; singleChar <= 1; ++singleChar) {
+                            for (int op = 0; op < 8; ++op) {
+                                Document *sDoc = [Document new];
+                                sDoc.text = @"行尾";
+                                sDoc.scriptedClientIdentifiers = [script mutableCopy];
+                                NoHasMarkedTextClientProxy *sProxy = nil;
+                                id<IMKTextInput> sClient = (id<IMKTextInput>)sDoc;
+                                if (!hasMarkAPI) {
+                                    sProxy = [NoHasMarkedTextClientProxy new];
+                                    sProxy.target = sDoc;
+                                    sClient = (id<IMKTextInput>)sProxy;
+                                }
+                                LearnedWords *sLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                                QingInputController *sCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                           ranker:(SmartRanker *)[StubRanker new]
+                                                                                                         learning:sLearn
+                                                                                                            modes:nil
+                                                                                                           client:sClient];
+                                simulatedSecureInput = NO;
+                                if (!coldStart) {
+                                    [sCtl activateServer:sClient];
+                                }
+                                NSArray<NSString *> *keys = singleChar ? @[@"d"] : @[@"d", @"a", @"n", @"d", @"u"];
+                                for (NSString *ch in keys) {
+                                    sDoc.turnMutations = 0;
+                                    assert([sCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:sClient]);
+                                }
+                                assert([sDoc.clientIdentifier isEqual:@"window-A"]);
+                                assert(sCtl.candidatesVisible && sCtl.candidateClickHandler != nil);
+                                void (^savedClick)(NSInteger) = sCtl.candidateClickHandler;
+
+                                // Simulate transient focus loss & target switch to `window-2` with matching offset & NBSP preedit:
+                                if (op == 1) {
+                                    [sCtl setValue:@YES forKey:@"_deferredUnderNilFocus"];
+                                } else {
+                                    [sCtl setSimulatedFocusedClient:nil];
+                                    assert(![sCtl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.03) client:sClient]);
+                                    [sCtl setSimulatedFocusedClient:sClient];
+                                }
+                                NSString *bMark = singleChar ? @"d" : @"dan\u00A0du";
+                                sDoc.text = @"二窗";
+                                sDoc.marked = bMark;
+                                sDoc.clientIdentifier = @"window-2";
+
+                                NSUInteger setBefore = sDoc.setMarkedCalls;
+                                NSUInteger insBefore = sDoc.insertCalls;
+                                sDoc.turnMutations = 0;
+
+                                if (op == 0) {
+                                    assert(![sCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.05) client:sClient]);
+                                } else if (op == 1) {
+                                    savedClick(0);
+                                } else if (op == 2) {
+                                    assert(![sCtl handleEvent:keyDownEvent(0, @"1", 0, gSimEventClock + 0.05) client:sClient]);
+                                } else if (op == 3) {
+                                    assert(![sCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.05) client:sClient]);
+                                } else if (op == 4) {
+                                    assert(![sCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.05) client:sClient]);
+                                } else if (op == 5) {
+                                    [sCtl commitComposition:sClient];
+                                } else if (op == 6) {
+                                    [sCtl deactivateServer:sClient];
+                                } else {
+                                    simulatedSecureInput = YES;
+                                    assert(![sCtl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.05) client:sClient]);
+                                    simulatedSecureInput = NO;
+                                }
+
+                                assert([sDoc.text isEqual:@"二窗"]);
+                                assert([sDoc.marked isEqual:bMark]);
+                                assert(sDoc.insertCalls == insBefore && sDoc.setMarkedCalls == setBefore);
+                            }
+                        }
+
+                        // Same-target line-wrap NBSP in `window-A` after initial `window-1 -> ... -> window-A` switch
+                        // commits cleanly via BOTH Space (commitViaClick == 0) and Mouse click (commitViaClick == 1)
+                        // and continues subsequent Chinese composition without lockup:
+                        for (int commitViaClick = 0; commitViaClick <= 1; ++commitViaClick) {
+                            Document *aDoc = [Document new];
+                            aDoc.text = @"行尾";
+                            aDoc.scriptedClientIdentifiers = [script mutableCopy];
+                            NoHasMarkedTextClientProxy *aProxy = nil;
+                            id<IMKTextInput> aClient = (id<IMKTextInput>)aDoc;
+                            if (!hasMarkAPI) {
+                                aProxy = [NoHasMarkedTextClientProxy new];
+                                aProxy.target = aDoc;
+                                aClient = (id<IMKTextInput>)aProxy;
+                            }
+                            QingInputController *aCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                       ranker:(SmartRanker *)[StubRanker new]
+                                                                                                     learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                        modes:nil
+                                                                                                       client:aClient];
+                            if (!coldStart) [aCtl activateServer:aClient];
+                            for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
+                                aDoc.turnMutations = 0;
+                                assert([aCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:aClient]);
+                            }
+                            void (^clickCand)(NSInteger) = aCtl.candidateClickHandler;
+                            assert(clickCand != nil);
+                            aDoc.marked = @"dan\u00A0du";
+                            if (commitViaClick) {
+                                [aCtl setValue:@YES forKey:@"_deferredUnderNilFocus"];
+                                aDoc.turnMutations = 0;
+                                clickCand(0);
+                            } else {
+                                [aCtl setSimulatedFocusedClient:nil];
+                                assert(![aCtl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.03) client:aClient]);
+                                [aCtl setSimulatedFocusedClient:aClient];
+                                aDoc.turnMutations = 0;
+                                assert([aCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.04) client:aClient]);
+                            }
+                            assert([aDoc.text isEqual:@"行尾单独"] && !aDoc.marked.length);
+                            for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                                aDoc.turnMutations = 0;
+                                assert([aCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:aClient]);
+                            }
+                            assert([aDoc.text isEqual:@"行尾单独你好"] && !aDoc.marked.length);
+                        }
+                    }
+                }
+            }
         }
     }
     QPTestSecureInputHook = NULL;

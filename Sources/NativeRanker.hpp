@@ -94,9 +94,10 @@ struct Reader {
 static constexpr size_t bnnsPad = 4096;
 
 struct Buffer {
-    Floats state, state0, attention, fa, fb;
+    Floats state, state0, attention, fa, fb, fw;
     Halves a, b, v0, qkv, out, up, down, beamIn, beamOut;
     std::vector<uint8_t> work;
+    bool forceFp32MatMul = false;
     void reserve(size_t count, size_t d, size_t h) {
         state.resize(count * d);
         state0.resize(count * d);
@@ -235,14 +236,10 @@ struct Projection {
         m.data = x;
         return m;
     }
-    void unpack(Half *coefficients) const noexcept {
-        if (codes.empty()) compact.expand(coefficients, input, output);
-        else expand8(coefficients);
-    }
-    void multiply(size_t n, Half *x, Half *coefficients, Half *y, Buffer &buf) const {
-        auto a = matrix(x, n, input);
-        auto b = matrix(coefficients, input, output);
-        auto c = matrix(y, n, output);
+    static void rawBnnsMatMul(size_t rows, size_t in, size_t out, Half *x, Half *w, Half *y, Buffer &buf) {
+        auto a = matrix(x, rows, in);
+        auto b = matrix(w, in, out);
+        auto c = matrix(y, rows, out);
         BNNSFilterParameters params{};
         params.n_threads = 1;
 #pragma clang diagnostic push
@@ -251,6 +248,132 @@ struct Projection {
         if (BNNSMatMul(false, false, 1.f, &a, &b, &c, buf.scratch(need), &params))
             throw std::runtime_error("QingPin matrix multiplication failed");
 #pragma clang diagnostic pop
+    }
+    static void fp32GemmFromHalf(size_t rows, size_t in, size_t out,
+                                 const Half *xHalf, const Half *wHalf, Half *yHalf, Buffer &buf) {
+        using VecF16 = Half __attribute__((ext_vector_type(16)));
+        using VecF32 = float __attribute__((ext_vector_type(16)));
+        const size_t xCount = rows * in;
+        const size_t wCount = in * out;
+        const size_t yCount = rows * out;
+        if (buf.fa.size() < xCount) buf.fa.resize(xCount);
+        if (buf.fw.size() < wCount) buf.fw.resize(wCount);
+        if (buf.fb.size() < yCount) buf.fb.resize(yCount);
+
+        size_t i = 0;
+        for (; i + 16 <= xCount; i += 16) {
+            VecF16 hv;
+            std::memcpy(&hv, xHalf + i, sizeof(hv));
+            VecF32 fv = __builtin_convertvector(hv, VecF32);
+            std::memcpy(buf.fa.data() + i, &fv, sizeof(fv));
+        }
+        for (; i < xCount; ++i) buf.fa[i] = float(xHalf[i]);
+
+        i = 0;
+        for (; i + 16 <= wCount; i += 16) {
+            VecF16 hv;
+            std::memcpy(&hv, wHalf + i, sizeof(hv));
+            VecF32 fv = __builtin_convertvector(hv, VecF32);
+            std::memcpy(buf.fw.data() + i, &fv, sizeof(fv));
+        }
+        for (; i < wCount; ++i) buf.fw[i] = float(wHalf[i]);
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                    int(rows), int(out), int(in), 1.0f,
+                    buf.fa.data(), int(in), buf.fw.data(), int(out),
+                    0.0f, buf.fb.data(), int(out));
+#pragma clang diagnostic pop
+
+        i = 0;
+        for (; i + 16 <= yCount; i += 16) {
+            VecF32 fv;
+            std::memcpy(&fv, buf.fb.data() + i, sizeof(fv));
+            VecF16 hv = __builtin_convertvector(fv, VecF16);
+            std::memcpy(yHalf + i, &hv, sizeof(hv));
+        }
+        for (; i < yCount; ++i) yHalf[i] = Half(buf.fb[i]);
+    }
+    // Bare-metal Apple Silicon dispatches `BNNSMatMul` to AMX with FP32 accumulation (row-invariant across M),
+    // whereas virtualized runners without AMX (e.g. GitHub Actions `macos-15` VMs) fall back to NEON FP16 kernels
+    // whose precision and tiling vary with M, drifting incremental KV-cache reuse against full-tree passes.
+    static bool bnnsHasDeterministicFp32Accum() {
+        static const bool ok = []() -> bool {
+            try {
+                if (@available(macOS 15.0, iOS 18.0, *)) {
+                    BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
+                }
+                Buffer probeBuf;
+                constexpr size_t kMMax = 125, kUlpK = 256, kMixK = 560, kOut = 32;
+                const size_t batchSizes[] = {1, 2, 3, 4, 8, 11, 64, 124, 125};
+
+                // 1) ULP-absorption test: 32.0 + 255 * 2^-10 == 32.2490234375 -> Half(32.25) under FP32 accumulation,
+                //    but collapses to < 32.25 under any FP16 accumulator (ULP(32.0) = 0.03125).
+                Halves xUlp(kMMax * kUlpK + bnnsPad, Half(0.f));
+                Halves wUlp(kUlpK * kOut + bnnsPad, Half(0.f));
+                Halves yUlp(kMMax * kOut + bnnsPad, Half(0.f));
+                for (size_t k = 0; k < kUlpK; ++k) {
+                    const Half xv = (k == 0) ? Half(32.0f) : Half(0.125f);
+                    const Half wv = (k == 0) ? Half(1.0f) : Half(0.0078125f);
+                    for (size_t m = 0; m < kMMax; ++m) xUlp[m * kUlpK + k] = xv;
+                    for (size_t n = 0; n < kOut; ++n) wUlp[k * kOut + n] = wv;
+                }
+                const Half expectedUlp = Half(32.25f);
+                for (size_t m : batchSizes) {
+                    std::fill_n(yUlp.data(), m * kOut, Half(0.f));
+                    rawBnnsMatMul(m, kUlpK, kOut, xUlp.data(), wUlp.data(), yUlp.data(), probeBuf);
+                    for (size_t i = 0; i < m * kOut; ++i) {
+                        if (yUlp[i] != expectedUlp) return false;
+                    }
+                }
+
+                // 2) Batch-slice invariance test at SwiGLU width K = 560: sub-slices [kMMax - m, kMMax) must
+                //    match the full M = 125 pass identically so incremental prefix-cache reuse has zero M-drift.
+                Halves xMix(kMMax * kMixK + bnnsPad, Half(0.f));
+                Halves wMix(kMixK * kOut + bnnsPad, Half(0.f));
+                Halves yFull(kMMax * kOut + bnnsPad, Half(0.f));
+                Halves ySub(kMMax * kOut + bnnsPad, Half(0.f));
+                uint32_t seed = 0x9e3779b9u;
+                auto nextHalf = [&]() -> Half {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    const float val = (float(int32_t(seed & 0xffffu) - 32768) / 32768.0f) * 0.75f;
+                    return Half(val);
+                };
+                for (size_t i = 0; i < kMMax * kMixK; ++i) xMix[i] = nextHalf();
+                for (size_t i = 0; i < kMixK * kOut; ++i) wMix[i] = nextHalf();
+                rawBnnsMatMul(kMMax, kMixK, kOut, xMix.data(), wMix.data(), yFull.data(), probeBuf);
+                for (size_t m : batchSizes) {
+                    const size_t off = kMMax - m;
+                    std::fill_n(ySub.data(), m * kOut, Half(0.f));
+                    rawBnnsMatMul(m, kMixK, kOut, xMix.data() + off * kMixK, wMix.data(), ySub.data(), probeBuf);
+                    for (size_t i = 0; i < m * kOut; ++i) {
+                        if (ySub[i] != yFull[off * kOut + i]) return false;
+                    }
+                }
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }();
+        return ok;
+    }
+    static void multiplyHalf(size_t rows, size_t in, size_t out, Half *x, Half *w, Half *y, Buffer &buf) {
+        if (!rows) return;
+        if (!buf.forceFp32MatMul && bnnsHasDeterministicFp32Accum()) {
+            rawBnnsMatMul(rows, in, out, x, w, y, buf);
+        } else {
+            fp32GemmFromHalf(rows, in, out, x, w, y, buf);
+        }
+    }
+    void unpack(Half *coefficients) const noexcept {
+        if (codes.empty()) compact.expand(coefficients, input, output);
+        else expand8(coefficients);
+    }
+    void multiply(size_t n, Half *x, Half *coefficients, Half *y, Buffer &buf) const {
+        multiplyHalf(n, input, output, x, coefficients, y, buf);
     }
     void residual(size_t n, Half *x, Half *coefficients, Buffer &buf) const {
         multiply(n, x, coefficients, buf.b.data(), buf);
@@ -1386,17 +1509,7 @@ struct Model {
         std::memset(temp.beamOut.data() + outElems, 0, bnnsPad * sizeof(Half));
         const float *src = temp.attention.data() + startNode * d;
         for (size_t i = 0; i < rows * d; ++i) temp.beamIn[i] = Half(src[i]);
-        auto a = Projection::matrix(temp.beamIn.data(), rows, d);
-        auto b = Projection::matrix(hanziHalf.data(), d, beamVocab);
-        auto c = Projection::matrix(temp.beamOut.data(), rows, beamVocab);
-        BNNSFilterParameters params{};
-        params.n_threads = 1;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        ssize_t need = BNNSMatMulWorkspaceSize(false, false, 1.f, &a, &b, &c, &params);
-        if (BNNSMatMul(false, false, 1.f, &a, &b, &c, temp.scratch(need), &params))
-            throw std::runtime_error("Beam projection matmul failed");
-#pragma clang diagnostic pop
+        Projection::multiplyHalf(rows, d, beamVocab, temp.beamIn.data(), hanziHalf.data(), temp.beamOut.data(), temp);
     }
 
     NSArray *scores(NSArray<NSString *> *words, NSString *ctx, NSString *key = nil, bool includeEos = false) {

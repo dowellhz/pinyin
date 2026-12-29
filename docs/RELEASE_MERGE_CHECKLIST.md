@@ -4,23 +4,23 @@
 
 ---
 
-## 一、架构隔离与文件范围核对
+## 一、发布前已入库构建输入与工作区清洁度核对
 
-本次改动严格限制在**共享核心引擎层（`Sources/`）、词表与模型资源（`Data/`、`Resources/`）、词库编译与校验工具（`Tools/`）及训练模块（`Training/`）**，未改动 macOS `Client.m` / `Controller.m` / `Panel.m` 与 iOS `KeyboardViewController.m` 等前端焦点与 UI 状态机逻辑。
+当前仓库已完整跟踪核心引擎层（`Sources/`）、macOS 与 iOS 平台前端（`Sources/Client.{h,m}`、`Sources/Controller.{h,m}`、`iOS/`）、词表与模型资源（`Data/`、`Resources/`）、构建校验脚本（`Tools/`）及训练模块（`Training/`）。每次正式发版或打 Tag 前请重点核对以下两项：
 
-### 1. 必须执行 `git add` 的新增文件（共 3 项）
+### 1. 关键构建输入文件完整性核对
 
-以下 3 个文件为本次新增（`git status` 显示为 `??`），漏加任意一项会导致编译失败或纯声母索引缺失：
+确认以下构建输入均处于 Git 已跟踪且无意外缺失状态（漏缺会导致编译失败或纯声母索引被跳过）：
 
 | 相对路径 | 用途说明 | 关联校验 |
 |---|---|---|
-| [../Data/initials.tsv](../Data/initials.tsv) | `3,438` 条 MIT 开源授权的 `3..8` 字高频完整口语短语，仅供 `words.bin` 中 `@` 纯无元音声母命名空间使用 | 已在 [../Data/NOTICE.md](../Data/NOTICE.md) 登记开源授权说明 |
-| [../Sources/T9SyllablePrior.h](../Sources/T9SyllablePrior.h) | iOS 九宫格（T9）合法音节单字/起首/二元先验查表 | 被 `Engine.m` 与 `SmartRanker.mm` 在 `TARGET_OS_IOS \|\| defined(QP_ENABLE_T9)` 下引用 |
-| [../Sources/T9MlpWeights.hpp](../Sources/T9MlpWeights.hpp) | iOS 九宫格候选与词格重排轻量 MLP 权重（含错拼误报正则化） | 被 `SmartRanker.mm` 引用，无需修改 [../iOS/gen_xcodeproj.py](../iOS/gen_xcodeproj.py)（`-ISources` 自动检索） |
+| [../Data/initials.tsv](../Data/initials.tsv) | `3,438` 条 MIT 开源授权的 `3..8` 字高频完整口语短语，仅供 `words.bin` 中 `@` 纯无元音声母命名空间使用 | 已纳入 Git 并在 [../Data/NOTICE.md](../Data/NOTICE.md) 登记开源授权说明 |
+| [../Sources/T9SyllablePrior.h](../Sources/T9SyllablePrior.h) | iOS 九宫格（T9）合法音节单字/起首/二元先验查表 | 已纳入 Git，被 `Engine.m` 与 `SmartRanker.mm` 在 `TARGET_OS_IOS \|\| defined(QP_ENABLE_T9)` 下引用 |
+| [../Sources/T9MlpWeights.hpp](../Sources/T9MlpWeights.hpp) | iOS 九宫格候选与词格重排轻量 MLP 权重（含错拼误报正则化） | 已纳入 Git，被 `SmartRanker.mm` 引用（`-ISources` 自动检索） |
 
 ### 2. 切勿误提交的本地临时审查草稿
 
-合入时**请勿盲目使用 `git add -A`**。先检查 `docs/` 下是否存在无需随正式版公开的临时审查草稿（如 `docs/*_REVIEW.md`、`docs/IME_SYSTEM_AUDIT.md`、`docs/MACOS_STABILITY_TESTS.md` 及本清单），按发版要求仅纳入正式跟踪文档。
+发版提交时**请勿盲目使用 `git add -A`**。先执行 `git status --short` 检查 `docs/` 下是否存在无需随正式版入库的未跟踪临时审查草稿（如 `docs/*_REVIEW.md`、`docs/IME_SYSTEM_AUDIT.md`、`docs/MACOS_STABILITY_TESTS.md`），仅暂存正式跟踪的源码、资源与文档。
 
 ---
 

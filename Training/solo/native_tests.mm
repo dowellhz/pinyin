@@ -106,43 +106,85 @@ static void reuseTest(NSString *folder) {
     QPNativeRank *model=[[QPNativeRank alloc] initWithFolder:folder];
     assert(model);
     auto net=model.network;
-    Prefix a,b;
-    auto check=[&](Prefix &saved,NSArray<NSString *> *words,NSString *ctx) {
-        Tree tree;
-        assert(tree.pack(words,ctx,context,net->ids));
-        // Overwrite the model's scratch buffers with a different request
-        // between computing the reference and using the saved prefix.
-        NSArray<NSNumber *> *expected=net->scores(tree);
-        assert(expected.count==words.count);
-        net->scores(@[@"工作",@"下班",@"回家"],@"今天");
-        net->prefix=&saved;
-        NSArray<NSNumber *> *actual=net->scores(tree);
+    const bool bnnsFp32=Projection::bnnsHasDeterministicFp32Accum();
+    NSMutableArray<NSArray<NSNumber *> *> *defaultOutputs=[NSMutableArray array];
+    for (int backend=0;backend<2;++backend) {
+        net->temp.forceFp32MatMul=(backend==1);
+        Prefix a,b;
+        unsigned group=0;
+        auto check=[&](Prefix &saved,NSArray<NSString *> *words,NSString *ctx) {
+            ++group;
+            Tree tree;
+            assert(tree.pack(words,ctx,context,net->ids));
+            const size_t sharedBefore=saved.shared(tree);
+            // Overwrite the model's scratch buffers with a different request
+            // between computing the reference and using the saved prefix.
+            NSArray<NSNumber *> *expected=net->scores(tree);
+            assert(expected.count==words.count);
+            net->scores(@[@"工作",@"下班",@"回家"],@"今天");
+            net->prefix=&saved;
+            NSArray<NSNumber *> *actual=net->scores(tree);
+            net->prefix=nullptr;
+            assert(actual.count==words.count && saved.count<=Prefix::limit);
+            for (NSUInteger i=0;i<expected.count;i++) {
+                double expVal=expected[i].doubleValue, actVal=actual[i].doubleValue;
+                double diff=std::abs(expVal-actVal);
+                if (!(diff<.002)) {
+                    fprintf(stderr,
+                            "reuseTest parity mismatch (backend=%d bnnsFp32=%d group=%u item=%lu/%lu "
+                            "nodes=%zu shared=%zu word=%s): expected=%.8f actual=%.8f diff=%.8f "
+                            "bestExp=%lu bestAct=%lu\n",
+                            backend,int(bnnsFp32),group,(unsigned long)i,(unsigned long)words.count,
+                            tree.nodes.size(),sharedBefore,words[i].UTF8String,expVal,actVal,diff,
+                            (unsigned long)bestIndex(expected),(unsigned long)bestIndex(actual));
+                    assert(diff<.002);
+                }
+            }
+            if (bestIndex(expected)!=bestIndex(actual)) {
+                fprintf(stderr,
+                        "reuseTest bestIndex mismatch (backend=%d bnnsFp32=%d group=%u): bestExp=%lu bestAct=%lu\n",
+                        backend,int(bnnsFp32),group,(unsigned long)bestIndex(expected),(unsigned long)bestIndex(actual));
+                assert(bestIndex(expected)==bestIndex(actual));
+            }
+            if (backend==0) {
+                [defaultOutputs addObject:expected];
+            } else {
+                NSArray<NSNumber *> *ref=defaultOutputs[group-1];
+                for (NSUInteger i=0;i<expected.count;i++) {
+                    double crossDiff=std::abs(ref[i].doubleValue-expected[i].doubleValue);
+                    if (!(crossDiff<.002)) {
+                        fprintf(stderr,
+                                "reuseTest BNNS vs SGEMM mismatch (bnnsFp32=%d group=%u item=%lu word=%s): "
+                                "default=%.8f fp32Gemm=%.8f diff=%.8f\n",
+                                int(bnnsFp32),group,(unsigned long)i,words[i].UTF8String,
+                                ref[i].doubleValue,expected[i].doubleValue,crossDiff);
+                        assert(crossDiff<.002);
+                    }
+                }
+            }
+        };
+        check(a,@[@"编译",@"变异"],@"病毒发生了");
+        check(b,@[@"编译",@"变异"],@"这段代码还没有");
+        check(a,@[@"编辑",@"变化"],@"病毒发生了"); // Only the final choices changed.
+        check(a,@[@"编辑器",@"变化了",@"变异了"],@"病毒发生了");
+        check(a,@[@"变化",@"编辑"],@"病毒发生了");
+        check(b,@[@"变异",@"编译"],@"昨天");
+        check(b,@[@"变",@"编"],@"");
+        check(b,@[@"变异",@"编译"],@"");
+        check(b,@[@"变异了",@"编译"],@"");
+        check(b,@[@"今天没有时间开会",@"明天下午一起去吃饭",@"晚上回家再说",@"下周再安排一次",
+                  @"这个方案还可以继续调整",@"先把最重要的问题记下来",@"大家讨论之后再做决定",@"如果来不及就改到后天",
+                  @"收到通知以后马上回复他",@"请把最新的材料发给大家",@"下午三点准时在会议室见",@"有什么不清楚的地方随时问"],
+              @"刚刚接到对方的消息说需要重新商量这次会议时间");
+        assert(b.count==Prefix::limit);
+        a.abandoned.store(true);
+        net->prefix=&a;
+        assert(!net->scores(@[@"打字",@"大字"],@"我在").count);
         net->prefix=nullptr;
-        assert(actual.count==words.count && saved.count<=Prefix::limit);
-        for (NSUInteger i=0;i<expected.count;i++)
-            assert(std::abs(expected[i].doubleValue-actual[i].doubleValue)<.002);
-        assert(bestIndex(expected)==bestIndex(actual));
-    };
-    check(a,@[@"编译",@"变异"],@"病毒发生了");
-    check(b,@[@"编译",@"变异"],@"这段代码还没有");
-    check(a,@[@"编辑",@"变化"],@"病毒发生了"); // Only the final choices changed.
-    check(a,@[@"编辑器",@"变化了",@"变异了"],@"病毒发生了");
-    check(a,@[@"变化",@"编辑"],@"病毒发生了");
-    check(b,@[@"变异",@"编译"],@"昨天");
-    check(b,@[@"变",@"编"],@"");
-    check(b,@[@"变异",@"编译"],@"");
-    check(b,@[@"变异了",@"编译"],@"");
-    check(b,@[@"今天没有时间开会",@"明天下午一起去吃饭",@"晚上回家再说",@"下周再安排一次",
-              @"这个方案还可以继续调整",@"先把最重要的问题记下来",@"大家讨论之后再做决定",@"如果来不及就改到后天",
-              @"收到通知以后马上回复他",@"请把最新的材料发给大家",@"下午三点准时在会议室见",@"有什么不清楚的地方随时问"],
-          @"刚刚接到对方的消息说需要重新商量这次会议时间");
-    assert(b.count==Prefix::limit);
-    a.abandoned.store(true);
-    net->prefix=&a;
-    assert(!net->scores(@[@"打字",@"大字"],@"我在").count);
-    net->prefix=nullptr;
-    a.abandoned.store(false);
-    check(a,@[@"打字",@"大字"],@"我在");
+        a.abandoned.store(false);
+        check(a,@[@"打字",@"大字"],@"我在");
+    }
+    net->temp.forceFp32MatMul=false;
 }
 
 static void pairTest() {
