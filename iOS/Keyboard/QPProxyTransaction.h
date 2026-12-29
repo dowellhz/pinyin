@@ -63,18 +63,76 @@ static inline QPProxySecureStatus QPQueryProxySecureStatus(id<UITextDocumentProx
     }
 }
 
-static inline BOOL QPProxyReadHasTextOrSelection(id<UITextDocumentProxy> _Nullable proxy,
-                                                 BOOL * _Nullable outHasAny) {
+// Step-verified text/selection presence probe: checks ConfirmedNonSecure before querying `hasText`,
+// and re-verifies `documentIdentifier` continuity and ConfirmedNonSecure status right after `hasText`
+// so `selectedText` is NEVER read if `hasText` already returned YES, threw, switched targets, or turned secure.
+static inline QPProxyContextReadStatus
+QPProxyReadVerifiedHasTextOrSelection(id<UITextDocumentProxy> _Nullable proxy,
+                                      NSUUID * _Nullable expectedDoc,
+                                      BOOL requireExpectedDocMatch,
+                                      BOOL * _Nullable outHasAny,
+                                      NSUUID * _Nullable __autoreleasing * _Nullable outObservedDoc) {
     if (outHasAny) *outHasAny = NO;
-    if (!proxy) return NO;
+    if (outObservedDoc) *outObservedDoc = nil;
+    QPProxyContextReadStatus st = { NO, NO, NO, QPProxySecureUnknown };
+    if (!proxy) return st;
+
+    st.secureStatus = QPQueryProxySecureStatus(proxy);
+    if (st.secureStatus != QPProxySecureConfirmedNonSecure) {
+        NSUUID *curDoc = nil;
+        st.docOK = QPQueryProxyDocumentID(proxy, &curDoc);
+        if (outObservedDoc) *outObservedDoc = curDoc;
+        if (st.docOK && (requireExpectedDocMatch || expectedDoc != nil)) {
+            st.docSwitched = QPProxyDocumentSwitched(expectedDoc, curDoc);
+        }
+        return st;
+    }
+
+    BOOL has = NO;
+    BOOL step1OK = NO;
     @try {
-        BOOL has = proxy.hasText || proxy.selectedText.length > 0;
-        if (outHasAny) *outHasAny = has;
-        return YES;
+        has = proxy.hasText;
+        step1OK = YES;
     } @catch (NSException *e) {
         (void)e;
-        return NO;
     }
+    NSUUID *midDoc = nil;
+    st.docOK = QPQueryProxyDocumentID(proxy, &midDoc);
+    if (outObservedDoc) *outObservedDoc = midDoc;
+    if (st.docOK && (requireExpectedDocMatch || expectedDoc != nil)) {
+        st.docSwitched = QPProxyDocumentSwitched(expectedDoc, midDoc);
+    }
+    st.secureStatus = QPQueryProxySecureStatus(proxy);
+    if (!step1OK || !st.docOK || st.docSwitched || st.secureStatus != QPProxySecureConfirmedNonSecure) {
+        return st;
+    }
+    if (has) {
+        if (outHasAny) *outHasAny = YES;
+        st.ok = YES;
+        return st;
+    }
+
+    BOOL hasSel = NO;
+    BOOL step2OK = NO;
+    @try {
+        hasSel = (proxy.selectedText.length > 0);
+        step2OK = YES;
+    } @catch (NSException *e) {
+        (void)e;
+    }
+    NSUUID *endDoc = nil;
+    st.docOK = QPQueryProxyDocumentID(proxy, &endDoc);
+    if (outObservedDoc) *outObservedDoc = endDoc;
+    if (st.docOK && (requireExpectedDocMatch || expectedDoc != nil)) {
+        st.docSwitched = QPProxyDocumentSwitched(expectedDoc, endDoc);
+    }
+    st.secureStatus = QPQueryProxySecureStatus(proxy);
+    if (!step2OK || !st.docOK || st.docSwitched || st.secureStatus != QPProxySecureConfirmedNonSecure) {
+        return st;
+    }
+    if (outHasAny) *outHasAny = hasSel;
+    st.ok = YES;
+    return st;
 }
 
 static inline BOOL QPProxyReadBeforeContext(id<UITextDocumentProxy> _Nullable proxy,
@@ -161,17 +219,15 @@ QPProxyReadVerifiedSurroundingContext(id<UITextDocumentProxy> _Nullable proxy,
 
     BOOL hasAny = NO;
     if (outHasTextOrSelection) {
-        if (!QPProxyReadHasTextOrSelection(proxy, &hasAny)) {
-            return st;
-        }
-        NSUUID *endDoc = nil;
-        st.docOK = QPQueryProxyDocumentID(proxy, &endDoc);
-        if (outObservedDoc) *outObservedDoc = endDoc;
-        if (st.docOK && (requireExpectedDocMatch || expectedDoc != nil)) {
-            st.docSwitched = QPProxyDocumentSwitched(expectedDoc, endDoc);
-        }
-        st.secureStatus = QPQueryProxySecureStatus(proxy);
-        if (!st.docOK || st.docSwitched || st.secureStatus != QPProxySecureConfirmedNonSecure) {
+        QPProxyContextReadStatus presSt = QPProxyReadVerifiedHasTextOrSelection(proxy,
+                                                                                expectedDoc,
+                                                                                requireExpectedDocMatch,
+                                                                                &hasAny,
+                                                                                outObservedDoc);
+        st.docOK = presSt.docOK;
+        st.docSwitched = presSt.docSwitched;
+        st.secureStatus = presSt.secureStatus;
+        if (!presSt.ok) {
             return st;
         }
     }

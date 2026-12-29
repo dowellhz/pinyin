@@ -21,6 +21,7 @@ common_flags=(
     -O2
     -Wall -Wextra -Werror
     -DQP_NATIVE_ONLY
+    -DQINGPIN_TESTING
     -ISources
     -IiOS/Shared
     -IiOS/Keyboard
@@ -77,9 +78,11 @@ fi
 
 sim_info="$(python3 - <<'PY'
 import json
+import os
 import subprocess
 import sys
 
+explicit_udid = os.environ.get("QINGPIN_SIM_UDID", "").strip()
 raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
 devices_by_rt = json.loads(raw).get("devices", {})
 
@@ -94,17 +97,43 @@ for rt in sorted(devices_by_rt.keys(), reverse=True):
         name = dev.get("name", "")
         udid = dev.get("udid", "")
         state = dev.get("state", "")
-        if not udid or "iPhone" not in name:
+        if not udid:
+            continue
+        if explicit_udid and udid == explicit_udid:
+            need = 0 if state == "Booted" else 1
+            print(f"{need}\t0\t{udid}\t{name}")
+            sys.exit(0)
+        if "iPhone" not in name:
             continue
         if state == "Booted":
             booted.append((rt, name, udid))
         else:
             candidates.append((rt, name, udid))
 
+if explicit_udid:
+    sys.stderr.write(f"Requested QINGPIN_SIM_UDID={explicit_udid} not found.\n")
+    sys.exit(1)
+
+# Default to creating a dedicated ephemeral Simulator clone when QINGPIN_EPHEMERAL_SIM=1,
+# while verify_ios itself always isolates its UserDefaults suite and SQLite container under QINGPIN_TESTING.
+if os.environ.get("QINGPIN_EPHEMERAL_SIM", "") == "1":
+    types = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devicetypes", "-j"], text=True)).get("devicetypes", [])
+    rts = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"], text=True)).get("runtimes", [])
+    iphone_types = [t["identifier"] for t in types if "iPhone" in t.get("name", "")]
+    ios_rts = [r["identifier"] for r in rts if r.get("isAvailable", True) and "iOS" in r.get("name", "")]
+    if iphone_types and ios_rts:
+        ephem_name = f"QingPinVerify-{os.getpid()}"
+        created = subprocess.check_output(
+            ["xcrun", "simctl", "create", ephem_name, iphone_types[-1], ios_rts[-1]],
+            text=True,
+        ).strip()
+        print(f"1\t1\t{created}\t{ephem_name}")
+        sys.exit(0)
+
 if booted:
-    print(f"0\t{booted[0][2]}\t{booted[0][1]}")
+    print(f"0\t0\t{booted[0][2]}\t{booted[0][1]}")
 elif candidates:
-    print(f"1\t{candidates[0][2]}\t{candidates[0][1]}")
+    print(f"1\t0\t{candidates[0][2]}\t{candidates[0][1]}")
 else:
     sys.exit(1)
 PY
@@ -113,10 +142,13 @@ PY
     exit 1
 }
 
-IFS=$'\t' read -r need_boot sim_udid sim_name <<< "$sim_info"
+IFS=$'\t' read -r need_boot need_delete sim_udid sim_name <<< "$sim_info"
 cleanup_sim() {
     if [[ "$need_boot" == "1" ]]; then
         xcrun simctl shutdown "$sim_udid" >/dev/null 2>&1 || true
+    fi
+    if [[ "$need_delete" == "1" ]]; then
+        xcrun simctl delete "$sim_udid" >/dev/null 2>&1 || true
     fi
 }
 trap cleanup_sim EXIT

@@ -25,6 +25,10 @@ typedef NS_ENUM(NSInteger, QPKeyboardLayoutMode) {
 
 + (nullable LearnedWords *)openLearnedStore;
 + (nullable NSURL *)learnedDatabaseURL;
+#ifdef QINGPIN_TESTING
++ (void)configureTestingContainerRoot:(nullable NSURL *)rootURL suiteName:(nullable NSString *)suiteName;
++ (void)tearDownTestingContainer;
+#endif
 @end
 
 NS_ASSUME_NONNULL_END

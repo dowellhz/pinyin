@@ -16,7 +16,54 @@ static NSString *const kKeyboardLayoutMode = @"KeyboardLayoutMode";
 
 @implementation QPSharedConfig
 
+#ifdef QINGPIN_TESTING
+static NSURL *sTestContainerRoot = nil;
+static NSString *sTestSuiteName = nil;
+static NSUserDefaults *sTestDefaults = nil;
+static BOOL sTestingActive = NO;
+
++ (void)configureTestingContainerRoot:(nullable NSURL *)rootURL suiteName:(nullable NSString *)suiteName {
+    @synchronized(self) {
+        if (sTestDefaults && sTestSuiteName.length) {
+            [sTestDefaults removePersistentDomainForName:sTestSuiteName];
+        }
+        sTestContainerRoot = rootURL;
+        sTestSuiteName = [suiteName copy];
+        if (rootURL && suiteName.length) {
+            [NSFileManager.defaultManager createDirectoryAtURL:rootURL
+                                   withIntermediateDirectories:YES
+                                                    attributes:@{NSFilePosixPermissions: @0700}
+                                                         error:nil];
+            sTestDefaults = [[NSUserDefaults alloc] initWithSuiteName:suiteName];
+            [sTestDefaults removePersistentDomainForName:suiteName];
+            sTestingActive = YES;
+        } else {
+            sTestDefaults = nil;
+            sTestingActive = NO;
+        }
+    }
+}
+
++ (void)tearDownTestingContainer {
+    @synchronized(self) {
+        if (sTestDefaults && sTestSuiteName.length) {
+            [sTestDefaults removePersistentDomainForName:sTestSuiteName];
+        }
+        if (sTestContainerRoot) {
+            [NSFileManager.defaultManager removeItemAtURL:sTestContainerRoot error:nil];
+        }
+        sTestDefaults = nil;
+        sTestSuiteName = nil;
+        sTestContainerRoot = nil;
+        sTestingActive = NO;
+    }
+}
+#endif
+
 + (nullable NSUserDefaults *)groupDefaultsIfAvailable {
+#ifdef QINGPIN_TESTING
+    if (sTestingActive && sTestDefaults) return sTestDefaults;
+#endif
     static NSUserDefaults *sGroupDefaults = nil;
     if (sGroupDefaults) return sGroupDefaults;
     @synchronized(self) {
@@ -87,6 +134,9 @@ static NSString *const kKeyboardLayoutMode = @"KeyboardLayoutMode";
     if ([norm isEqualToString:self.themeIdentifier]) return;
     [self.sharedDefaults setObject:norm forKey:kKeyboardTheme];
     [NSNotificationCenter.defaultCenter postNotificationName:QPThemeDidChangeNotification object:norm];
+#ifdef QINGPIN_TESTING
+    if (sTestingActive) return;
+#endif
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)QPDarwinThemeChangedNotification,
                                          NULL, NULL, true);
@@ -102,6 +152,9 @@ static NSString *const kKeyboardLayoutMode = @"KeyboardLayoutMode";
     if (norm == self.keyboardLayoutMode) return;
     [self.sharedDefaults setInteger:norm forKey:kKeyboardLayoutMode];
     [NSNotificationCenter.defaultCenter postNotificationName:QPThemeDidChangeNotification object:@(norm)];
+#ifdef QINGPIN_TESTING
+    if (sTestingActive) return;
+#endif
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)QPDarwinThemeChangedNotification,
                                          NULL, NULL, true);
@@ -109,7 +162,15 @@ static NSString *const kKeyboardLayoutMode = @"KeyboardLayoutMode";
 
 + (NSURL *)learnedDatabaseURL {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSURL *root = [fm containerURLForSecurityApplicationGroupIdentifier:QPAppGroupIdentifier];
+    NSURL *root = nil;
+#ifdef QINGPIN_TESTING
+    if (sTestingActive && sTestContainerRoot) {
+        root = sTestContainerRoot;
+    }
+#endif
+    if (!root) {
+        root = [fm containerURLForSecurityApplicationGroupIdentifier:QPAppGroupIdentifier];
+    }
     if (!root || ![fm isWritableFileAtPath:root.path]) {
         root = [fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
     }

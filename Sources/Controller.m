@@ -86,12 +86,20 @@ typedef NS_ENUM(NSUInteger, QPForeignEndSignal) {
     QPForeignEndSignalManualRecover
 };
 
-static BOOL qpTargetSnapshotMatches(QPTargetIDStatus aStatus, NSString *aID,
-                                    QPTargetIDStatus bStatus, NSString *bID) {
-    if (aStatus == QPTargetIDQueryFailed || bStatus == QPTargetIDQueryFailed) return NO;
-    if (aStatus != bStatus) return NO;
-    if (aStatus == QPTargetIDNone) return YES;
-    return aID.length > 0 && bID.length > 0 && [aID isEqualToString:bID];
+// Positive target identity match: missing or throwing `uniqueClientIdentifierString` NEVER proves two
+// snapshots belong to the same input field on a multi-target proxy.
+static BOOL qpTargetSnapshotConfirmsSameTarget(QPTargetIDStatus aStatus, NSString *aID,
+                                               QPTargetIDStatus bStatus, NSString *bID) {
+    return aStatus == QPTargetIDValue && bStatus == QPTargetIDValue &&
+           aID.length > 0 && bID.length > 0 && [aID isEqualToString:bID];
+}
+
+static BOOL qpManualRecoverMatchesTarget(QPTargetIDStatus authStatus, NSString *authID,
+                                         QPTargetIDStatus nowStatus, NSString *nowID) {
+    if (authStatus == QPTargetIDQueryFailed || nowStatus == QPTargetIDQueryFailed) return NO;
+    if (authStatus != nowStatus) return NO;
+    if (authStatus == QPTargetIDNone) return YES;
+    return authID.length > 0 && nowID.length > 0 && [authID isEqualToString:nowID];
 }
 
 enum { NilFocusDisplacedCap = 8 };
@@ -194,35 +202,36 @@ enum { NilFocusDisplacedCap = 8 };
                                     targetID:targetID];
 }
 
+- (void)clearForeignEndAuthorization {
+    _foreignEndSignal = QPForeignEndSignalNone;
+    _foreignEndTargetStatus = QPTargetIDNone;
+    _foreignEndTargetID = nil;
+}
+
 // Records a host session-end callback (`commitComposition:` or `deactivateServer:`) against the active
-// foreign-mark guard WITHOUT bypassing next-key host-mark verification. Note that on macOS blur,
-// `self.client` routinely becomes `nil` immediately before `commitComposition:` / `deactivateServer:`
-// arrives; only reject when focus already belongs to a different client proxy, and always scope the end
-// signal to `uniqueClientIdentifierString` so field B's teardown never unlocks field C.
+// foreign-mark guard WITHOUT bypassing next-key host-mark verification. Missing target identifiers
+// (`QPTargetIDNone`) never authorize automatic cross-turn unlocking because two unlabelled fields under
+// the same proxy cannot be proven identical.
 - (BOOL)noteForeignMarkEndSignal:(QPForeignEndSignal)signal forClient:(id<IMKTextInput>)target {
     if (!target || _foreignMarkClientPtr != (__bridge const void *)target || _session.hasActiveComposition) {
         return NO;
     }
     id<IMKTextInput> current = [self currentClient];
     if (current && current != target) {
-        _foreignEndSignal = QPForeignEndSignalNone;
-        _foreignEndTargetStatus = QPTargetIDNone;
-        _foreignEndTargetID = nil;
+        [self clearForeignEndAuthorization];
         return YES;
     }
     NSString *cbTargetID = nil;
     QPTargetIDStatus cbStatus = [_session queryTargetID:&cbTargetID inClient:target];
-    if (qpTargetSnapshotMatches(_foreignGuardedTargetStatus, _foreignGuardedTargetID, cbStatus, cbTargetID)) {
+    if (qpTargetSnapshotConfirmsSameTarget(_foreignGuardedTargetStatus, _foreignGuardedTargetID, cbStatus, cbTargetID)) {
         _foreignEndSignal = signal;
         _foreignEndTargetStatus = cbStatus;
         _foreignEndTargetID = [cbTargetID copy];
     } else {
-        // Proxy already switched targets before/during the callback: guard the new target and require clean verification.
+        // Missing, throwing, or changed target ID: update guarded target snapshot and require positive host verification.
         _foreignGuardedTargetStatus = cbStatus;
         _foreignGuardedTargetID = [cbTargetID copy];
-        _foreignEndSignal = QPForeignEndSignalNone;
-        _foreignEndTargetStatus = QPTargetIDNone;
-        _foreignEndTargetID = nil;
+        [self clearForeignEndAuthorization];
     }
     return YES;
 }
@@ -386,6 +395,9 @@ enum { NilFocusDisplacedCap = 8 };
     _weakBoundClient = sender;
     if (_foreignMarkClientPtr != senderPtr) {
         [self clearForeignMarkTracking];
+    } else if (_foreignEndSignal == QPForeignEndSignalManualRecover) {
+        // Manual recovery applies strictly in-place to the currently focused input before any re-activation.
+        [self clearForeignEndAuthorization];
     }
     [self clearNilFocusDisplaced];
     _boundClientHadFocus = (sender != nil && [self currentClient] == sender);
@@ -525,11 +537,21 @@ enum { NilFocusDisplacedCap = 8 };
 - (void)recoverBlockedInput:(id)sender {
     (void)sender;
     if (_foreignMarkClientPtr != NULL) {
-        // Authorize unlocking unverified/empty host ranges on the next key while still probing once so a
-        // visibly reported live host mark (`markedRange.length > 0` / `hasMarkedText == YES`) is never overwritten.
-        _foreignEndSignal = QPForeignEndSignalManualRecover;
-        _foreignEndTargetStatus = QPTargetIDNone;
-        _foreignEndTargetID = nil;
+        id<IMKTextInput> focused = [self currentClient];
+        if (focused && !_deferredUnderNilFocus && (__bridge const void *)focused == _foreignMarkClientPtr) {
+            NSString *recTargetID = nil;
+            QPTargetIDStatus recStatus = [_session queryTargetID:&recTargetID inClient:focused];
+            if (recStatus != QPTargetIDQueryFailed) {
+                // Scope manual recovery strictly to the input field focused when the user invoked the menu item.
+                _foreignEndSignal = QPForeignEndSignalManualRecover;
+                _foreignEndTargetStatus = recStatus;
+                _foreignEndTargetID = [recTargetID copy];
+            } else {
+                [self clearForeignEndAuthorization];
+            }
+        } else {
+            [self clearForeignEndAuthorization];
+        }
     }
     [self clearNilFocusDisplaced];
     _deferredUnderNilFocus = NO;
@@ -909,6 +931,9 @@ enum { NilFocusDisplacedCap = 8 };
                 if (!needDeferredReconcile) _deferredUnderNilFocus = NO;
             }
         } else if (_boundClientHadFocus) {
+            if (_foreignEndSignal == QPForeignEndSignalManualRecover) {
+                [self clearForeignEndAuthorization];
+            }
             if (QPIsSecureInputActive()) {
                 [self clearForeignMarkTracking];
                 [_shift cancel];
@@ -970,6 +995,9 @@ enum { NilFocusDisplacedCap = 8 };
                 return NO;
             }
             if (!focused) {
+                if (_foreignEndSignal == QPForeignEndSignalManualRecover) {
+                    [self clearForeignEndAuthorization];
+                }
                 [self hidePalettes];
                 return NO;
             }
@@ -998,11 +1026,15 @@ enum { NilFocusDisplacedCap = 8 };
                 return NO;
             }
             if (fState == QPMarkReconcileUnknown) {
-                BOOL unlockedByEndSignal = (_foreignEndSignal == QPForeignEndSignalManualRecover) ||
-                                           ((_foreignEndSignal == QPForeignEndSignalCommit ||
-                                             _foreignEndSignal == QPForeignEndSignalDeactivated) &&
-                                            qpTargetSnapshotMatches(_foreignEndTargetStatus, _foreignEndTargetID,
-                                                                    nowTargetStatus, nowTargetID));
+                BOOL unlockedByEndSignal = NO;
+                if (_foreignEndSignal == QPForeignEndSignalManualRecover) {
+                    unlockedByEndSignal = qpManualRecoverMatchesTarget(_foreignEndTargetStatus, _foreignEndTargetID,
+                                                                       nowTargetStatus, nowTargetID);
+                } else if (_foreignEndSignal == QPForeignEndSignalCommit ||
+                           _foreignEndSignal == QPForeignEndSignalDeactivated) {
+                    unlockedByEndSignal = qpTargetSnapshotConfirmsSameTarget(_foreignEndTargetStatus, _foreignEndTargetID,
+                                                                             nowTargetStatus, nowTargetID);
+                }
                 if (!unlockedByEndSignal) {
                     [self updateForeignMarkGuardForClientPtr:senderPtr
                                                 targetStatus:nowTargetStatus
