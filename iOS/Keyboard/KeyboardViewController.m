@@ -199,7 +199,9 @@ static BOOL QPQueryProxySecure(id<UITextDocumentProxy> proxy, BOOL *outSecure) {
                     [vc purgeTransientPrivacyState:(!vc->_session.raw.length)];
                 }
             }
-            BOOL preSwitched = (vc->_lastDocumentID && docOK && currentDoc && ![vc->_lastDocumentID isEqual:currentDoc]);
+            BOOL preSwitched = docOK && currentDoc != nil &&
+                               ((vc->_lastDocumentID != nil && ![vc->_lastDocumentID isEqual:currentDoc]) ||
+                                (vc->_lastDocumentID == nil && (vc->_session.raw.length > 0 || vc->_hasMarkedText)));
             if (preSwitched || (secOK && nowSecure)) {
                 if (preSwitched || (nowSecure && vc->_markedAnchor.valid)) {
                     vc->_virtualCursor = 0;
@@ -740,7 +742,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     (void)textInput;
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     NSUUID *docID = QPProxyDocumentID(proxy);
-    BOOL docChanged = (docID && _lastDocumentID && ![docID isEqual:_lastDocumentID]);
+    BOOL docChanged = docID != nil &&
+                      ((_lastDocumentID != nil && ![docID isEqual:_lastDocumentID]) ||
+                       (_lastDocumentID == nil &&
+                        (_session.raw.length > 0 || _hasMarkedText || _virtualCursor > 0 || _session.context.length > 0)));
     if (docID) _lastDocumentID = docID;
 
     _hasCachedSecureProxy = NO;
@@ -920,7 +925,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     if (!docOK || (_lastDocumentID != nil && curDoc == nil)) {
         return QPProxyContinuityUnverified;
     }
-    if (_lastDocumentID != nil && curDoc != nil && ![_lastDocumentID isEqual:curDoc]) {
+    if (curDoc != nil && (_lastDocumentID == nil || ![_lastDocumentID isEqual:curDoc])) {
         _hasCachedSecureProxy = NO;
         BOOL sec = NO;
         BOOL secOK = QPQueryProxySecure(proxy, &sec);
@@ -952,7 +957,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
             retryFailed = YES;
         }
         NSUUID *afterDoc = QPProxyDocumentID(proxy);
-        BOOL switched = (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]);
+        BOOL switched = (afterDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:afterDoc]));
         if (switched || retryFailed) {
             _virtualCursor = 0;
             _lastDeliveredRaw = nil;
@@ -990,7 +995,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
         }
         [self clearMarkedAnchors];
         NSUUID *afterDoc = QPProxyDocumentID(proxy);
-        BOOL switched = (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]);
+        BOOL switched = (afterDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:afterDoc]));
         if (switched || orphanUnmarkFailed) {
             _virtualCursor = 0;
             if (switched) {
@@ -1027,7 +1032,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
             (void)e;
             [self clearMarkedAnchors];
             NSUUID *errDoc = QPProxyDocumentID(proxy);
-            if (beforeDoc && errDoc && ![beforeDoc isEqual:errDoc]) {
+            if (errDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:errDoc])) {
                 _hasMarkedText = NO;
                 _lastDeliveredRaw = nil;
                 _lastDeliveredT9Filter = nil;
@@ -1044,7 +1049,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
             (void)e;
             _hasMarkedText = NO;
             NSUUID *errDoc = QPProxyDocumentID(proxy);
-            BOOL switched = (beforeDoc && errDoc && ![beforeDoc isEqual:errDoc]);
+            BOOL switched = (errDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:errDoc]));
             if (!switched) {
                 _needsUnmarkBeforeNextEdit = YES;
             }
@@ -1059,7 +1064,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
         }
     }
     NSUUID *afterDoc = QPProxyDocumentID(proxy);
-    if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) {
+    if (afterDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:afterDoc])) {
         _hasMarkedText = NO;
         _needsUnmarkBeforeNextEdit = NO;
         _lastDeliveredRaw = nil;
@@ -1085,7 +1090,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
         BOOL committed = [self commitTextToProxy:commit];
         secure = secure || [self isSecureProxy];
         NSUUID *afterCommitDoc = QPProxyDocumentID(proxy);
-        BOOL switchedDuringCommit = (initialDoc && afterCommitDoc && ![initialDoc isEqual:afterCommitDoc]);
+        BOOL switchedDuringCommit = (afterCommitDoc != nil && (initialDoc == nil || ![initialDoc isEqual:afterCommitDoc]));
         if (!committed || switchedDuringCommit) {
             _virtualCursor = 0;
             _lastDeliveredRaw = nil;
@@ -1123,7 +1128,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     }
 
     NSUUID *nowDoc = QPProxyDocumentID(proxy);
-    if (initialDoc && nowDoc && ![initialDoc isEqual:nowDoc]) {
+    if (nowDoc != nil && (initialDoc == nil || ![initialDoc isEqual:nowDoc])) {
         _virtualCursor = 0;
         _hasMarkedText = NO;
         _needsUnmarkBeforeNextEdit = NO;
@@ -1168,7 +1173,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
         } @catch (NSException *e) {
             (void)e;
             NSUUID *errDoc = QPProxyDocumentID(proxy);
-            if (initialDoc && errDoc && ![initialDoc isEqual:errDoc]) {
+            if (errDoc != nil && (initialDoc == nil || ![initialDoc isEqual:errDoc])) {
                 _virtualCursor = 0;
                 _hasMarkedText = NO;
                 _needsUnmarkBeforeNextEdit = NO;
@@ -1265,7 +1270,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     _lastDeliveredRaw = nil;
     _lastDeliveredT9Filter = nil;
     NSUUID *afterDoc = QPProxyDocumentID(proxy);
-    if (beforeDoc && afterDoc && ![beforeDoc isEqual:afterDoc]) {
+    if (afterDoc != nil && (beforeDoc == nil || ![beforeDoc isEqual:afterDoc])) {
         _hasMarkedText = NO;
         _needsUnmarkBeforeNextEdit = NO;
         _lastSpaceTime = 0;

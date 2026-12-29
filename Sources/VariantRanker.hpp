@@ -603,7 +603,7 @@ inline bool hasAccidentalInteriorAscii(NSString *s) {
 inline bool hasLongCorrectedCandidate(NSArray<Candidate *> *items, NSUInteger keyLen) {
     for (Candidate *c in items) {
         if (c.corrected && !c.personalName && c.consumed == keyLen &&
-            c.text.length <= 16 && han(c.text))
+            c.text.length > 10 && c.text.length <= 16 && han(c.text))
             return true;
     }
     return false;
@@ -809,17 +809,21 @@ inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, Local
             }
         }
         if (!parseable || hasLongCorrected || (first.sentencePrefixLength > 0 && (!original || parseOrigCost >= int(original.length) * 295))) {
-            for (Candidate *c in items) {
-                if (!c.corrected || c.consumed != input.length || c.personalName ||
-                    c.text.length < 3 || c.text.length > maxJointCandLen || !han(c.text)) continue;
-                if ((original && [c.text isEqual:original]) || [pool containsObject:c.text]) continue;
-                int twoLex = INT_MAX;
-                if (matchTwoClassicPhonetic(key, c.text, index, literal, &twoLex) &&
-                    (!parseable || parseOrigCost == INT_MAX || twoLex <= parseOrigCost - 180)) {
-                    if (parseable) hasParseablePhonetic = true;
-                    const double twoEv = !parseable ? 1.55 : ((parseOrigCost < INT_MAX && twoLex + 360 <= parseOrigCost) ? -0.10 : -0.55);
-                    addWord(c.text, Source::edit, twoEv, true);
-                    break;
+            bool hasPhonOpt = false;
+            for (bool ph : isPhoneticEdit) if (ph) { hasPhonOpt = true; break; }
+            if (!hasPhonOpt || hasLongCorrected) {
+                for (Candidate *c in items) {
+                    if (!c.corrected || c.consumed != input.length || c.personalName ||
+                        c.text.length < 3 || c.text.length > maxJointCandLen || !han(c.text)) continue;
+                    if ((original && [c.text isEqual:original]) || [pool containsObject:c.text]) continue;
+                    int twoLex = INT_MAX;
+                    if (matchTwoClassicPhonetic(key, c.text, index, literal, &twoLex) &&
+                        (!parseable || parseOrigCost == INT_MAX || twoLex <= parseOrigCost - 180)) {
+                        if (parseable) hasParseablePhonetic = true;
+                        const double twoEv = !parseable ? 1.55 : ((hasLongCorrected && parseOrigCost < INT_MAX && twoLex + 360 <= parseOrigCost) ? -0.10 : -0.55);
+                        addWord(c.text, Source::edit, twoEv, true);
+                        break;
+                    }
                 }
             }
         }
@@ -1353,24 +1357,27 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                 }
             }
         }
-        // Tier-3 fallback: exact 2-edit classic phonetic sentence candidate from Engine.m (including {z,c,s}{a,e}n <-> {zh,ch,sh}{a,e}ng
-        // where a 1-edit intermediate syllable exists so 1-edit proposals alone cannot reach the compound reading).
+        // Tier-3 fallback: exact 2-edit classic phonetic sentence candidate from Engine.m.
         if (!parseable || hasLongCorrected || (first.sentencePrefixLength > 0 && (!original || parseOrigCost >= int(original.length) * 295))) {
-            for (Candidate *c in items) {
-                if (!c.corrected || c.consumed != input.length || c.personalName ||
-                    c.text.length < 3 || c.text.length > 16 || !han(c.text)) continue;
-                if (original && [c.text isEqual:original]) continue;
-                bool alreadyAdded = false;
-                for (const auto &opt : options) if ([opt.text isEqual:c.text]) { alreadyAdded = true; break; }
-                if (alreadyAdded) continue;
-                int twoLex = INT_MAX;
-                if (matchTwoClassicPhonetic(key, c.text, index, literal, &twoLex) &&
-                    (!parseable || parseOrigCost == INT_MAX || twoLex <= parseOrigCost - 180)) {
-                    hasAnyEditProposal = true;
-                    const double twoEv = !parseable ? 1.55 : ((parseOrigCost < INT_MAX && twoLex + 360 <= parseOrigCost) ? -0.10 : -0.55);
-                    pushOpt(c.text, Source::edit, twoEv, true, 2,
-                            uint8_t(1u << unsigned(EditKind::phonetic)), twoLex, 1.0f, -0.25f);
-                    break;
+            bool hasPhonOpt = false;
+            for (const auto &opt : options) if (opt.isPhon) { hasPhonOpt = true; break; }
+            if (!hasPhonOpt || hasLongCorrected) {
+                for (Candidate *c in items) {
+                    if (!c.corrected || c.consumed != input.length || c.personalName ||
+                        c.text.length < 3 || c.text.length > 16 || !han(c.text)) continue;
+                    if (original && [c.text isEqual:original]) continue;
+                    bool alreadyAdded = false;
+                    for (const auto &opt : options) if ([opt.text isEqual:c.text]) { alreadyAdded = true; break; }
+                    if (alreadyAdded) continue;
+                    int twoLex = INT_MAX;
+                    if (matchTwoClassicPhonetic(key, c.text, index, literal, &twoLex) &&
+                        (!parseable || parseOrigCost == INT_MAX || twoLex <= parseOrigCost - 180)) {
+                        hasAnyEditProposal = true;
+                        const double twoEv = !parseable ? 1.55 : ((hasLongCorrected && parseOrigCost < INT_MAX && twoLex + 360 <= parseOrigCost) ? -0.10 : -0.55);
+                        pushOpt(c.text, Source::edit, twoEv, true, 2,
+                                uint8_t(1u << unsigned(EditKind::phonetic)), twoLex, 1.0f, -0.25f);
+                        break;
+                    }
                 }
             }
         }

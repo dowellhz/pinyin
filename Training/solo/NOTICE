@@ -1,6 +1,6 @@
 字在 8M 中文候选排序模型
 
-字在从随机权重训练字级因果模型。公开的 FP32 参数与 macOS INT8 推理模型来自同一训练结果。
+字在输入法从随机权重训练字级因果模型。公开的 FP32 参数与 macOS INT8 推理模型来自同一训练结果。
 词表由字在公开词库和训练文本中的单字生成。模型的训练方法和评测范围见 Training/MODEL.md。
 https://github.com/dowellhz/pinyin
 

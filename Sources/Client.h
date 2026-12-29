@@ -16,17 +16,18 @@ typedef NS_ENUM(NSUInteger, QPMarkReconcileState) {
                                     hasOrphanHostMark:(BOOL *)outOrphanMark
                                    hasForeignHostMark:(BOOL *)outForeignMark
                                      foreignMarkRange:(NSRange *)outForeignRange
-                                     foreignSelection:(NSRange *)outForeignSelection
+                                     foreignDocLength:(NSUInteger *)outForeignDocLength
                                 hasUnverifiedHostMark:(BOOL *)outUnverifiedMark;
 - (QPMarkReconcileState)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client
                                       hasOrphanHostMark:(BOOL *)outOrphanMark
                                      hasForeignHostMark:(BOOL *)outForeignMark
                                        foreignMarkRange:(NSRange *)outForeignRange
-                                       foreignSelection:(NSRange *)outForeignSelection
+                                       foreignDocLength:(NSUInteger *)outForeignDocLength
                                   hasUnverifiedHostMark:(BOOL *)outUnverifiedMark;
 - (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client
                                              lastRange:(NSRange *)ioRange
-                                         lastSelection:(NSRange *)ioSelection;
+                                         lastDocLength:(NSUInteger *)ioDocLength
+                                      reenteredSession:(BOOL)reenteredSession;
 - (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;

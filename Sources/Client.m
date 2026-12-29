@@ -9,6 +9,20 @@ static NSRange selection(id<IMKTextInput> client) {
     @catch (NSException *exception) { return current; }
 }
 
+static NSUInteger clientDocumentLength(id<IMKTextInput> client) {
+    if (!client || ![(id)client respondsToSelector:@selector(length)]) return NSNotFound;
+    @try {
+        NSInteger len = [(id)client length];
+        return (len >= 0 && (NSUInteger)len != NSNotFound) ? (NSUInteger)len : NSNotFound;
+    } @catch (NSException *exception) {
+        return NSNotFound;
+    }
+}
+
+static BOOL isEmptyMarkedRange(NSRange r) {
+    return r.location == NSNotFound || r.length == 0 || r.length == NSNotFound;
+}
+
 #ifdef QINGPIN_TESTING
 BOOL (*QPTestSecureInputHook)(void) = NULL;
 #endif
@@ -65,14 +79,14 @@ static QPMarkReconcileState inspectHostMarkInSession(Session *session,
                                                      BOOL *outShiftedOwnMark,
                                                      BOOL *outForeignHostMark,
                                                      NSRange *outForeignRange,
-                                                     NSRange *outForeignSelection,
+                                                     NSUInteger *outForeignDocLength,
                                                      BOOL *outUnverifiedHostMark,
                                                      BOOL *outTurnedSecure) {
     if (outResolvedLoc) *outResolvedLoc = NSNotFound;
     if (outShiftedOwnMark) *outShiftedOwnMark = NO;
     if (outForeignHostMark) *outForeignHostMark = NO;
     if (outForeignRange) *outForeignRange = current;
-    if (outForeignSelection) *outForeignSelection = current;
+    if (outForeignDocLength) *outForeignDocLength = NSNotFound;
     if (outUnverifiedHostMark) *outUnverifiedHostMark = NO;
     if (outTurnedSecure) *outTurnedSecure = NO;
     NSUInteger expectedLen = expectedText.length;
@@ -98,7 +112,7 @@ static QPMarkReconcileState inspectHostMarkInSession(Session *session,
     if (threw) {
         return QPMarkReconcileUnknown;
     }
-    if (nowMarked.location == NSNotFound || nowMarked.length == 0) {
+    if (isEmptyMarkedRange(nowMarked)) {
         if (!rangeSupported) return QPMarkReconcileUnknown;
         // Re-query once when markedRange previously succeeded to distinguish a single transient
         // empty return upon focus resume from a genuine host composition cancellation.
@@ -119,7 +133,7 @@ static QPMarkReconcileState inspectHostMarkInSession(Session *session,
         if (threw) {
             return QPMarkReconcileUnknown;
         }
-        if (nowMarked.location == NSNotFound || nowMarked.length == 0) {
+        if (isEmptyMarkedRange(nowMarked)) {
             if (allowCaretOutsideAsGone && expectedLoc != NSNotFound) {
                 NSRange sel = selection(client);
                 if (session.clientGeneration != startGen || session.clientActive != startActive ||
@@ -141,7 +155,7 @@ static QPMarkReconcileState inspectHostMarkInSession(Session *session,
         }
     }
     if (nowMarked.length != expectedLen) {
-        NSRange fSel = selection(client);
+        NSUInteger fLen = clientDocumentLength(client);
         if (session.clientGeneration != startGen || session.clientActive != startActive ||
             (startActive && ![session matchesBoundClient:client])) {
             return QPMarkReconcileAborted;
@@ -152,7 +166,7 @@ static QPMarkReconcileState inspectHostMarkInSession(Session *session,
         }
         if (outForeignHostMark) *outForeignHostMark = YES;
         if (outForeignRange) *outForeignRange = nowMarked;
-        if (outForeignSelection) *outForeignSelection = fSel;
+        if (outForeignDocLength) *outForeignDocLength = fLen;
         return QPMarkReconcileGone;
     }
     if (![(id)client respondsToSelector:@selector(attributedSubstringFromRange:)]) {
@@ -180,7 +194,7 @@ static QPMarkReconcileState inspectHostMarkInSession(Session *session,
         return QPMarkReconcileUnknown;
     }
     if (![sub.string isEqualToString:expectedText]) {
-        NSRange fSel = selection(client);
+        NSUInteger fLen = clientDocumentLength(client);
         if (session.clientGeneration != startGen || session.clientActive != startActive ||
             (startActive && ![session matchesBoundClient:client])) {
             return QPMarkReconcileAborted;
@@ -192,7 +206,7 @@ static QPMarkReconcileState inspectHostMarkInSession(Session *session,
         // Active markedText belongs to another edit target under the same proxy: never retract or overwrite it.
         if (outForeignHostMark) *outForeignHostMark = YES;
         if (outForeignRange) *outForeignRange = nowMarked;
-        if (outForeignSelection) *outForeignSelection = fSel;
+        if (outForeignDocLength) *outForeignDocLength = fLen;
         return QPMarkReconcileGone;
     }
     BOOL locMatches = NO;
@@ -362,7 +376,7 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
                              hasOrphanHostMark:outOrphanMark
                             hasForeignHostMark:NULL
                               foreignMarkRange:NULL
-                              foreignSelection:NULL
+                              foreignDocLength:NULL
                          hasUnverifiedHostMark:NULL];
 }
 
@@ -370,12 +384,12 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
                                     hasOrphanHostMark:(BOOL *)outOrphanMark
                                    hasForeignHostMark:(BOOL *)outForeignMark
                                      foreignMarkRange:(NSRange *)outForeignRange
-                                     foreignSelection:(NSRange *)outForeignSelection
+                                     foreignDocLength:(NSUInteger *)outForeignDocLength
                                 hasUnverifiedHostMark:(BOOL *)outUnverifiedMark {
     if (outOrphanMark) *outOrphanMark = NO;
     if (outForeignMark) *outForeignMark = NO;
     if (outForeignRange) *outForeignRange = current;
-    if (outForeignSelection) *outForeignSelection = current;
+    if (outForeignDocLength) *outForeignDocLength = NSNotFound;
     if (outUnverifiedMark) *outUnverifiedMark = NO;
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
         return QPMarkReconcileAborted;
@@ -394,14 +408,14 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
     BOOL shiftedOwnMark = NO;
     BOOL foreignHostMark = NO;
     NSRange foreignRange = current;
-    NSRange foreignSel = current;
+    NSUInteger foreignDocLen = NSNotFound;
     BOOL unverifiedHostMark = NO;
     BOOL turnedSecure = NO;
     @try {
         state = inspectHostMarkInSession(self, client, gen, YES, hadMarkOnClient,
                                          expectedText, expectedLoc, fallbackCursor, fallbackLen,
                                          rangeSupported, YES, &resolvedLoc, &shiftedOwnMark,
-                                         &foreignHostMark, &foreignRange, &foreignSel,
+                                         &foreignHostMark, &foreignRange, &foreignDocLen,
                                          &unverifiedHostMark, &turnedSecure);
         if (state == QPMarkReconcileAborted) {
             if (turnedSecure && self.clientActive && self.clientGeneration == gen && [self matchesBoundClient:client]) {
@@ -421,7 +435,7 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
     }
     if (outForeignMark) *outForeignMark = foreignHostMark;
     if (outForeignRange) *outForeignRange = foreignRange;
-    if (outForeignSelection) *outForeignSelection = foreignSel;
+    if (outForeignDocLength) *outForeignDocLength = foreignDocLen;
     if (outUnverifiedMark) *outUnverifiedMark = unverifiedHostMark;
     if (state == QPMarkReconcileIntact) {
         self.markedClientRangeSupported = YES;
@@ -444,12 +458,12 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
                                       hasOrphanHostMark:(BOOL *)outOrphanMark
                                      hasForeignHostMark:(BOOL *)outForeignMark
                                        foreignMarkRange:(NSRange *)outForeignRange
-                                       foreignSelection:(NSRange *)outForeignSelection
+                                       foreignDocLength:(NSUInteger *)outForeignDocLength
                                   hasUnverifiedHostMark:(BOOL *)outUnverifiedMark {
     if (outOrphanMark) *outOrphanMark = NO;
     if (outForeignMark) *outForeignMark = NO;
     if (outForeignRange) *outForeignRange = current;
-    if (outForeignSelection) *outForeignSelection = current;
+    if (outForeignDocLength) *outForeignDocLength = NSNotFound;
     if (outUnverifiedMark) *outUnverifiedMark = NO;
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
         return QPMarkReconcileAborted;
@@ -470,14 +484,14 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
     BOOL shiftedOwnMark = NO;
     BOOL foreignHostMark = NO;
     NSRange foreignRange = current;
-    NSRange foreignSel = current;
+    NSUInteger foreignDocLen = NSNotFound;
     BOOL unverifiedHostMark = NO;
     BOOL turnedSecure = NO;
     @try {
         state = inspectHostMarkInSession(self, client, gen, YES, YES,
                                          expectedText, expectedLoc, fallbackCursor, fallbackLen,
                                          rangeSupported, NO, NULL, &shiftedOwnMark,
-                                         &foreignHostMark, &foreignRange, &foreignSel,
+                                         &foreignHostMark, &foreignRange, &foreignDocLen,
                                          &unverifiedHostMark, &turnedSecure);
         if (state == QPMarkReconcileAborted) {
             [self clearUnresolvedMark];
@@ -504,14 +518,15 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
     if (outOrphanMark && shiftedOwnMark) *outOrphanMark = YES;
     if (outForeignMark) *outForeignMark = foreignHostMark;
     if (outForeignRange) *outForeignRange = foreignRange;
-    if (outForeignSelection) *outForeignSelection = foreignSel;
+    if (outForeignDocLength) *outForeignDocLength = foreignDocLen;
     if (outUnverifiedMark) *outUnverifiedMark = unverifiedHostMark;
     return state;
 }
 
 - (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client
                                              lastRange:(NSRange *)ioRange
-                                         lastSelection:(NSRange *)ioSelection {
+                                         lastDocLength:(NSUInteger *)ioDocLength
+                                      reenteredSession:(BOOL)reenteredSession {
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
         return QPMarkReconcileAborted;
     }
@@ -541,7 +556,7 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
         if (threw) {
             return QPMarkReconcileUnknown;
         }
-        if (mr.location == NSNotFound || mr.length == 0) {
+        if (isEmptyMarkedRange(mr)) {
             @try {
                 mr = client.markedRange;
             } @catch (NSException *exception) {
@@ -563,7 +578,33 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
             if (threw) {
                 return QPMarkReconcileUnknown;
             }
-            if (mr.location == NSNotFound || mr.length == 0) {
+            if (isEmptyMarkedRange(mr)) {
+                NSUInteger nowLen = clientDocumentLength(client);
+                if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
+                    cleanAfterAbort(self, client);
+                    return QPMarkReconcileAborted;
+                }
+                if (isSecureInputActive()) {
+                    [self clearUnresolvedMark];
+                    [self discardPendingChoices];
+                    [self clear];
+                    [self resetClientState];
+                    [self purgeIdleState];
+                    return QPMarkReconcileAborted;
+                }
+                if (nowLen != NSNotFound && ioDocLength && *ioDocLength != NSNotFound) {
+                    // Never treat mere cursor motion inside/outside the active preedit as mark termination when the
+                    // document length (body + inline mark) still matches; once the foreign mark commits or cancels
+                    // into a different total length, release protection immediately even if cursor offset stayed identical.
+                    if (nowLen != *ioDocLength) return QPMarkReconcileGone;
+                    return QPMarkReconcileUnknown;
+                }
+                if (reenteredSession) {
+                    return QPMarkReconcileGone;
+                }
+                if (nowLen != NSNotFound && ioDocLength && *ioDocLength == NSNotFound) {
+                    *ioDocLength = nowLen;
+                }
                 NSRange sel = selection(client);
                 if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
                     cleanAfterAbort(self, client);
@@ -577,23 +618,16 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
                     [self purgeIdleState];
                     return QPMarkReconcileAborted;
                 }
-                if (sel.location == NSNotFound) {
-                    return QPMarkReconcileUnknown;
-                }
-                if (ioSelection && ioSelection->location != NSNotFound) {
-                    return NSEqualRanges(sel, *ioSelection) ? QPMarkReconcileUnknown : QPMarkReconcileGone;
-                }
-                if (ioRange && ioRange->location != NSNotFound && ioRange->length > 0 &&
+                if (sel.location != NSNotFound && ioRange && ioRange->location != NSNotFound && ioRange->length > 0 &&
                     (sel.location < ioRange->location || NSMaxRange(sel) > NSMaxRange(*ioRange))) {
                     return QPMarkReconcileGone;
                 }
-                if (ioSelection) *ioSelection = sel;
                 return QPMarkReconcileUnknown;
             }
         }
         if (ioRange) *ioRange = mr;
-        if (ioSelection) {
-            NSRange sel = selection(client);
+        if (ioDocLength) {
+            NSUInteger nowLen = clientDocumentLength(client);
             if (!self.clientActive || self.clientGeneration != gen || ![self matchesBoundClient:client]) {
                 cleanAfterAbort(self, client);
                 return QPMarkReconcileAborted;
@@ -606,7 +640,7 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
                 [self purgeIdleState];
                 return QPMarkReconcileAborted;
             }
-            if (sel.location != NSNotFound) *ioSelection = sel;
+            if (nowLen != NSNotFound) *ioDocLength = nowLen;
         }
         return QPMarkReconcileIntact;
     } @finally {

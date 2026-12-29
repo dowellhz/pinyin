@@ -114,9 +114,10 @@ int main(int argc,char **argv) {
         NSArray<NSArray<NSString *> *> *longCases = @[
             @[@"jintianwomenyiqiqucifanba", @"今天我们一起去次饭吧", @"今天我们一起去吃饭吧"],
             @[@"jintianwanshangwomenyiqiqucifan", @"今天晚上我们一起去次饭", @"今天晚上我们一起去吃饭"],
+            @[@"jintianwanshangwomenquanjiaqushangchangcifan", @"今天晚上我们全家去商场次饭", @"今天晚上我们全家去商场吃饭"],
             @[@"zhecibisaitamenqudelefeichangyouyidecenji", @"这次比赛他们取得了非常优异的岑记", @"这次比赛他们取得了非常优异的成绩"],
         ];
-        NSUInteger expectedLens[3] = {10, 11, 16};
+        NSUInteger expectedLens[4] = {10, 11, 13, 16};
         for (NSUInteger li = 0; li < longCases.count; ++li) {
             NSString *lKey = longCases[li][0];
             NSString *wrongFull = longCases[li][1];

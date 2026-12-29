@@ -91,7 +91,9 @@ enum { NilFocusDisplacedCap = 8 };
     __weak id<IMKTextInput> _weakBoundClient;
     const void *_foreignMarkClientPtr;
     NSRange _foreignMarkRange;
-    NSRange _foreignMarkSelection;
+    NSUInteger _foreignMarkDocLength;
+    NSTimeInterval _foreignMarkVerifiedTime;
+    BOOL _foreignMarkReentered;
     const void *_nilFocusDisplaced[NilFocusDisplacedCap];
     NSUInteger _nilFocusDisplacedCount;
     BOOL _boundClientHadFocus;
@@ -139,13 +141,23 @@ enum { NilFocusDisplacedCap = 8 };
 - (void)clearForeignMarkTracking {
     _foreignMarkClientPtr = NULL;
     _foreignMarkRange = NSMakeRange(NSNotFound, 0);
-    _foreignMarkSelection = NSMakeRange(NSNotFound, 0);
+    _foreignMarkDocLength = NSNotFound;
+    _foreignMarkVerifiedTime = 0;
+    _foreignMarkReentered = NO;
 }
 
-- (void)recordForeignMarkForClient:(const void *)ptr range:(NSRange)range selection:(NSRange)sel {
+- (void)recordForeignMarkForClient:(const void *)ptr range:(NSRange)range docLength:(NSUInteger)docLen {
     _foreignMarkClientPtr = ptr;
     _foreignMarkRange = range;
-    _foreignMarkSelection = sel;
+    _foreignMarkDocLength = docLen;
+    _foreignMarkVerifiedTime = NSProcessInfo.processInfo.systemUptime;
+    _foreignMarkReentered = NO;
+}
+
+- (BOOL)foreignMarkUnknownHasExpired {
+    if (!_foreignMarkClientPtr || _foreignMarkVerifiedTime <= 0) return NO;
+    NSTimeInterval limit = _session.contextIdleTimeout > 0 ? _session.contextIdleTimeout : 15.0;
+    return (NSProcessInfo.processInfo.systemUptime - _foreignMarkVerifiedTime) > limit;
 }
 
 - (void)recordNilFocusDisplaced:(const void *)ptr {
@@ -275,9 +287,14 @@ enum { NilFocusDisplacedCap = 8 };
     }
 #endif
     _hasCaret = NO;
-    _boundClientPtr = (__bridge const void *)sender;
+    const void *senderPtr = (__bridge const void *)sender;
+    _boundClientPtr = senderPtr;
     _weakBoundClient = sender;
-    [self clearForeignMarkTracking];
+    if (_foreignMarkClientPtr == senderPtr) {
+        _foreignMarkReentered = YES;
+    } else {
+        [self clearForeignMarkTracking];
+    }
     [self clearNilFocusDisplaced];
     _boundClientHadFocus = (sender != nil && [self currentClient] == sender);
     _deferredUnderNilFocus = NO;
@@ -478,13 +495,13 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
     BOOL orphanMark = NO;
     BOOL foreignMark = NO;
     NSRange foreignRange = NSMakeRange(NSNotFound, 0);
-    NSRange foreignSel = NSMakeRange(NSNotFound, 0);
+    NSUInteger foreignDocLen = NSNotFound;
     BOOL unverifiedMark = NO;
     QPMarkReconcileState markState = [_session reconcileDeferredMarkInClient:client
                                                            hasOrphanHostMark:&orphanMark
                                                           hasForeignHostMark:&foreignMark
                                                             foreignMarkRange:&foreignRange
-                                                            foreignSelection:&foreignSel
+                                                            foreignDocLength:&foreignDocLen
                                                        hasUnverifiedHostMark:&unverifiedMark];
     if (outOrphanMark) *outOrphanMark = orphanMark;
     if (markState == QPMarkReconcileAborted ||
@@ -500,7 +517,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
     }
     if (foreignMark) {
         _deferredUnderNilFocus = NO;
-        [self recordForeignMarkForClient:(__bridge const void *)client range:foreignRange selection:foreignSel];
+        [self recordForeignMarkForClient:(__bridge const void *)client range:foreignRange docLength:foreignDocLen];
         [self clearNilFocusDisplaced];
         [self hidePalettes];
         return QPDeferredOwnershipBlocked;
@@ -769,6 +786,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
                 [self clearNilFocusDisplaced];
             } else {
                 _deferredUnderNilFocus = YES;
+                if (_foreignMarkClientPtr == senderPtr) _foreignMarkReentered = YES;
             }
             [self hidePalettes];
             return NO;
@@ -812,12 +830,22 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
             return NO;
         }
         if (_foreignMarkClientPtr == senderPtr && !_session.hasActiveComposition) {
+            BOOL wasReentered = _foreignMarkReentered;
+            _foreignMarkReentered = NO;
             QPMarkReconcileState fState = [_session inspectForeignHostMarkInClient:sender
                                                                          lastRange:&_foreignMarkRange
-                                                                     lastSelection:&_foreignMarkSelection];
-            if (fState == QPMarkReconcileIntact || fState == QPMarkReconcileUnknown) {
+                                                                     lastDocLength:&_foreignMarkDocLength
+                                                                  reenteredSession:wasReentered];
+            if (fState == QPMarkReconcileIntact) {
+                _foreignMarkVerifiedTime = NSProcessInfo.processInfo.systemUptime;
                 [self hidePalettes];
                 return NO;
+            }
+            if (fState == QPMarkReconcileUnknown) {
+                if (![self foreignMarkUnknownHasExpired]) {
+                    [self hidePalettes];
+                    return NO;
+                }
             }
             if (fState == QPMarkReconcileAborted || controllerSecureInputActive() ||
                 !_session.clientActive || _session.clientGeneration != eventGen ||
@@ -838,13 +866,13 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
             BOOL uOrphan = NO;
             BOOL uForeign = NO;
             NSRange uForeignRange = NSMakeRange(NSNotFound, 0);
-            NSRange uForeignSel = NSMakeRange(NSNotFound, 0);
+            NSUInteger uForeignDocLen = NSNotFound;
             BOOL uUnverified = NO;
             QPMarkReconcileState uState = [_session reconcileUnresolvedMarkInClient:sender
                                                                   hasOrphanHostMark:&uOrphan
                                                                  hasForeignHostMark:&uForeign
                                                                    foreignMarkRange:&uForeignRange
-                                                                   foreignSelection:&uForeignSel
+                                                                   foreignDocLength:&uForeignDocLen
                                                               hasUnverifiedHostMark:&uUnverified];
             if (uState == QPMarkReconcileAborted ||
                 !_session.clientActive || _session.clientGeneration != eventGen ||
@@ -853,7 +881,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
                 return NO;
             }
             if (uForeign) {
-                [self recordForeignMarkForClient:senderPtr range:uForeignRange selection:uForeignSel];
+                [self recordForeignMarkForClient:senderPtr range:uForeignRange docLength:uForeignDocLen];
                 [self hidePalettes];
                 return NO;
             }
@@ -1016,6 +1044,11 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
     if (sender && !_session.clientActive && [_session isRetiredClient:sender]) return;
     id<IMKTextInput> target = sender ?: [self currentClient];
     if (target && ![_session matchesBoundClient:target]) return;
+    if (target && _foreignMarkClientPtr == (__bridge const void *)target && !_session.hasActiveComposition) {
+        [self clearForeignMarkTracking];
+        [self hidePalettes];
+        return;
+    }
     BOOL verifyMark = _deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus;
     _deferredUnderNilFocus = NO;
     [self clearNilFocusDisplaced];

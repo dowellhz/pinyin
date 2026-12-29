@@ -81,6 +81,7 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 @property(nonatomic) BOOL failAfterMutatingInsert;
 @property(nonatomic) NSRange overrideSelectedRange;
 @property(nonatomic) BOOL useOverrideSelectedRange;
+@property(nonatomic) BOOL omitLength;
 @property(nonatomic, copy) void (^onMarkedRangeQuery)(void);
 @property(nonatomic, copy) void (^onAttributedSubstringQuery)(void);
 @property(nonatomic, copy) void (^onSetMarkedText)(void);
@@ -123,6 +124,10 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
     [self applyLifecycleAction:&_selectedRangeAction];
     if (_useOverrideSelectedRange) return _overrideSelectedRange;
     return NSMakeRange(self.text.length + self.marked.length, 0);
+}
+- (NSInteger)length {
+    if (_omitLength) return NSNotFound;
+    return (NSInteger)(self.text.length + self.marked.length);
 }
 - (NSRange)markedRange {
     ++_markedRangeCalls;
@@ -2311,6 +2316,155 @@ static void checkController(Engine *engine) {
                     }
                     assert([fDoc.text isEqual:[expectPrefix stringByAppendingString:@"你好"]] && !fDoc.marked.length);
                 }
+            }
+
+            // (xvii-b) Audit Foreign-Mark 2x4 Cursor x Mark-State Cross-Matrix + Indeterminate Recovery:
+            // Cross-test {mark still active ("B:shi" at {2,3})} x {mark genuinely ended ("B:是" / "B:")} against:
+            //   0 = cursor unchanged (including 3 -> 3 after committing "B:是" — LLDB Row 2!)
+            //   1 = cursor moved WITHIN range (5 -> 4 and 5 -> 2 — LLDB Row 1!)
+            //   2 = cursor moved OUTSIDE range (5 -> 0 and 5 -> 6)
+            //   3 = selectedRange unreadable ({NSNotFound, 0})
+            // Plus range recovery, re-focus (`activateServer:` & nil->focus), `commitComposition:`, and timeout expiry!
+            for (int cursorMode = 0; cursorMode < 4; ++cursorMode) {
+                for (int endedKind = 0; endedKind < 3; ++endedKind) { // 0 = commit "B:是", 1 = cancel "B:", 2 = commit "B:是的呢啊"
+                    Document *mDoc = [Document new];
+                    mDoc.text = @"A:";
+                    LearnedWords *mLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                    QingInputController *mCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                               ranker:(SmartRanker *)[StubRanker new]
+                                                                                             learning:mLearn
+                                                                                                modes:nil
+                                                                                               client:(id<IMKTextInput>)mDoc];
+                    [mCtl activateServer:mDoc];
+                    for (NSString *ch in @[@"d", @"a", @"n"]) {
+                        mDoc.turnMutations = 0;
+                        assert([mCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:mDoc]);
+                    }
+                    [mCtl setSimulatedFocusedClient:nil];
+                    assert(![mCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:mDoc]);
+
+                    // Switch same proxy to B ("B:", mark "shi" at {2,3}, total length 5)
+                    mDoc.text = @"B:";
+                    mDoc.marked = @"shi";
+                    if (cursorMode == 0 && endedKind == 0) {
+                        // LLDB Row 2 setup: host reported cursor at 3 while "B:shi" was active!
+                        mDoc.useOverrideSelectedRange = YES;
+                        mDoc.overrideSelectedRange = NSMakeRange(3, 0);
+                    }
+                    [mCtl setSimulatedFocusedClient:(id<IMKTextInput>)mDoc];
+                    NSUInteger setBefore = mDoc.setMarkedCalls;
+                    NSUInteger insBefore = mDoc.insertCalls;
+                    assert(![mCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:mDoc]);
+
+                    // Phase 1: Mark STILL ACTIVE ("B:shi") while markedRange returns empty twice / persistently!
+                    mDoc.omitMarkedRange = YES;
+                    mDoc.useOverrideSelectedRange = YES;
+                    if (cursorMode == 0) {
+                        mDoc.overrideSelectedRange = NSMakeRange(endedKind == 0 ? 3 : 5, 0); // unchanged
+                    } else if (cursorMode == 1) {
+                        mDoc.overrideSelectedRange = NSMakeRange(4, 0); // LLDB Row 1: moved 5 -> 4 inside {2,3}!
+                    } else if (cursorMode == 2) {
+                        mDoc.overrideSelectedRange = NSMakeRange(endedKind == 2 ? 6 : 0, 0); // moved outside {2,3}
+                    } else {
+                        mDoc.overrideSelectedRange = NSMakeRange(NSNotFound, 0); // unreadable selectedRange
+                    }
+                    mDoc.turnMutations = 0;
+                    assert(![mCtl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.04) client:mDoc]);
+                    assert(![mCtl handleEvent:keyDownEvent(0, @"y", 0, gSimEventClock + 0.06) client:mDoc]);
+                    assert([mDoc.text isEqual:@"B:"] && [mDoc.marked isEqual:@"shi"]);
+                    assert(mDoc.setMarkedCalls == setBefore && mDoc.insertCalls == insBefore);
+
+                    // Also verify re-focus (`activateServer:` and nil->focus) + range recovery while "shi" is still active!
+                    [mCtl setSimulatedFocusedClient:nil];
+                    [mCtl setSimulatedFocusedClient:(id<IMKTextInput>)mDoc];
+                    assert(![mCtl handleEvent:keyDownEvent(0, @"z", 0, gSimEventClock + 0.08) client:mDoc]);
+                    [mCtl activateServer:mDoc];
+                    assert(![mCtl handleEvent:keyDownEvent(0, @"q", 0, gSimEventClock + 0.10) client:mDoc]);
+                    mDoc.omitMarkedRange = NO;
+                    assert(![mCtl handleEvent:keyDownEvent(0, @"w", 0, gSimEventClock + 0.12) client:mDoc]);
+                    assert([mDoc.text isEqual:@"B:"] && [mDoc.marked isEqual:@"shi"]);
+                    assert(mDoc.setMarkedCalls == setBefore && mDoc.insertCalls == insBefore);
+
+                    // Phase 2: Mark GENUINELY ENDED under the exact same 4 cursor modes -> next word composes from 1st key 'n'!
+                    NSString *expectBase = nil;
+                    if (endedKind == 0) {
+                        mDoc.text = @"B:是";
+                        expectBase = @"B:是";
+                    } else if (endedKind == 1) {
+                        mDoc.text = @"B:";
+                        expectBase = @"B:";
+                    } else {
+                        mDoc.text = @"B:是的呢啊";
+                        expectBase = @"B:是的呢啊";
+                    }
+                    mDoc.marked = @"";
+                    if (cursorMode == 0) {
+                        mDoc.overrideSelectedRange = NSMakeRange(endedKind == 0 ? 3 : mDoc.text.length, 0);
+                    } else if (cursorMode == 1) {
+                        mDoc.overrideSelectedRange = NSMakeRange(MIN((NSUInteger)3, mDoc.text.length), 0);
+                    } else if (cursorMode == 2) {
+                        mDoc.overrideSelectedRange = NSMakeRange(endedKind == 2 ? 6 : 0, 0);
+                    } else {
+                        mDoc.overrideSelectedRange = NSMakeRange(NSNotFound, 0);
+                    }
+                    NSArray<NSString *> *nihaoKeys = @[@"n", @"i", @"h", @"a", @"o", @" "];
+                    for (NSUInteger ki = 0; ki < nihaoKeys.count; ++ki) {
+                        mDoc.turnMutations = 0;
+                        assert([mCtl handleEvent:keyDownEvent(0, nihaoKeys[ki], 0, gSimEventClock + 0.02) client:mDoc]);
+                        if (ki == 0) {
+                            // Verify composition started on the VERY FIRST KEY 'n' (`setMarkedCalls == setBefore + 1`)!
+                            assert([mDoc.marked isEqual:@"n"] && mDoc.setMarkedCalls == setBefore + 1);
+                        }
+                    }
+                    assert([mDoc.text isEqual:[expectBase stringByAppendingString:@"你好"]] && !mDoc.marked.length);
+                    assert(mDoc.insertCalls == insBefore + 1);
+                }
+            }
+
+            // Indeterminate-state recovery when BOTH `markedRange` and `length` are unavailable (or same-length commit):
+            // 0 = `commitComposition:` signal, 1 = `activateServer:` re-focus when `omitLength = YES`,
+            // 2 = `contextIdleTimeout` expiry (while healthy non-empty `markedRange` NEVER expires across idle!).
+            for (int recMode = 0; recMode < 3; ++recMode) {
+                Document *iDoc = [Document new];
+                iDoc.text = @"A:";
+                QingInputController *iCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                           ranker:(SmartRanker *)[StubRanker new]
+                                                                                         learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                            modes:nil
+                                                                                           client:(id<IMKTextInput>)iDoc];
+                iCtl.session.contextIdleTimeout = 0.05;
+                [iCtl activateServer:iDoc];
+                controllerType(iCtl, iDoc, @"dan");
+                [iCtl setSimulatedFocusedClient:nil];
+                assert(![iCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:iDoc]);
+                iDoc.text = @"B:";
+                iDoc.marked = @"shi";
+                iDoc.omitLength = (recMode == 1);
+                [iCtl setSimulatedFocusedClient:(id<IMKTextInput>)iDoc];
+                assert(![iCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:iDoc]);
+
+                if (recMode == 2) {
+                    // Healthy non-empty markedRange refreshes verification timestamp even after >0.05s idle!
+                    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
+                    assert(![iCtl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.12) client:iDoc]);
+                    assert([iDoc.marked isEqual:@"shi"]);
+                }
+
+                // Same-length commit ("B:一二三", len 5 == "B:shi") or `omitLength = YES`
+                iDoc.text = @"B:一二三";
+                iDoc.marked = @"";
+                if (recMode == 0) {
+                    [iCtl commitComposition:iDoc];
+                } else if (recMode == 1) {
+                    [iCtl activateServer:iDoc];
+                } else {
+                    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
+                }
+                for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                    iDoc.turnMutations = 0;
+                    assert([iCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:iDoc]);
+                }
+                assert([iDoc.text isEqual:@"B:一二三你好"] && !iDoc.marked.length);
             }
 
             // (xviii) Audit M3 Complete Commit-Pause Matrix Under Unconfirmed Focus & Unconfirmed Range:

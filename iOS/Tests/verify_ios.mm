@@ -1748,6 +1748,45 @@ int main(int argc, char *argv[]) {
                     }
                 }
 
+                // (b2-nil) Audit iOS Static High: Field A has `documentIdentifier == nil` from the VERY FIRST key,
+                // then switches to Field B (with non-nil UUID) BEFORE `textDidChange:` arrives:
+                // immediately pressing Space (0), Return (1), or Candidate 0 (2) MUST NEVER write A's text into B!
+                for (int nilAct = 0; nilAct < 3; ++nilAct) {
+                    [t9Sess clear];
+                    [proxy reset];
+                    proxy.secureTextEntry = NO;
+                    proxy.documentIdentifier = nil;
+                    [vc setValue:nil forKey:@"_lastDocumentID"];
+                    [vc textDidChange:nil];
+                    assert([vc valueForKey:@"_lastDocumentID"] == nil);
+                    for (NSUInteger i = 0; i < 4; ++i) {
+                        NSString *d = [@"7445" substringWithRange:NSMakeRange(i, 1)];
+                        tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                    }
+                    assert(t9Sess.raw.length == 4 && proxy.markedRange.location != NSNotFound);
+                    assert([vc valueForKey:@"_lastDocumentID"] == nil);
+
+                    // Silent switch from nil-ID Field A to UUID Field B without textWillChange:/textDidChange:!
+                    NSUUID *bUUID = [NSUUID UUID];
+                    proxy.documentIdentifier = bUUID;
+                    [proxy.storage setString:@"B:"];
+                    proxy.cursor = 2;
+                    proxy.markedRange = NSMakeRange(NSNotFound, 0);
+                    if (nilAct == 0) {
+                        tapGridKey(grid, @"key_space");
+                    } else if (nilAct == 1) {
+                        tapGridKey(grid, @"key_return");
+                    } else {
+                        UIButton *c0 = (UIButton *)findByID(bar, @"cand_0");
+                        if (c0) tapUIButton(bar, @"cand_0");
+                        else [vc candidateBar:bar didSelectCandidate:nil atIndex:0];
+                    }
+                    assert([proxy.storage isEqualToString:@"B:"] && proxy.markedRange.location == NSNotFound);
+                    assert(t9Sess.raw.length == 0 && !grid.composing && findByID(bar, @"cand_0") == nil);
+                    assert([[vc valueForKey:@"_lastDocumentID"] isEqual:bUUID]);
+                    [vc textDidChange:nil];
+                }
+
                 // Fault modes across Candidate Selection (Space), Return, and Backspace:
                 // 0 = persistent pre-effect rejection (`failSetMarkedCount = 2`)
                 // 1 = post-effect throw + WebKit-style context (`includeMarkedInContextBefore + failAfterMutatingSetMarked`)

@@ -1028,9 +1028,11 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
 #ifdef QP_NATIVE_ONLY
         interiorShortAscii = items.firstObject.consumed==key.length && !items.firstObject.rawLetters &&
                              qp_variant::hasAccidentalInteriorAscii(items.firstObject.text);
-        if (items.firstObject.text.length > 10 && items.firstObject.text.length <= 16 && han(items.firstObject.text)) {
+        if (items.firstObject.consumed != key.length ||
+            (items.firstObject.text.length > 10 && items.firstObject.text.length <= 16 && han(items.firstObject.text))) {
             for (Candidate *c in items) {
-                if (c.corrected && !c.personalName && c.consumed == key.length && c.text.length <= 16 && han(c.text)) {
+                if (c.corrected && !c.personalName && c.consumed == key.length &&
+                    c.text.length > 10 && c.text.length <= 16 && han(c.text)) {
                     hasCorrected16 = YES;
                     break;
                 }

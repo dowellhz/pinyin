@@ -58,6 +58,7 @@ enum { MaxInlinePrefix = 128 };
 @property(nonatomic,copy) void (^onLimitReached)(void);
 - (void)cancelRanking;
 @property(nonatomic,readonly) NSString *context;
+@property(nonatomic) NSTimeInterval contextIdleTimeout;
 @property(nonatomic,copy) NSString *application;
 @property(nonatomic,readonly) BOOL terminal;
 @property(nonatomic) BOOL predictionsEnabled;
