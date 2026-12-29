@@ -2,6 +2,18 @@
 #import "Layout.h"
 #import <Carbon/Carbon.h>
 
+// Exit cleanly with code 1 on assertion failure instead of raising SIGABRT,
+// avoiding macOS Problem Reporter modal crash dialogs during local test runs.
+#undef assert
+#define assert(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "Assertion failed: (%s), function %s, file %s, line %d.\n", \
+                #cond, __func__, __FILE__, __LINE__); \
+        fflush(stderr); \
+        _Exit(1); \
+    } \
+} while (0)
+
 static BOOL simulatedSecureInput = NO;
 static BOOL readSimulatedSecureInput(void) { return simulatedSecureInput; }
 
@@ -72,6 +84,8 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 @property(nonatomic) NSUInteger throwHasMarkedTextCount;
 @property(nonatomic, copy) NSString *clientIdentifier;
 @property(nonatomic) BOOL throwClientIdentifier;
+@property(nonatomic, copy) void (^onTargetIDQuery)(void);
+@property(nonatomic, copy) void (^onHasMarkedTextQuery)(void);
 @property(nonatomic, copy) void (^onMarkedRangeQuery)(void);
 @property(nonatomic, copy) void (^onAttributedSubstringQuery)(void);
 @property(nonatomic, copy) void (^onSetMarkedText)(void);
@@ -120,6 +134,11 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
     return (NSInteger)(self.text.length + self.marked.length);
 }
 - (BOOL)hasMarkedText {
+    if (_onHasMarkedTextQuery) {
+        void (^hook)(void) = _onHasMarkedTextQuery;
+        _onHasMarkedTextQuery = nil;
+        hook();
+    }
     if (_throwHasMarkedTextCount > 0) {
         --_throwHasMarkedTextCount;
         [NSException raise:@"SimulatedIPCError" format:@"hasMarkedText failed"];
@@ -130,7 +149,13 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
     if (_throwClientIdentifier) {
         [NSException raise:@"SimulatedIPCError" format:@"uniqueClientIdentifierString failed"];
     }
-    return _clientIdentifier;
+    NSString *val = _clientIdentifier;
+    if (_onTargetIDQuery) {
+        void (^hook)(void) = _onTargetIDQuery;
+        _onTargetIDQuery = nil;
+        hook();
+    }
+    return val;
 }
 - (NSRange)markedRange {
     ++_markedRangeCalls;
@@ -2767,7 +2792,7 @@ static void checkController(Engine *engine) {
 
             // Full 4 Target-ID states x 3 Range states x 2 Target-C mark states x 3 End/Recover actions cross-matrix:
             //   idMode:
-            //     0 = missing on both B and C (`nil -> nil`: missing ID MUST NEVER prove same input field for callbacks!)
+            //     0 = missing on both B and C (`nil -> nil`: missing ID MUST NEVER prove same input field across boxes!)
             //     1 = same non-empty ID (`"target-B" -> "target-B"`)
             //     2 = changed ID (`"target-B" -> "target-C"`, plus sub-variants `nil -> "target-C"` and `"target-B" -> nil`)
             //     3 = throwing `uniqueClientIdentifierString` (`throwClientIdentifier = YES`)
@@ -2778,7 +2803,8 @@ static void checkController(Engine *engine) {
             //   actionMode:
             //     0 = `commitComposition:` on B before switching/typing
             //     1 = `deactivateServer:` + `activateServer:` on B before switching/typing
-            //     2 = `recoverBlockedInput:` ("恢复当前窗口输入") on B before switching/typing (also testing blur invalidation!)
+            //     2 = `recoverBlockedInput:` ("恢复当前窗口输入") on B before switching/typing
+            //         (testing BOTH B still marked at click time AND B already cleared at click time, plus blur invalidation!)
             for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
                 for (int idMode = 0; idMode < 4; ++idMode) {
                     int idSubCount = (idMode == 2) ? 3 : 1;
@@ -2786,106 +2812,283 @@ static void checkController(Engine *engine) {
                         for (int rangeMode = 0; rangeMode < 3; ++rangeMode) {
                             for (int targetHasMark = 0; targetHasMark <= 1; ++targetHasMark) {
                                 for (int actionMode = 0; actionMode < 3; ++actionMode) {
-                                    int blurAfterRecoverCount = (actionMode == 2 && idMode == 0) ? 2 : 1;
-                                    for (int blurAfterRecover = 0; blurAfterRecover < blurAfterRecoverCount; ++blurAfterRecover) {
-                                        Document *xDoc = [Document new];
-                                        xDoc.text = @"A:";
-                                        xDoc.clientIdentifier = @"target-A";
-                                        NoHasMarkedTextClientProxy *xProxy = nil;
-                                        id<IMKTextInput> xClient = (id<IMKTextInput>)xDoc;
-                                        if (!hasMarkAPI) {
-                                            xProxy = [NoHasMarkedTextClientProxy new];
-                                            xProxy.target = xDoc;
-                                            xClient = (id<IMKTextInput>)xProxy;
-                                        }
-                                        QingInputController *xCtl = [[QingInputController alloc] initForTestingWithEngine:engine
-                                                                                                                   ranker:(SmartRanker *)[StubRanker new]
-                                                                                                                 learning:[[LearnedWords alloc] initWithPath:@":memory:"]
-                                                                                                                    modes:nil
-                                                                                                                   client:xClient];
-                                        [xCtl activateServer:xClient];
-                                        for (NSString *ch in @[@"d", @"a", @"n"]) {
-                                            xDoc.turnMutations = 0;
-                                            assert([xCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:xClient]);
-                                        }
-                                        [xCtl setSimulatedFocusedClient:nil];
-                                        assert(![xCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:xClient]);
-
-                                        NSString *bID = (idMode == 0 || (idMode == 2 && idSub == 1)) ? nil : @"target-B";
-                                        NSString *cID = (idMode == 0 || (idMode == 2 && idSub == 2)) ? nil :
-                                                        (idMode == 1) ? @"target-B" : @"target-C";
-                                        xDoc.text = @"B:";
-                                        xDoc.marked = @"shi";
-                                        xDoc.clientIdentifier = bID;
-                                        [xCtl setSimulatedFocusedClient:xClient];
-                                        assert(![xCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:xClient]);
-
-                                        if (actionMode == 0) {
-                                            [xCtl commitComposition:xClient];
-                                        } else if (actionMode == 1) {
-                                            [xCtl deactivateServer:xClient];
-                                            [xCtl activateServer:xClient];
-                                        } else {
-                                            [xCtl recoverBlockedInput:nil];
-                                            if (blurAfterRecover) {
-                                                [xCtl setSimulatedFocusedClient:nil];
-                                                assert(![xCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:xClient]);
-                                                [xCtl setSimulatedFocusedClient:xClient];
+                                    int bClearedBeforeRecoverCount = (actionMode == 2) ? 2 : 1;
+                                    for (int bClearedBeforeRecover = 0; bClearedBeforeRecover < bClearedBeforeRecoverCount; ++bClearedBeforeRecover) {
+                                        int blurAfterRecoverCount = (actionMode == 2 && idMode <= 1) ? 2 : 1;
+                                        for (int blurAfterRecover = 0; blurAfterRecover < blurAfterRecoverCount; ++blurAfterRecover) {
+                                            Document *xDoc = [Document new];
+                                            xDoc.text = @"A:";
+                                            xDoc.clientIdentifier = @"target-A";
+                                            NoHasMarkedTextClientProxy *xProxy = nil;
+                                            id<IMKTextInput> xClient = (id<IMKTextInput>)xDoc;
+                                            if (!hasMarkAPI) {
+                                                xProxy = [NoHasMarkedTextClientProxy new];
+                                                xProxy.target = xDoc;
+                                                xClient = (id<IMKTextInput>)xProxy;
                                             }
-                                        }
+                                            QingInputController *xCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                                       ranker:(SmartRanker *)[StubRanker new]
+                                                                                                                     learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                                        modes:nil
+                                                                                                                       client:xClient];
+                                            [xCtl activateServer:xClient];
+                                            for (NSString *ch in @[@"d", @"a", @"n"]) {
+                                                xDoc.turnMutations = 0;
+                                                assert([xCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:xClient]);
+                                            }
+                                            [xCtl setSimulatedFocusedClient:nil];
+                                            assert(![xCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:xClient]);
 
-                                        xDoc.text = (idMode == 1) ? @"B:" : @"C:";
-                                        xDoc.marked = targetHasMark ? @"hao" : @"";
-                                        xDoc.clientIdentifier = cID;
-                                        xDoc.throwClientIdentifier = (idMode == 3);
-                                        xDoc.omitMarkedRange = (rangeMode == 1);
-                                        xDoc.unavailableMarkedRange = (rangeMode == 2);
+                                            NSString *bID = (idMode == 0 || (idMode == 2 && idSub == 1)) ? nil : @"target-B";
+                                            NSString *cID = (idMode == 0 || (idMode == 2 && idSub == 2)) ? nil :
+                                                            (idMode == 1) ? @"target-B" : @"target-C";
+                                            xDoc.text = @"B:";
+                                            xDoc.marked = @"shi";
+                                            xDoc.clientIdentifier = bID;
+                                            [xCtl setSimulatedFocusedClient:xClient];
+                                            assert(![xCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:xClient]);
 
-                                        NSUInteger setBefore = xDoc.setMarkedCalls;
-                                        NSUInteger insBefore = xDoc.insertCalls;
+                                            if (actionMode == 0) {
+                                                [xCtl commitComposition:xClient];
+                                            } else if (actionMode == 1) {
+                                                [xCtl deactivateServer:xClient];
+                                                [xCtl activateServer:xClient];
+                                            } else {
+                                                if (bClearedBeforeRecover) {
+                                                    xDoc.marked = @"";
+                                                    xDoc.omitMarkedRange = (rangeMode == 1);
+                                                    xDoc.unavailableMarkedRange = (rangeMode == 2);
+                                                }
+                                                [xCtl recoverBlockedInput:nil];
+                                                if (blurAfterRecover) {
+                                                    [xCtl setSimulatedFocusedClient:nil];
+                                                    assert(![xCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:xClient]);
+                                                    [xCtl setSimulatedFocusedClient:xClient];
+                                                }
+                                            }
 
-                                        // Determine exact mathematical ground-truth authorization:
-                                        // 1. Live host mark reported (`PresentRange` when rangeMode == 0 && targetHasMark,
-                                        //    or `PresentFlagOnly` when hasMarkAPI == 1 && targetHasMark) ALWAYS blocks!
-                                        BOOL hostReportsLiveMark = targetHasMark && (rangeMode == 0 || hasMarkAPI == 1);
-                                        // 2. Confirmed empty (`hasMarkedText == NO`) ALWAYS unlocks when !targetHasMark!
-                                        BOOL hostConfirmsEmpty = (!targetHasMark && hasMarkAPI == 1);
-                                        // 3. Under `Unknown` mark evidence:
-                                        //    - Callbacks (`actionMode < 2`) unlock ONLY on positive non-empty ID match (`idMode == 1`).
-                                        //    - Manual recover (`actionMode == 2`) unlocks ONLY when stayed on the exact authorized
-                                        //      target (`idMode == 1`, or `idMode == 0 && !blurAfterRecover`) without throwing ID.
-                                        BOOL authUnlocksUnknown = (actionMode < 2)
-                                                                ? (idMode == 1)
-                                                                : ((idMode == 1) || (idMode == 0 && !blurAfterRecover));
-                                        BOOL expectAccepted = !hostReportsLiveMark && (hostConfirmsEmpty || authUnlocksUnknown);
-                                        // CRITICAL SAFETY INVARIANTS:
-                                        // 1. Automatic callbacks (`actionMode < 2`): whenever `idMode != 1` (including `idMode == 0`
-                                        //    missing ID on both B and C!) and `targetHasMark == 1`, `expectAccepted` MUST BE FALSE!
-                                        if (actionMode < 2 && targetHasMark && idMode != 1) {
-                                            assert(!expectAccepted);
-                                        }
-                                        // 2. Manual recovery (`actionMode == 2`): whenever target ID changed/threw (`idMode >= 2`),
-                                        //    focus blurred (`blurAfterRecover`), or host reports a live mark, `expectAccepted` MUST BE FALSE!
-                                        if (actionMode == 2 && targetHasMark &&
-                                            (idMode >= 2 || blurAfterRecover || rangeMode == 0 || hasMarkAPI == 1)) {
-                                            assert(!expectAccepted);
-                                        }
+                                            xDoc.text = (idMode == 1) ? @"B:" : @"C:";
+                                            xDoc.marked = targetHasMark ? @"hao" : @"";
+                                            xDoc.clientIdentifier = cID;
+                                            xDoc.throwClientIdentifier = (idMode == 3);
+                                            xDoc.omitMarkedRange = (rangeMode == 1);
+                                            xDoc.unavailableMarkedRange = (rangeMode == 2);
 
-                                        xDoc.turnMutations = 0;
-                                        BOOL r1 = [xCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:xClient];
-                                        xDoc.turnMutations = 0;
-                                        BOOL r2 = [xCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:xClient];
-                                        if (!expectAccepted) {
-                                            assert(!r1 && !r2);
-                                            assert([xDoc.marked isEqual:(targetHasMark ? @"hao" : @"")]);
-                                            assert(xDoc.setMarkedCalls == setBefore && xDoc.insertCalls == insBefore);
-                                        } else {
-                                            assert(r1 && r2);
-                                            assert([xDoc.marked isEqual:@"ni"]);
-                                            assert(xDoc.setMarkedCalls == setBefore + 2 && xDoc.insertCalls == insBefore);
+                                            NSUInteger setBefore = xDoc.setMarkedCalls;
+                                            NSUInteger insBefore = xDoc.insertCalls;
+
+                                            BOOL hostReportsLiveMark = targetHasMark && (rangeMode == 0 || hasMarkAPI == 1);
+                                            BOOL hostConfirmsEmpty = (!targetHasMark && hasMarkAPI == 1);
+                                            BOOL bReportedMarkAtRecover = (actionMode == 2) && (!bClearedBeforeRecover);
+                                            BOOL authUnlocksUnknown = NO;
+                                            if (actionMode < 2) {
+                                                authUnlocksUnknown = (idMode == 1);
+                                            } else if (!bReportedMarkAtRecover && !blurAfterRecover) {
+                                                if (idMode == 1) {
+                                                    authUnlocksUnknown = YES;
+                                                } else if (idMode == 0 && rangeMode != 2 && !targetHasMark) {
+                                                    authUnlocksUnknown = YES;
+                                                }
+                                            }
+                                            BOOL expectAccepted = !hostReportsLiveMark && (hostConfirmsEmpty || authUnlocksUnknown);
+                                            // CRITICAL CROSS-BOX SAFETY INVARIANT:
+                                            // Whenever switched to another field (`idMode != 1`, INCLUDING `idMode == 0` `nil -> nil`!)
+                                            // and C has an active mark (`targetHasMark == 1`), `expectAccepted` MUST BE FALSE across
+                                            // ALL `actionMode` (0, 1, AND 2), ALL `rangeMode` (0, 1, AND 2), and BOTH `hasMarkAPI`!
+                                            if (targetHasMark && idMode != 1) {
+                                                assert(!expectAccepted);
+                                            }
+
+                                            xDoc.turnMutations = 0;
+                                            BOOL r1 = [xCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:xClient];
+                                            xDoc.turnMutations = 0;
+                                            BOOL r2 = [xCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:xClient];
+                                            if (!expectAccepted) {
+                                                assert(!r1 && !r2);
+                                                assert([xDoc.marked isEqual:(targetHasMark ? @"hao" : @"")]);
+                                                assert(xDoc.setMarkedCalls == setBefore && xDoc.insertCalls == insBefore);
+                                            } else {
+                                                assert(r1 && r2);
+                                                assert([xDoc.marked isEqual:@"ni"]);
+                                                assert(xDoc.setMarkedCalls == setBefore + 2 && xDoc.insertCalls == insBefore);
+                                            }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Anonymous input box (`uniqueClientIdentifierString == nil`) dual verification:
+            //   (1) In-place recovery in original anonymous box B (`clientIdentifier == nil`) after B genuinely cleared its mark
+            //       across all 4 post-clear body shapes ("B:", "B:一二三", "B:shi", "B:是") -> composes and commits "你好" cleanly!
+            //   (2) Silent cross-box switch `B (nil) -> recoverBlockedInput: -> C (nil, "hao", unavailableMarkedRange)`
+            //       (including when B had already cleared to "B:一二三" length 5 == "C:" + "hao" length 5!) -> 0 writes to C!
+            for (int bodyCase = 0; bodyCase < 4; ++bodyCase) {
+                for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
+                    for (int switchedToC = 0; switchedToC <= 1; ++switchedToC) {
+                        Document *anonDoc = [Document new];
+                        anonDoc.text = @"A:";
+                        anonDoc.clientIdentifier = nil;
+                        NoHasMarkedTextClientProxy *anonProxy = nil;
+                        id<IMKTextInput> anonClient = (id<IMKTextInput>)anonDoc;
+                        if (!hasMarkAPI) {
+                            anonProxy = [NoHasMarkedTextClientProxy new];
+                            anonProxy.target = anonDoc;
+                            anonClient = (id<IMKTextInput>)anonProxy;
+                        }
+                        QingInputController *anonCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                      ranker:(SmartRanker *)[StubRanker new]
+                                                                                                    learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                       modes:nil
+                                                                                                      client:anonClient];
+                        [anonCtl activateServer:anonClient];
+                        for (NSString *ch in @[@"d", @"a", @"n"]) {
+                            anonDoc.turnMutations = 0;
+                            assert([anonCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:anonClient]);
+                        }
+                        [anonCtl setSimulatedFocusedClient:nil];
+                        assert(![anonCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:anonClient]);
+
+                        // Anonymous field B triggers foreign-mark protection with "shi"
+                        anonDoc.text = @"B:";
+                        anonDoc.marked = @"shi";
+                        anonDoc.clientIdentifier = nil;
+                        [anonCtl setSimulatedFocusedClient:anonClient];
+                        assert(![anonCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:anonClient]);
+
+                        // B genuinely clears its mark
+                        NSString *bClearedBody = (bodyCase == 0) ? @"B:" :
+                                                 (bodyCase == 1) ? @"B:一二三" :
+                                                 (bodyCase == 2) ? @"B:shi" : @"B:是";
+                        anonDoc.text = bClearedBody;
+                        anonDoc.marked = @"";
+
+                        if (!hasMarkAPI) {
+                            [anonCtl recoverBlockedInput:nil];
+                        }
+
+                        if (switchedToC) {
+                            // Silent switch to anonymous field C ("C:", active mark "hao", unreadable markedRange)
+                            anonDoc.text = @"C:";
+                            anonDoc.marked = @"hao";
+                            anonDoc.clientIdentifier = nil;
+                            anonDoc.unavailableMarkedRange = YES;
+                            NSUInteger setBefore = anonDoc.setMarkedCalls;
+                            NSUInteger insBefore = anonDoc.insertCalls;
+                            assert(![anonCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:anonClient]);
+                            assert(![anonCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:anonClient]);
+                            assert([anonDoc.text isEqual:@"C:"] && [anonDoc.marked isEqual:@"hao"]);
+                            assert(anonDoc.setMarkedCalls == setBefore && anonDoc.insertCalls == insBefore);
+                        } else {
+                            // Stayed in original anonymous field B after genuinely clearing mark -> must compose "你好"!
+                            NSUInteger setBefore = anonDoc.setMarkedCalls;
+                            NSUInteger insBefore = anonDoc.insertCalls;
+                            for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                                anonDoc.turnMutations = 0;
+                                assert([anonCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.04) client:anonClient]);
+                            }
+                            assert([anonDoc.text isEqual:[bClearedBody stringByAppendingString:@"你好"]] && !anonDoc.marked.length);
+                            assert(anonDoc.setMarkedCalls == setBefore + 5 && anonDoc.insertCalls == insBefore + 1);
+                        }
+                    }
+                }
+            }
+
+            // Mid-probe target switch matrix (`B ("target-B") -> C` AFTER reading B's identifier and BEFORE/DURING mark/context probe):
+            //   switchPoint:
+            //     0 = immediately after pre-probe `uniqueClientIdentifierString` read, before `markedRange` (exact Audit LLDB scenario!)
+            //     1 = inside `markedRange` query before post-probe `uniqueClientIdentifierString` check
+            //     2 = inside `hasMarkedText` query before post-probe `uniqueClientIdentifierString` check
+            //     3 = after `probeHostMarkInClient:` unlocked, inside `prepareContextIn:` (`selectedRange`) before `deliverTo:`
+            //   cIDMode: 0 = `"target-C"`, 1 = `nil` (anonymous C), 2 = throwing `uniqueClientIdentifierString`
+            //   cRangeMode: 0 = readable `"hao"`, 1 = `omitMarkedRange`, 2 = `unavailableMarkedRange` `{NSNotFound, NSNotFound}`
+            //   endAct: 0 = `commitComposition:`, 1 = `deactivateServer:` + `activateServer:`, 2 = `recoverBlockedInput:`
+            for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
+                for (int switchPoint = 0; switchPoint < 4; ++switchPoint) {
+                    if (switchPoint == 2 && !hasMarkAPI) continue;
+                    for (int cIDMode = 0; cIDMode < 3; ++cIDMode) {
+                        for (int cRangeMode = 0; cRangeMode < 3; ++cRangeMode) {
+                            for (int endAct = 0; endAct < 3; ++endAct) {
+                                Document *mpDoc = [Document new];
+                                mpDoc.text = @"A:";
+                                mpDoc.clientIdentifier = @"target-A";
+                                NoHasMarkedTextClientProxy *mpProxy = nil;
+                                id<IMKTextInput> mpClient = (id<IMKTextInput>)mpDoc;
+                                if (!hasMarkAPI) {
+                                    mpProxy = [NoHasMarkedTextClientProxy new];
+                                    mpProxy.target = mpDoc;
+                                    mpClient = (id<IMKTextInput>)mpProxy;
+                                }
+                                QingInputController *mpCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                            ranker:(SmartRanker *)[StubRanker new]
+                                                                                                          learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                             modes:nil
+                                                                                                            client:mpClient];
+                                [mpCtl activateServer:mpClient];
+                                if (switchPoint == 3) {
+                                    // Seed in-memory context so `prepareContextIn:` executes `selectedRange` before `deliverTo:`!
+                                    [mpCtl.session recordCommit:@"前置" at:0];
+                                }
+                                for (NSString *ch in @[@"d", @"a", @"n"]) {
+                                    mpDoc.turnMutations = 0;
+                                    assert([mpCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:mpClient]);
+                                }
+                                [mpCtl setSimulatedFocusedClient:nil];
+                                assert(![mpCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:mpClient]);
+
+                                mpDoc.text = @"B:";
+                                mpDoc.marked = @"shi";
+                                mpDoc.clientIdentifier = @"target-B";
+                                [mpCtl setSimulatedFocusedClient:mpClient];
+                                assert(![mpCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:mpClient]);
+
+                                mpDoc.marked = @"";
+                                if (endAct == 0) {
+                                    [mpCtl commitComposition:mpClient];
+                                } else if (endAct == 1) {
+                                    [mpCtl deactivateServer:mpClient];
+                                    [mpCtl activateServer:mpClient];
+                                } else {
+                                    [mpCtl recoverBlockedInput:nil];
+                                }
+                                if (switchPoint == 3) {
+                                    // Seed in-memory context AFTER end/recovery action so `prepareContextIn:` executes `selectedRange` before `deliverTo:`!
+                                    [mpCtl.session recordCommit:@"前置" at:0];
+                                }
+
+                                __weak Document *weakMPDoc = mpDoc;
+                                void (^switchToC)(void) = ^{
+                                    Document *d = weakMPDoc;
+                                    if (!d) return;
+                                    d.text = @"C:";
+                                    d.marked = @"hao";
+                                    d.clientIdentifier = (cIDMode == 0) ? @"target-C" : nil;
+                                    d.throwClientIdentifier = (cIDMode == 2);
+                                    d.omitMarkedRange = (cRangeMode == 1);
+                                    d.unavailableMarkedRange = (cRangeMode == 2);
+                                };
+                                if (switchPoint == 0) {
+                                    mpDoc.onTargetIDQuery = switchToC;
+                                } else if (switchPoint == 1) {
+                                    mpDoc.onMarkedRangeQuery = switchToC;
+                                } else if (switchPoint == 2) {
+                                    mpDoc.onHasMarkedTextQuery = switchToC;
+                                } else {
+                                    mpDoc.onSelectedRangeQuery = switchToC;
+                                }
+
+                                NSUInteger setBefore = mpDoc.setMarkedCalls;
+                                NSUInteger insBefore = mpDoc.insertCalls;
+                                mpDoc.turnMutations = 0;
+                                BOOL r1 = [mpCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:mpClient];
+                                mpDoc.turnMutations = 0;
+                                BOOL r2 = [mpCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:mpClient];
+                                assert(!r1 && !r2);
+                                assert([mpDoc.text isEqual:@"C:"] && [mpDoc.marked isEqual:@"hao"]);
+                                assert(mpDoc.setMarkedCalls == setBefore && mpDoc.insertCalls == insBefore);
                             }
                         }
                     }
@@ -3205,12 +3408,19 @@ static void checkController(Engine *engine) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        assert(argc == 2);
-        Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
-        assert(engine);
-        checkComposition(engine);
-        checkController(engine);
-        checkLayout();
-        puts("Client composition, controller lifecycle, paging and screen geometry OK");
+        @try {
+            assert(argc == 2);
+            Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
+            assert(engine);
+            checkComposition(engine);
+            checkController(engine);
+            checkLayout();
+            puts("Client composition, controller lifecycle, paging and screen geometry OK");
+        } @catch (NSException *e) {
+            fprintf(stderr, "Uncaught NSException in ClientTests: %s: %s\n",
+                    e.name.UTF8String ?: "(null)", e.reason.UTF8String ?: "(null)");
+            fflush(stderr);
+            _Exit(1);
+        }
     }
 }

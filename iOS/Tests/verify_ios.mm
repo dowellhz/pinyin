@@ -14,6 +14,18 @@
 
 #import <objc/runtime.h>
 
+// Exit cleanly with code 1 on assertion failure instead of raising SIGABRT,
+// avoiding macOS Problem Reporter modal crash dialogs on Simulator test runs.
+#undef assert
+#define assert(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "Assertion failed: (%s), function %s, file %s, line %d.\n", \
+                #cond, __func__, __FILE__, __LINE__); \
+        fflush(stderr); \
+        _Exit(1); \
+    } \
+} while (0)
+
 // Match Tests/SmartTests.m: production keeps strict 6ms sync / 60ms late budgets,
 // while deterministic Simulator correctness assertions avoid flaky CPU-load timeouts.
 @interface KeyboardViewController (TestPrivate)
@@ -68,6 +80,8 @@ static double footprintMiB(void) {
 @property(nonatomic) NSUInteger hasTextReadCount;
 @property(nonatomic) NSUInteger selectedTextReadCount;
 @property(nonatomic) NSUInteger setMarkedCallCount;
+@property(nonatomic) NSUInteger documentIDFaultTriggerCount;
+@property(nonatomic) NSUInteger secureQueryFaultTriggerCount;
 @property(nonatomic) BOOL failNextDocumentID;
 @property(nonatomic) BOOL failNextSecureQuery;
 @property(nonatomic) NSUInteger failSecureQueryCount;
@@ -91,6 +105,7 @@ static double footprintMiB(void) {
 @property(nonatomic) BOOL switchDocOnNextSetMarked;
 @property(nonatomic) BOOL switchToSecureOnNextSetMarked;
 @property(nonatomic) BOOL silentSwitchDocOnNextSetMarked;
+@property(nonatomic) BOOL silentSwitchToNilDocID;
 @property(nonatomic, copy) NSUUID *silentSwitchTargetDocID;
 @property(nonatomic, copy) NSString *silentSwitchTargetPreedit;
 @property(nonatomic) NSUInteger unmarkCallCount;
@@ -100,6 +115,7 @@ static double footprintMiB(void) {
 @property(nonatomic) BOOL switchDocOnNextUnmark;
 @property(nonatomic) NSUInteger maxContextWindow;
 - (void)reset;
+- (NSUUID *)peekDocumentIdentifier;
 - (NSString *)markedSubstring;
 @end
 
@@ -115,9 +131,14 @@ static double footprintMiB(void) {
     return self;
 }
 
+- (NSUUID *)peekDocumentIdentifier {
+    return _documentIdentifier;
+}
+
 - (NSUUID *)documentIdentifier {
     if (_failNextDocumentID) {
         _failNextDocumentID = NO;
+        _documentIDFaultTriggerCount++;
         [NSException raise:@"SimulatedProxyError" format:@"documentIdentifier failed"];
     }
     return _documentIdentifier;
@@ -126,10 +147,12 @@ static double footprintMiB(void) {
 - (BOOL)isSecureTextEntry {
     if (_failSecureQueryCount > 0) {
         _failSecureQueryCount--;
+        _secureQueryFaultTriggerCount++;
         [NSException raise:@"SimulatedProxyError" format:@"secureTextEntry counted failure"];
     }
     if (_failNextSecureQuery) {
         _failNextSecureQuery = NO;
+        _secureQueryFaultTriggerCount++;
         [NSException raise:@"SimulatedProxyError" format:@"secureTextEntry failed"];
     }
     return _secureTextEntry;
@@ -138,6 +161,27 @@ static double footprintMiB(void) {
 - (void)reset {
     _setMarkedCallCount = 0;
     _unmarkCallCount = 0;
+    _documentIDFaultTriggerCount = 0;
+    _secureQueryFaultTriggerCount = 0;
+    _failNextDocumentID = NO;
+    _failNextSecureQuery = NO;
+    _failSecureQueryCount = 0;
+    _failNextSetMarked = NO;
+    _failSetMarkedCount = 0;
+    _failAfterMutatingSetMarked = NO;
+    _includeMarkedInContextBefore = NO;
+    _failNextContextBefore = NO;
+    _failNextContextAfter = NO;
+    _overrideContextBeforeOnce = nil;
+    _failNextHasText = NO;
+    _failNextInsert = NO;
+    _switchDocOnNextDeleteBackward = NO;
+    _switchDocOnNextSetMarked = NO;
+    _switchToSecureOnNextSetMarked = NO;
+    _failNextUnmark = NO;
+    _failNextUnmarkBeforeEffect = NO;
+    _failUnmarkBeforeEffectCount = 0;
+    _switchDocOnNextUnmark = NO;
     _contextReadCount = 0;
     _beforeContextReadCount = 0;
     _afterContextReadCount = 0;
@@ -146,9 +190,14 @@ static double footprintMiB(void) {
     _overrideHasTextFalse = NO;
     _switchDocOnNextHasText = NO;
     _switchToSecureOnNextHasText = NO;
+    _switchDocOnNextContextBefore = NO;
+    _switchToSecureOnNextContextBefore = NO;
     _silentSwitchDocOnNextSetMarked = NO;
+    _silentSwitchToNilDocID = NO;
     _silentSwitchTargetDocID = nil;
     _silentSwitchTargetPreedit = nil;
+    _onUnmarkText = nil;
+    _onInsertText = nil;
     [_storage setString:@""];
     _cursor = 0;
     _markedRange = NSMakeRange(NSNotFound, 0);
@@ -160,7 +209,8 @@ static double footprintMiB(void) {
     if (_switchDocOnNextHasText || _switchToSecureOnNextHasText) {
         if (_switchDocOnNextHasText) {
             _switchDocOnNextHasText = NO;
-            _documentIdentifier = _silentSwitchTargetDocID ?: [NSUUID UUID];
+            _documentIdentifier = _silentSwitchToNilDocID ? nil : (_silentSwitchTargetDocID ?: [NSUUID UUID]);
+            _silentSwitchToNilDocID = NO;
             NSString *bPre = _silentSwitchTargetPreedit ?: @"";
             [_storage setString:[@"B:" stringByAppendingString:bPre]];
             _markedRange = bPre.length ? NSMakeRange(2, bPre.length) : NSMakeRange(NSNotFound, 0);
@@ -185,7 +235,8 @@ static double footprintMiB(void) {
     if (_switchDocOnNextContextBefore || _switchToSecureOnNextContextBefore) {
         if (_switchDocOnNextContextBefore) {
             _switchDocOnNextContextBefore = NO;
-            _documentIdentifier = _silentSwitchTargetDocID ?: [NSUUID UUID];
+            _documentIdentifier = _silentSwitchToNilDocID ? nil : (_silentSwitchTargetDocID ?: [NSUUID UUID]);
+            _silentSwitchToNilDocID = NO;
             NSString *bPre = _silentSwitchTargetPreedit ?: @"";
             [_storage setString:[@"B:" stringByAppendingString:bPre]];
             _markedRange = bPre.length ? NSMakeRange(2, bPre.length) : NSMakeRange(NSNotFound, 0);
@@ -561,7 +612,7 @@ static void renderReferencePreview(NSString *outPath, BOOL dark, Session *s, BOO
     assert([png writeToFile:outPath atomically:YES]);
 }
 
-int main(int argc, char *argv[]) {
+static int runVerifyIOSMain(int argc, char *argv[]) {
     @autoreleasepool {
         assert(argc == 3);
         Method origDeadline = class_getInstanceMethod(SmartRanker.class, NSSelectorFromString(@"rankingDeadline"));
@@ -1702,28 +1753,46 @@ int main(int argc, char *argv[]) {
                 method_setImplementation(origDeadline, prodDeadlineIMP);
 
                 // Deterministic worker-queue barrier helpers keeping the REAL production 6ms sync deadline & 60ms expiry:
-                // hold `rankQueue` across the synchronous 6ms wait, then release immediately (finishing ~2ms later,
-                // well inside 60ms) and drain both `rankQueue` and `main_queue` without flaky fixed-sleep races.
+                // 1) Drain all prior keystrokes on `rankQueue` and `main_queue` BEFORE parking `rankQueue`, so stale
+                //    in-flight jobs never consume the tested keystroke's 60ms expiry window.
+                // 2) Confirm via `parked` semaphore that `rankQueue` is actively parked on `gate` before triggering input.
+                // 3) Upon release, synchronously drain `rankQueue` AND drain `main_queue` via an explicit barrier block.
+                void (^drainMainQueue)(void) = ^(void) {
+                    __block BOOL mainDrained = NO;
+                    dispatch_async(dispatch_get_main_queue(), ^{ mainDrained = YES; });
+                    NSDate *drainLimit = [NSDate dateWithTimeIntervalSinceNow:2.0];
+                    while (!mainDrained && [drainLimit timeIntervalSinceNow] > 0) {
+                        pumpRunLoop(0.002);
+                    }
+                    assert(mainDrained);
+                };
                 dispatch_semaphore_t (^holdRankWorker)(void) = ^dispatch_semaphore_t(void) {
+                    dispatch_sync(rankQueue, ^{});
+                    drainMainQueue();
+                    dispatch_semaphore_t parked = dispatch_semaphore_create(0);
                     dispatch_semaphore_t gate = dispatch_semaphore_create(0);
                     dispatch_async(rankQueue, ^{
-                        dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC));
+                        dispatch_semaphore_signal(parked);
+                        dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
                     });
+                    assert(dispatch_semaphore_wait(parked, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC)) == 0);
                     return gate;
                 };
                 void (^releaseAndDrainRankWorker)(dispatch_semaphore_t) = ^(dispatch_semaphore_t gate) {
                     dispatch_semaphore_signal(gate);
                     dispatch_sync(rankQueue, ^{});
-                    pumpRunLoop(0.025);
+                    drainMainQueue();
                 };
 
-                // Pre-warm T9 mmap pages once so cold page faults never skew real-deadline assertions.
+                // Pre-warm T9 mmap pages (including both '4826543' and 'mi\'426') once so cold page faults never skew real-deadline assertions.
                 {
-                    NSArray<Candidate *> *warmItems = [t9Eng lookupT9:@"4826543"];
-                    QPRankState *warmSt = [t9Ranker newCompositionState];
-                    (void)[t9Ranker rank:warmItems input:@"4826543" context:@"疼痛得到了" state:warmSt];
+                    NSArray<Candidate *> *warmItems1 = [t9Eng lookupT9:@"4826543"];
+                    QPRankState *warmSt1 = [t9Ranker newCompositionState];
+                    (void)[t9Ranker rank:warmItems1 input:@"4826543" context:@"疼痛得到了" state:warmSt1];
+                    QPRankState *warmSt2 = [t9Ranker newCompositionState];
+                    (void)[t9Ranker rank:origMiItems input:@"mi'426" context:@"我喜欢吃" state:warmSt2];
                     dispatch_sync(rankQueue, ^{});
-                    pumpRunLoop(0.01);
+                    drainMainQueue();
                 }
 
                 // (a) Synchronous completion (< 6ms) with '64426' + filter 'mi': picking full word leaves ZERO residual digits!
@@ -1753,28 +1822,48 @@ int main(int argc, char *argv[]) {
                 // Choose context opposing lexTopPy so 8M rerankT9 deterministically switches both word AND reading!
                 NSString *switchCtx = [lexTopPy hasPrefix:@"guan"] ? @"疼痛得到了" : @"膝盖";
                 for (int checkAction = 0; checkAction < 3; ++checkAction) {
-                    [t9Sess clear];
-                    [proxy reset];
-                    [proxy insertText:switchCtx];
-                    [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
-                    for (NSUInteger i = 0; i < 6; ++i) {
-                        NSString *d = [@"4826543" substringWithRange:NSMakeRange(i, 1)];
-                        tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
-                    }
-                    pumpRunLoop(0.03);
-                    // Hold worker queue across the 6ms sync deadline, then release immediately so lateRanking
-                    // deterministically arrives well inside the 60ms window without sleep-race flakiness!
-                    dispatch_semaphore_t gate = holdRankWorker();
-                    tapGridKey(grid, @"key_t9_3");
-                    NSString *syncWord = [t9Sess.items.firstObject.text copy];
-                    NSString *syncMarked = [proxy.markedSubstring copy];
-                    assert([syncWord isEqualToString:lexTopWord] && [syncMarked isEqualToString:lexTopPy]);
+                    NSString *syncWord = nil;
+                    NSString *syncMarked = nil;
+                    BOOL nonExpiredObserved = NO;
+                    for (int attempt = 0; attempt < 4; ++attempt) {
+                        [t9Sess clear];
+                        [proxy reset];
+                        [proxy insertText:switchCtx];
+                        [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
+                        for (NSUInteger i = 0; i < 6; ++i) {
+                            NSString *d = [@"4826543" substringWithRange:NSMakeRange(i, 1)];
+                            tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                        }
+                        dispatch_semaphore_t gate = holdRankWorker();
+                        void (^origRefreshB)(dispatch_block_t) = [t9Sess.refreshCandidates copy];
+                        __block NSUInteger bRefreshCount = 0;
+                        t9Sess.refreshCandidates = ^(dispatch_block_t apply) {
+                            bRefreshCount++;
+                            if (origRefreshB) origRefreshB(apply);
+                        };
+                        CFAbsoluteTime bStartAt = CFAbsoluteTimeGetCurrent();
+                        tapGridKey(grid, @"key_t9_3");
+                        syncWord = [t9Sess.items.firstObject.text copy];
+                        syncMarked = [proxy.markedSubstring copy];
+                        assert([syncWord isEqualToString:lexTopWord] && [syncMarked isEqualToString:lexTopPy]);
 
-                    if (checkAction == 2) {
-                        // Simulate persistent setMarkedText: rejection during lateRanking preedit sync -> must roll back cleanly to sync state!
-                        proxy.failSetMarkedCount = 2;
+                        if (checkAction == 2) {
+                            // Simulate persistent setMarkedText: rejection during lateRanking preedit sync -> must roll back cleanly to sync state!
+                            proxy.failSetMarkedCount = 2;
+                        }
+                        releaseAndDrainRankWorker(gate);
+                        double bElapsedMs = (CFAbsoluteTimeGetCurrent() - bStartAt) * 1000.0;
+                        t9Sess.refreshCandidates = origRefreshB;
+                        proxy.failSetMarkedCount = 0;
+                        if (bRefreshCount == 1) {
+                            nonExpiredObserved = YES;
+                            break;
+                        }
+                        // Only tolerate SmartRanker's 60ms wall-clock drop when host CPU load stalled the turn >= 45ms.
+                        assert(bElapsedMs >= 45.0 && [t9Sess.items.firstObject.text isEqualToString:syncWord]);
+                        usleep(15000);
                     }
-                    releaseAndDrainRankWorker(gate);
+                    assert(nonExpiredObserved);
                     if (checkAction == 2) {
                         assert([t9Sess.items.firstObject.text isEqualToString:syncWord]);
                         assert([proxy.markedSubstring isEqualToString:syncMarked]);
@@ -1838,43 +1927,73 @@ int main(int argc, char *argv[]) {
                 for (int switchCase = 0; switchCase < 5; ++switchCase) {
                     int nextActLim = (switchCase == 2 || switchCase == 3) ? 4 : 1;
                     for (int nextAct = 0; nextAct < nextActLim; ++nextAct) {
-                        [t9Sess clear];
-                        [proxy reset];
-                        proxy.secureTextEntry = NO;
-                        [proxy insertText:switchCtx];
-                        [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
-                        for (NSUInteger i = 0; i < 6; ++i) {
-                            NSString *d = [@"4826543" substringWithRange:NSMakeRange(i, 1)];
-                            tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                        BOOL lateCallbackRan = NO;
+                        for (int attempt = 0; attempt < 4; ++attempt) {
+                            [t9Sess clear];
+                            [proxy reset];
+                            proxy.secureTextEntry = NO;
+                            [proxy insertText:switchCtx];
+                            [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
+                            for (NSUInteger i = 0; i < 6; ++i) {
+                                NSString *d = [@"4826543" substringWithRange:NSMakeRange(i, 1)];
+                                tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                            }
+                            dispatch_semaphore_t gate = holdRankWorker();
+                            void (^origRefreshB2)(dispatch_block_t) = [t9Sess.refreshCandidates copy];
+                            __block NSUInteger b2RefreshCount = 0;
+                            t9Sess.refreshCandidates = ^(dispatch_block_t apply) {
+                                b2RefreshCount++;
+                                if (origRefreshB2) origRefreshB2(apply);
+                            };
+                            CFAbsoluteTime b2StartAt = CFAbsoluteTimeGetCurrent();
+                            tapGridKey(grid, @"key_t9_3");
+                            // Switch proxy to field B BEFORE lateRanking fires and WITHOUT delivering textWillChange:/textDidChange:!
+                            if (switchCase == 2) {
+                                proxy.documentIdentifier = nil;
+                            } else {
+                                proxy.documentIdentifier = [NSUUID UUID];
+                            }
+                            if (switchCase == 3) {
+                                proxy.failNextDocumentID = YES;
+                            } else if (switchCase == 4) {
+                                proxy.failNextSecureQuery = YES;
+                            }
+                            [proxy.storage setString:@"B:"];
+                            proxy.cursor = 2;
+                            proxy.markedRange = NSMakeRange(NSNotFound, 0);
+                            proxy.secureTextEntry = (switchCase == 1 || switchCase == 4);
+                            proxy.contextReadCount = 0;
+                            releaseAndDrainRankWorker(gate);
+                            double b2ElapsedMs = (CFAbsoluteTimeGetCurrent() - b2StartAt) * 1000.0;
+                            t9Sess.refreshCandidates = origRefreshB2;
+                            // Field B MUST NEVER receive A's async preedit write (whether expired or delivered)!
+                            assert([proxy.storage isEqualToString:@"B:"] && proxy.markedRange.location == NSNotFound);
+                            if (b2RefreshCount == 1) {
+                                if (switchCase == 3) {
+                                    assert(proxy.documentIDFaultTriggerCount == 1 && !proxy.failNextDocumentID);
+                                } else if (switchCase == 4) {
+                                    assert(proxy.secureQueryFaultTriggerCount == 1 && !proxy.failNextSecureQuery);
+                                }
+                                proxy.failNextDocumentID = NO;
+                                proxy.failNextSecureQuery = NO;
+                                lateCallbackRan = YES;
+                                break;
+                            }
+                            proxy.failNextDocumentID = NO;
+                            proxy.failNextSecureQuery = NO;
+                            assert(b2ElapsedMs >= 45.0);
+                            if (!proxy.peekDocumentIdentifier) proxy.documentIdentifier = [NSUUID UUID];
+                            proxy.secureTextEntry = NO;
+                            [vc textDidChange:nil];
+                            usleep(15000);
                         }
-                        pumpRunLoop(0.02);
-                        dispatch_semaphore_t gate = holdRankWorker();
-                        tapGridKey(grid, @"key_t9_3");
-                        // Switch proxy to field B BEFORE lateRanking fires and WITHOUT delivering textWillChange:/textDidChange:!
-                        if (switchCase == 2) {
-                            proxy.documentIdentifier = nil;
-                        } else {
-                            proxy.documentIdentifier = [NSUUID UUID];
-                        }
-                        if (switchCase == 3) {
-                            proxy.failNextDocumentID = YES;
-                        } else if (switchCase == 4) {
-                            proxy.failNextSecureQuery = YES;
-                        }
-                        [proxy.storage setString:@"B:"];
-                        proxy.cursor = 2;
-                        proxy.markedRange = NSMakeRange(NSNotFound, 0);
-                        proxy.secureTextEntry = (switchCase == 1 || switchCase == 4);
-                        proxy.contextReadCount = 0;
-                        releaseAndDrainRankWorker(gate);
-                        // Field B MUST NEVER receive A's async preedit write!
-                        assert([proxy.storage isEqualToString:@"B:"] && proxy.markedRange.location == NSNotFound);
+                        assert(lateCallbackRan);
                         if (switchCase <= 1) {
                             assert(t9Sess.raw.length == 0 && !grid.composing && findByID(bar, @"cand_0") == nil);
                         } else if (switchCase == 2 || switchCase == 3) {
                             // Restore B's documentIdentifier BEFORE textDidChange: arrives (or keep nil on nextAct == 3),
                             // then immediately tap Space (0), Return (1), or Candidate 0 (2)!
-                            if (nextAct < 3 && !proxy.documentIdentifier) {
+                            if (nextAct < 3 && !proxy.peekDocumentIdentifier) {
                                 proxy.documentIdentifier = [NSUUID UUID];
                             }
                             if (nextAct == 0 || nextAct == 3) {
@@ -1901,7 +2020,7 @@ int main(int argc, char *argv[]) {
                             assert(proxy.contextReadCount == 0);
                             assert([vc isSecureProxy] == YES);
                         }
-                        if (!proxy.documentIdentifier) proxy.documentIdentifier = [NSUUID UUID];
+                        if (!proxy.peekDocumentIdentifier) proxy.documentIdentifier = [NSUUID UUID];
                         proxy.secureTextEntry = NO;
                         [vc textDidChange:nil];
                     }
@@ -1945,6 +2064,65 @@ int main(int argc, char *argv[]) {
                     assert([[vc valueForKey:@"_lastDocumentID"] isEqual:bUUID]);
                     [vc textDidChange:nil];
                 }
+
+                // (b2-nil-to-nil) Audit iOS Null-Identity Boundary (`nil -> nil`):
+                // Two missing `documentIdentifier`s (`nil` and `nil`) MUST NEVER authorize sending `[proxy unmarkText]`
+                // across `textDidChange:` (both pre-switched before `textDidChange:` and mid-switched during `hasText`
+                // or `documentContextBeforeInput`), `viewWillDisappear:`, or `reconcilePendingUnmarkInProxy:`!
+                for (int nilSwitchMode = 0; nilSwitchMode < 4; ++nilSwitchMode) {
+                    [t9Sess clear];
+                    [proxy reset];
+                    proxy.secureTextEntry = NO;
+                    proxy.documentIdentifier = nil;
+                    [vc setValue:nil forKey:@"_lastDocumentID"];
+                    [vc textDidChange:nil];
+                    for (NSUInteger i = 0; i < 4; ++i) {
+                        NSString *d = [@"7445" substringWithRange:NSMakeRange(i, 1)];
+                        tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                    }
+                    assert(t9Sess.raw.length == 4 && proxy.markedRange.location != NSNotFound);
+                    assert([vc valueForKey:@"_lastDocumentID"] == nil);
+
+                    proxy.unmarkCallCount = 0;
+                    if (nilSwitchMode == 0) {
+                        // Pre-switched to anonymous Field B ("B:shi", markedRange {2, 3}) before textDidChange:
+                        proxy.documentIdentifier = nil;
+                        [proxy.storage setString:@"B:shi"];
+                        proxy.markedRange = NSMakeRange(2, 3);
+                        proxy.cursor = 5;
+                        [vc setValue:@(NSProcessInfo.processInfo.systemUptime - 1.0) forKey:@"_lastProxyEditTime"];
+                        [vc textDidChange:nil];
+                    } else if (nilSwitchMode == 1) {
+                        // Mid-switch `nil -> nil` inside `hasText` during `textDidChange:`
+                        proxy.silentSwitchToNilDocID = YES;
+                        proxy.silentSwitchTargetPreedit = @"shi";
+                        proxy.switchDocOnNextHasText = YES;
+                        [vc setValue:@(NSProcessInfo.processInfo.systemUptime - 1.0) forKey:@"_lastProxyEditTime"];
+                        [vc textDidChange:nil];
+                    } else if (nilSwitchMode == 2) {
+                        // Mid-switch `nil -> nil` inside `documentContextBeforeInput` during `textDidChange:`
+                        proxy.silentSwitchToNilDocID = YES;
+                        proxy.silentSwitchTargetPreedit = @"shi";
+                        proxy.switchDocOnNextContextBefore = YES;
+                        [vc setValue:@(NSProcessInfo.processInfo.systemUptime - 1.0) forKey:@"_lastProxyEditTime"];
+                        [vc textDidChange:nil];
+                    } else {
+                        // Switched `nil -> nil` right before `viewWillDisappear:`
+                        proxy.documentIdentifier = nil;
+                        [proxy.storage setString:@"B:shi"];
+                        proxy.markedRange = NSMakeRange(2, 3);
+                        proxy.cursor = 5;
+                        [vc viewWillDisappear:NO];
+                        [vc viewWillAppear:NO];
+                    }
+                    assert(proxy.unmarkCallCount == 0);
+                    assert([proxy.storage isEqualToString:@"B:shi"]);
+                    assert(NSEqualRanges(proxy.markedRange, NSMakeRange(2, 3)));
+                    assert(t9Sess.raw.length == 0);
+                }
+                proxy.documentIdentifier = [NSUUID UUID];
+                [proxy reset];
+                [vc textDidChange:nil];
 
                 // (b2-midcommit) Audit iOS High: Two-step commit (`setMarkedText:` -> `unmarkText`) where Step 1 returns
                 // NORMALLY (no exception!) while the proxy has ALREADY switched to Field B (holding active preedit "shi"):
@@ -2328,42 +2506,61 @@ int main(int argc, char *argv[]) {
                 for (int layoutMode = 0; layoutMode < 2; ++layoutMode) {
                     BOOL wantT9 = (layoutMode == 1);
                     if (grid.t9Layout != wantT9) tapUIButton(bar, @"cand_layout");
-                    [[QPSharedConfig openLearnedStore] erase];
-                    [t9Sess clear];
-                    [t9Sess purgeIdleState];
-                    [proxy reset];
                     NSUUID *sameDoc = [NSUUID UUID];
-                    proxy.documentIdentifier = sameDoc;
-                    proxy.secureTextEntry = NO;
-                    [vc textDidChange:nil];
-                    dispatch_semaphore_t secGate = nil;
-                    if (!wantT9) {
-                        NSString *prefix26 = @"woxiangcifa";
-                        for (NSUInteger i = 0; i < prefix26.length; ++i) {
-                            NSString *ch = [prefix26 substringWithRange:NSMakeRange(i, 1)];
-                            tapGridKey(grid, [NSString stringWithFormat:@"key_%@", ch]);
-                        }
-                        pumpRunLoop(0.02);
-                        secGate = holdRankWorker();
-                        tapGridKey(grid, @"key_n");
-                    } else {
-                        [proxy insertText:switchCtx];
-                        [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
-                        for (NSUInteger i = 0; i < 6; ++i) {
-                            NSString *d = [@"482654" substringWithRange:NSMakeRange(i, 1)];
-                            tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
-                        }
-                        pumpRunLoop(0.02);
-                        secGate = holdRankWorker();
-                        tapGridKey(grid, @"key_t9_3");
-                    }
-                    assert(t9Sess.raw.length > 0 && findByID(bar, @"cand_0") != nil && proxy.markedRange.location != NSNotFound);
-                    NSString *markedBeforeSecure = [proxy.markedSubstring copy];
+                    NSString *markedBeforeSecure = nil;
                     NSString *prefixInDoc = wantT9 ? switchCtx : @"";
+                    BOOL secCallbackRan = NO;
+                    for (int attempt = 0; attempt < 4; ++attempt) {
+                        [[QPSharedConfig openLearnedStore] erase];
+                        [t9Sess clear];
+                        [t9Sess purgeIdleState];
+                        [proxy reset];
+                        proxy.documentIdentifier = sameDoc;
+                        proxy.secureTextEntry = NO;
+                        [vc textDidChange:nil];
+                        dispatch_semaphore_t secGate = nil;
+                        if (!wantT9) {
+                            NSString *prefix26 = @"woxiangcifa";
+                            for (NSUInteger i = 0; i < prefix26.length; ++i) {
+                                NSString *ch = [prefix26 substringWithRange:NSMakeRange(i, 1)];
+                                tapGridKey(grid, [NSString stringWithFormat:@"key_%@", ch]);
+                            }
+                            secGate = holdRankWorker();
+                        } else {
+                            [proxy insertText:switchCtx];
+                            [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
+                            for (NSUInteger i = 0; i < 6; ++i) {
+                                NSString *d = [@"482654" substringWithRange:NSMakeRange(i, 1)];
+                                tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                            }
+                            secGate = holdRankWorker();
+                        }
+                        void (^origRefreshSec)(dispatch_block_t) = [t9Sess.refreshCandidates copy];
+                        __block NSUInteger secRefreshCount = 0;
+                        t9Sess.refreshCandidates = ^(dispatch_block_t apply) {
+                            secRefreshCount++;
+                            if (origRefreshSec) origRefreshSec(apply);
+                        };
+                        CFAbsoluteTime secStartAt = CFAbsoluteTimeGetCurrent();
+                        tapGridKey(grid, wantT9 ? @"key_t9_3" : @"key_n");
+                        assert(t9Sess.raw.length > 0 && findByID(bar, @"cand_0") != nil && proxy.markedRange.location != NSNotFound);
+                        markedBeforeSecure = [proxy.markedSubstring copy];
 
-                    // Same document flips to secureTextEntry = YES while lateRanking is queued, with NO textDidChange:!
-                    proxy.secureTextEntry = YES;
-                    releaseAndDrainRankWorker(secGate);
+                        // Same document flips to secureTextEntry = YES while lateRanking is queued, with NO textDidChange:!
+                        proxy.secureTextEntry = YES;
+                        releaseAndDrainRankWorker(secGate);
+                        double secElapsedMs = (CFAbsoluteTimeGetCurrent() - secStartAt) * 1000.0;
+                        t9Sess.refreshCandidates = origRefreshSec;
+                        if (secRefreshCount == 1) {
+                            secCallbackRan = YES;
+                            break;
+                        }
+                        assert(secElapsedMs >= 45.0);
+                        proxy.secureTextEntry = NO;
+                        [vc textDidChange:nil];
+                        usleep(15000);
+                    }
+                    assert(secCallbackRan);
 
                     assert([proxy.documentIdentifier isEqual:sameDoc]);
                     assert(t9Sess.raw.length == 0 && t9Sess.items.count == 0 && !grid.composing);
@@ -2485,49 +2682,73 @@ int main(int argc, char *argv[]) {
                 // 11 = mid-context-read switch to secure (`failNextSetMarked + switchToSecureOnNextContextBefore`) -> 2nd setMarkedText: MUST NOT run!
                 for (int faultMode = 0; faultMode < 12; ++faultMode) {
                     for (int followKey = 0; followKey < 3; ++followKey) { // 0 = Return, 1 = Backspace, 2 = Space (candidate commit)
-                        [t9Sess.learning erase];
-                        [t9Sess clear];
-                        [proxy reset];
-                        proxy.secureTextEntry = NO;
-                        proxy.includeMarkedInContextBefore = (faultMode == 1 || faultMode == 9);
-                        [proxy insertText:switchCtx];
-                        [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
-                        for (NSUInteger i = 0; i < 6; ++i) {
-                            NSString *d = [@"4826543" substringWithRange:NSMakeRange(i, 1)];
-                            tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
-                        }
-                        pumpRunLoop(0.02);
-                        dispatch_semaphore_t faultGate = holdRankWorker();
-                        tapGridKey(grid, @"key_t9_3");
-                        NSString *syncWord = [t9Sess.items.firstObject.text copy];
-                        NSString *syncMarked = [proxy.markedSubstring copy];
-                        assert([syncWord isEqualToString:lexTopWord] && [syncMarked isEqualToString:lexTopPy]);
-                        proxy.setMarkedCallCount = 0;
+                        NSString *syncWord = nil;
+                        NSString *syncMarked = nil;
+                        BOOL faultCallbackRan = NO;
+                        for (int attempt = 0; attempt < 4; ++attempt) {
+                            [t9Sess.learning erase];
+                            [t9Sess clear];
+                            [proxy reset];
+                            proxy.secureTextEntry = NO;
+                            [vc textDidChange:nil];
+                            proxy.includeMarkedInContextBefore = (faultMode == 1 || faultMode == 9);
+                            [proxy insertText:switchCtx];
+                            [t9Sess recordOutput:switchCtx endingAt:switchCtx.length client:nil];
+                            for (NSUInteger i = 0; i < 6; ++i) {
+                                NSString *d = [@"4826543" substringWithRange:NSMakeRange(i, 1)];
+                                tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                            }
+                            dispatch_semaphore_t faultGate = holdRankWorker();
+                            void (^origRefreshF)(dispatch_block_t) = [t9Sess.refreshCandidates copy];
+                            __block NSUInteger faultRefreshCount = 0;
+                            t9Sess.refreshCandidates = ^(dispatch_block_t apply) {
+                                faultRefreshCount++;
+                                if (origRefreshF) origRefreshF(apply);
+                            };
+                            CFAbsoluteTime faultStartAt = CFAbsoluteTimeGetCurrent();
+                            tapGridKey(grid, @"key_t9_3");
+                            syncWord = [t9Sess.items.firstObject.text copy];
+                            syncMarked = [proxy.markedSubstring copy];
+                            assert([syncWord isEqualToString:lexTopWord] && [syncMarked isEqualToString:lexTopPy]);
+                            proxy.setMarkedCallCount = 0;
 
-                        if (faultMode == 0) {
-                            proxy.failSetMarkedCount = 2;
-                        } else if ((faultMode >= 1 && faultMode <= 4) || faultMode == 9) {
-                            proxy.failAfterMutatingSetMarked = YES;
-                            if (faultMode == 3) proxy.overrideContextBeforeOnce = @"";
-                            else if (faultMode == 4) proxy.failNextContextBefore = YES;
-                            else if (faultMode == 9) proxy.overrideContextBeforeOnce = [switchCtx stringByAppendingString:syncMarked];
-                        } else if (faultMode == 5) {
-                            proxy.failNextSetMarked = YES;
-                        } else if (faultMode == 6) {
-                            proxy.failNextHasText = YES;
-                        } else if (faultMode == 7) {
-                            proxy.switchDocOnNextSetMarked = YES;
-                        } else if (faultMode == 8) {
-                            proxy.switchDocOnNextSetMarked = YES;
-                            proxy.switchToSecureOnNextSetMarked = YES;
-                        } else if (faultMode == 10) {
-                            proxy.failNextSetMarked = YES;
-                            proxy.switchDocOnNextContextBefore = YES;
-                        } else {
-                            proxy.failNextSetMarked = YES;
-                            proxy.switchToSecureOnNextContextBefore = YES;
+                            if (faultMode == 0) {
+                                proxy.failSetMarkedCount = 2;
+                            } else if ((faultMode >= 1 && faultMode <= 4) || faultMode == 9) {
+                                proxy.failAfterMutatingSetMarked = YES;
+                                if (faultMode == 3) proxy.overrideContextBeforeOnce = @"";
+                                else if (faultMode == 4) proxy.failNextContextBefore = YES;
+                                else if (faultMode == 9) proxy.overrideContextBeforeOnce = [switchCtx stringByAppendingString:syncMarked];
+                            } else if (faultMode == 5) {
+                                proxy.failNextSetMarked = YES;
+                            } else if (faultMode == 6) {
+                                proxy.failNextHasText = YES;
+                            } else if (faultMode == 7) {
+                                proxy.switchDocOnNextSetMarked = YES;
+                            } else if (faultMode == 8) {
+                                proxy.switchDocOnNextSetMarked = YES;
+                                proxy.switchToSecureOnNextSetMarked = YES;
+                            } else if (faultMode == 10) {
+                                proxy.failNextSetMarked = YES;
+                                proxy.switchDocOnNextContextBefore = YES;
+                            } else {
+                                proxy.failNextSetMarked = YES;
+                                proxy.switchToSecureOnNextContextBefore = YES;
+                            }
+                            releaseAndDrainRankWorker(faultGate);
+                            double faultElapsedMs = (CFAbsoluteTimeGetCurrent() - faultStartAt) * 1000.0;
+                            t9Sess.refreshCandidates = origRefreshF;
+                            if (faultRefreshCount == 1) {
+                                faultCallbackRan = YES;
+                                break;
+                            }
+                            assert(faultElapsedMs >= 45.0);
+                            proxy.secureTextEntry = NO;
+                            [proxy reset];
+                            [vc textDidChange:nil];
+                            usleep(15000);
                         }
-                        releaseAndDrainRankWorker(faultGate);
+                        assert(faultCallbackRan);
 
                         if ((faultMode >= 1 && faultMode <= 6) || faultMode == 9) {
                             // Host & candidate bar stayed 100% synchronized on the new reading (even when UIKit hid preedit,
@@ -2631,68 +2852,174 @@ int main(int argc, char *argv[]) {
                 assert([vc isSecureProxy] == NO);
                 [vc textDidChange:nil];
 
-                // Also verify '64426' + filter 'mi' (`mi'426`) under 6..60ms lateRanking: consumed stays 5 (never 4)!
-                [t9Sess clear];
-                [proxy reset];
-                [proxy insertText:@"我喜欢吃"];
-                [t9Sess recordOutput:@"我喜欢吃" endingAt:4 client:nil];
-                for (NSUInteger i = 0; i < 5; ++i) {
-                    NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
-                    tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                // Also verify '64426' + filter 'mi' (`mi'426`) under 6..60ms lateRanking:
+                // separately record and assert rerank generation, non-expired callback execution, top-candidate promotion,
+                // UI + host preedit synchronization, `consumed == 5` (never 4), and single-write candidate selection!
+                {
+                    NSArray<Candidate *> *probeMiSync = nil;
+                    __block NSArray<Candidate *> *probeMiLate = nil;
+                    for (int attempt = 0; attempt < 4; ++attempt) {
+                        probeMiLate = nil;
+                        QPRankState *probeMiState = [t9Ranker newCompositionState];
+                        probeMiState.lateRanking = ^(NSArray<Candidate *> *ranked, BOOL strong) {
+                            (void)strong;
+                            probeMiLate = ranked;
+                        };
+                        dispatch_semaphore_t probeMiGate = holdRankWorker();
+                        CFAbsoluteTime pStart = CFAbsoluteTimeGetCurrent();
+                        probeMiSync = [t9Ranker rank:origMiItems input:@"mi'426" context:@"我喜欢吃" state:probeMiState];
+                        releaseAndDrainRankWorker(probeMiGate);
+                        double pMs = (CFAbsoluteTimeGetCurrent() - pStart) * 1000.0;
+                        if (probeMiLate != nil) break;
+                        assert(pMs >= 45.0);
+                        usleep(15000);
+                    }
+                    assert(probeMiLate.count >= 2);
+                    assert(![probeMiLate.firstObject.text isEqualToString:probeMiSync.firstObject.text]);
+
+                    NSString *miSyncTop = nil;
+                    NSUInteger miFinalRefreshCount = 0;
+                    double miFinalRefreshMs = -1.0;
+                    double miTotalDrainMs = 0.0;
+                    for (int attempt = 0; attempt < 4; ++attempt) {
+                        [t9Sess clear];
+                        [proxy reset];
+                        [proxy insertText:@"我喜欢吃"];
+                        [t9Sess recordOutput:@"我喜欢吃" endingAt:4 client:nil];
+                        for (NSUInteger i = 0; i < 5; ++i) {
+                            NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
+                            tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                        }
+                        dispatch_sync(rankQueue, ^{});
+                        drainMainQueue();
+                        if (exp.hidden) tapUIButton(bar, @"cand_expand");
+                        assert(!exp.hidden);
+
+                        void (^origRefresh)(dispatch_block_t) = [t9Sess.refreshCandidates copy];
+                        __block NSUInteger miRefreshInvokeCount = 0;
+                        __block double miRefreshElapsedMs = -1.0;
+                        CFAbsoluteTime miStartAt = 0;
+                        __block CFAbsoluteTime *miStartPtr = &miStartAt;
+                        t9Sess.refreshCandidates = ^(dispatch_block_t apply) {
+                            miRefreshInvokeCount++;
+                            miRefreshElapsedMs = (CFAbsoluteTimeGetCurrent() - *miStartPtr) * 1000.0;
+                            if (origRefresh) origRefresh(apply);
+                        };
+
+                        dispatch_semaphore_t miGate = holdRankWorker();
+                        miStartAt = CFAbsoluteTimeGetCurrent();
+                        tapUIButton(exp, @"exp_syl_mi");
+                        miSyncTop = [t9Sess.items.firstObject.text copy];
+                        assert(t9Sess.items.firstObject.consumed == 5);
+                        for (Candidate *c in t9Sess.items) {
+                            assert(c.consumed <= 5);
+                        }
+                        releaseAndDrainRankWorker(miGate);
+                        miTotalDrainMs = (CFAbsoluteTimeGetCurrent() - miStartAt) * 1000.0;
+                        t9Sess.refreshCandidates = origRefresh;
+                        miFinalRefreshCount = miRefreshInvokeCount;
+                        miFinalRefreshMs = miRefreshElapsedMs;
+                        if (miRefreshInvokeCount == 1) break;
+                        assert(miTotalDrainMs >= 45.0 && [t9Sess.items.firstObject.text isEqualToString:miSyncTop]);
+                        usleep(15000);
+                    }
+
+                    if (miFinalRefreshCount != 1 || [t9Sess.items.firstObject.text isEqualToString:miSyncTop]) {
+                        fprintf(stderr,
+                                "DIAG mi'426 lateRanking: refreshCount=%lu refreshMs=%.2f totalDrainMs=%.2f syncTop=%s nowTop=%s expectedTop=%s\n",
+                                (unsigned long)miFinalRefreshCount,
+                                miFinalRefreshMs,
+                                miTotalDrainMs,
+                                miSyncTop.UTF8String ?: "(null)",
+                                t9Sess.items.firstObject.text.UTF8String ?: "(null)",
+                                probeMiLate.firstObject.text.UTF8String ?: "(null)");
+                    }
+                    assert(miFinalRefreshCount == 1);
+                    NSString *miLateTop = [t9Sess.items.firstObject.text copy];
+                    assert(![miLateTop isEqualToString:miSyncTop]);
+                    assert(t9Sess.items.firstObject.consumed == 5);
+                    assert([proxy.markedSubstring isEqualToString:t9Sess.preedit]);
+                    assert([[(UIButton *)findByID(bar, @"cand_0") titleForState:UIControlStateNormal] isEqualToString:miLateTop]);
+                    assert([[(UIButton *)findByID(exp, @"exp_cand_0") titleForState:UIControlStateNormal] isEqualToString:miLateTop]);
+                    for (Candidate *c in t9Sess.items) {
+                        assert(c.consumed <= 5);
+                    }
+
+                    NSUInteger setBeforePick = proxy.setMarkedCallCount;
+                    NSUInteger unmarkBeforePick = proxy.unmarkCallCount;
+                    __block NSUInteger insertCallsOnPick = 0;
+                    proxy.onInsertText = ^{ insertCallsOnPick++; };
+                    tapUIButton(exp, @"exp_cand_0");
+                    proxy.onInsertText = nil;
+                    assert(t9Sess.raw.length == 0 && proxy.markedRange.location == NSNotFound);
+                    assert(proxy.setMarkedCallCount == setBeforePick + 1 &&
+                           proxy.unmarkCallCount == unmarkBeforePick + 1 &&
+                           insertCallsOnPick == 0);
+                    assert([proxy.storage isEqualToString:[@"我喜欢吃" stringByAppendingString:miLateTop]]);
                 }
-                pumpRunLoop(0.02);
-                tapUIButton(bar, @"cand_expand");
-                assert(!exp.hidden);
-                dispatch_semaphore_t miGate = holdRankWorker();
-                tapUIButton(exp, @"exp_syl_mi");
-                NSString *miSyncTop = [t9Sess.items.firstObject.text copy];
-                assert(t9Sess.items.firstObject.consumed == 5);
-                for (Candidate *c in t9Sess.items) {
-                    assert(c.consumed <= 5);
-                }
-                releaseAndDrainRankWorker(miGate);
-                assert(![t9Sess.items.firstObject.text isEqualToString:miSyncTop]); // lateRanking genuinely fired & reordered!
-                assert(t9Sess.items.firstObject.consumed == 5);
-                assert([proxy.markedSubstring isEqualToString:t9Sess.preedit]);
-                for (Candidate *c in t9Sess.items) {
-                    assert(c.consumed <= 5);
-                }
-                tapUIButton(exp, @"exp_cand_0");
-                assert(t9Sess.raw.length == 0 && proxy.markedRange.location == NSNotFound);
-                assert(![proxy.storage hasSuffix:@"6"] && proxy.storage.length >= 6);
 
                 // Verify direct ranker call with shared Candidate array never mutates original Candidate.consumed (stays 6)!
-                QPRankState *directState = [t9Ranker newCompositionState];
                 __block NSArray<Candidate *> *lateRankedOut = nil;
-                directState.lateRanking = ^(NSArray<Candidate *> *ranked, BOOL strong) {
-                    (void)strong;
-                    lateRankedOut = ranked;
-                };
-                dispatch_semaphore_t directGate = holdRankWorker();
-                NSArray<Candidate *> *syncOut = [t9Ranker rank:origMiItems input:@"mi'426" context:@"我喜欢吃" state:directState];
-                assert(syncOut.firstObject.consumed == 6);
-                releaseAndDrainRankWorker(directGate);
+                for (int attempt = 0; attempt < 4; ++attempt) {
+                    lateRankedOut = nil;
+                    QPRankState *directState = [t9Ranker newCompositionState];
+                    directState.lateRanking = ^(NSArray<Candidate *> *ranked, BOOL strong) {
+                        (void)strong;
+                        lateRankedOut = ranked;
+                    };
+                    dispatch_semaphore_t directGate = holdRankWorker();
+                    CFAbsoluteTime dStart = CFAbsoluteTimeGetCurrent();
+                    NSArray<Candidate *> *syncOut = [t9Ranker rank:origMiItems input:@"mi'426" context:@"我喜欢吃" state:directState];
+                    assert(syncOut.firstObject.consumed == 6);
+                    releaseAndDrainRankWorker(directGate);
+                    double dMs = (CFAbsoluteTimeGetCurrent() - dStart) * 1000.0;
+                    if (lateRankedOut != nil) break;
+                    assert(dMs >= 45.0);
+                    usleep(15000);
+                }
                 assert(lateRankedOut.count >= 2 && lateRankedOut.firstObject.consumed == 6 && origMiItems.firstObject.consumed == 6);
 
                 // (c) Finger pressing and holding candidate (`TouchDown`) across 6..60ms lateRanking, then releasing (`TouchUpInside`):
-                [proxy reset];
-                [proxy insertText:@"我喜欢吃"];
-                [t9Sess recordOutput:@"我喜欢吃" endingAt:4 client:nil];
-                for (NSUInteger i = 0; i < 5; ++i) {
-                    NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
-                    tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                NSString *heldTitle = nil;
+                UIButton *heldCand = nil;
+                BOOL heldCallbackRan = NO;
+                for (int attempt = 0; attempt < 4; ++attempt) {
+                    [t9Sess clear];
+                    [proxy reset];
+                    [proxy insertText:@"我喜欢吃"];
+                    [t9Sess recordOutput:@"我喜欢吃" endingAt:4 client:nil];
+                    for (NSUInteger i = 0; i < 5; ++i) {
+                        NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
+                        tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                    }
+                    dispatch_semaphore_t heldGate = holdRankWorker();
+                    void (^origRefreshH)(dispatch_block_t) = [t9Sess.refreshCandidates copy];
+                    __block NSUInteger heldRefreshCount = 0;
+                    t9Sess.refreshCandidates = ^(dispatch_block_t apply) {
+                        heldRefreshCount++;
+                        if (origRefreshH) origRefreshH(apply);
+                    };
+                    CFAbsoluteTime hStart = CFAbsoluteTimeGetCurrent();
+                    assert([t9Sess selectT9Syllable:@"mi"]);
+                    [vc refreshCandidateUI];
+                    heldCand = (UIButton *)findByID(bar, @"cand_0");
+                    assert(heldCand != nil);
+                    heldTitle = [heldCand titleForState:UIControlStateNormal];
+                    assert(heldTitle.length == 2 && t9Sess.items.firstObject.consumed == 5);
+                    fireControlEvent(heldCand, UIControlEventTouchDown);
+                    assert(bar.hasActiveCandidateTouch);
+                    releaseAndDrainRankWorker(heldGate); // lateRanking arrives while finger is held down!
+                    double hMs = (CFAbsoluteTimeGetCurrent() - hStart) * 1000.0;
+                    t9Sess.refreshCandidates = origRefreshH;
+                    if (heldRefreshCount == 1) {
+                        heldCallbackRan = YES;
+                        break;
+                    }
+                    fireControlEvent(heldCand, UIControlEventTouchCancel);
+                    assert(hMs >= 45.0);
+                    usleep(15000);
                 }
-                pumpRunLoop(0.02);
-                dispatch_semaphore_t heldGate = holdRankWorker();
-                assert([t9Sess selectT9Syllable:@"mi"]);
-                [vc refreshCandidateUI];
-                UIButton *heldCand = (UIButton *)findByID(bar, @"cand_0");
-                assert(heldCand != nil);
-                NSString *heldTitle = [heldCand titleForState:UIControlStateNormal];
-                assert(heldTitle.length == 2 && t9Sess.items.firstObject.consumed == 5);
-                fireControlEvent(heldCand, UIControlEventTouchDown);
-                assert(bar.hasActiveCandidateTouch);
-                releaseAndDrainRankWorker(heldGate); // lateRanking arrives while finger is held down!
+                assert(heldCallbackRan);
                 fireControlEvent(heldCand, UIControlEventTouchUpInside);
                 assert(!bar.hasActiveCandidateTouch);
                 assert(t9Sess.raw.length == 0 && proxy.markedRange.location == NSNotFound);
@@ -2943,5 +3270,18 @@ int main(int argc, char *argv[]) {
 #endif
         printf("16. Compact callout IOSurface bounds, memory warning cooldown & preview renders PASSED!\n");
         return 0;
+    }
+}
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool {
+        @try {
+            return runVerifyIOSMain(argc, argv);
+        } @catch (NSException *e) {
+            fprintf(stderr, "Uncaught NSException in verify_ios: %s: %s\n",
+                    e.name.UTF8String ?: "(null)", e.reason.UTF8String ?: "(null)");
+            fflush(stderr);
+            _Exit(1);
+        }
     }
 }

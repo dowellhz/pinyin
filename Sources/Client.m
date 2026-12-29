@@ -141,6 +141,23 @@ static BOOL qpRPCReadSelection(QPRPCGuard *g, NSRange *outSel) {
     return !qpRPCAborted(g);
 }
 
+static BOOL qpRPCReadDocumentLength(QPRPCGuard *g, NSInteger *outLen, BOOL *outThrew) {
+    NSInteger len = NSNotFound;
+    BOOL threw = NO;
+    if (g->client && [(id)g->client respondsToSelector:@selector(length)]) {
+        @try {
+            len = [g->client length];
+        } @catch (NSException *exception) {
+            threw = YES;
+            len = NSNotFound;
+        }
+        if (qpRPCAborted(g)) return NO;
+    }
+    if (outLen) *outLen = len;
+    if (outThrew) *outThrew = threw;
+    return YES;
+}
+
 static BOOL qpRPCReadTargetID(QPRPCGuard *g, QPTargetIDStatus *outStatus, NSString **outTargetID) {
     if (outStatus) *outStatus = QPTargetIDNone;
     if (outTargetID) *outTargetID = nil;
@@ -624,44 +641,94 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     return status;
 }
 
-- (QPMarkReconcileState)probeHostMarkInClient:(id<IMKTextInput>)client
-                          retryTransientEmpty:(BOOL)retryTransientEmpty
-                              outTargetStatus:(QPTargetIDStatus *)outTargetStatus
-                                  outTargetID:(NSString **)outTargetID {
-    if (outTargetStatus) *outTargetStatus = QPTargetIDQueryFailed;
+- (QPHostMarkProbeResult)probeHostMarkInClient:(id<IMKTextInput>)client
+                           retryTransientEmpty:(BOOL)retryTransientEmpty
+                               includeGeometry:(BOOL)includeGeometry
+                                   outTargetID:(NSString **)outTargetID {
+    QPHostMarkProbeResult res = {
+        .state = QPHostMarkProbeAborted,
+        .targetStatus = QPTargetIDQueryFailed,
+        .targetChangedDuringProbe = NO,
+        .selectionValid = NO,
+        .hasDocumentLength = NO,
+        .selection = kEmptyRange,
+        .documentLength = NSNotFound,
+    };
     if (outTargetID) *outTargetID = nil;
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
-        return QPMarkReconcileAborted;
+        return res;
     }
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
-    QPTargetIDStatus tStatus = QPTargetIDNone;
-    NSString *tID = nil;
+    QPTargetIDStatus preStatus = QPTargetIDNone;
+    NSString *preID = nil;
+    QPTargetIDStatus postStatus = QPTargetIDNone;
+    NSString *postID = nil;
     self.deliveringClient = YES;
     @try {
-        if (!qpRPCReadTargetID(&guard, &tStatus, &tID)) {
+        if (!qpRPCReadTargetID(&guard, &preStatus, &preID)) {
             qpCleanAbortedRPC(&guard, NO, YES, YES);
-            return QPMarkReconcileAborted;
+            return res;
         }
         QPHostMarkEvidence ev = qpProbeHostMark(&guard, retryTransientEmpty, NULL);
         if (ev == QPHostMarkEvidenceAborted) {
             qpCleanAbortedRPC(&guard, NO, YES, YES);
-            return QPMarkReconcileAborted;
+            return res;
         }
-        if (outTargetStatus) *outTargetStatus = tStatus;
-        if (outTargetID) *outTargetID = tID;
+        if (includeGeometry && ev == QPHostMarkEvidenceEmptyUnverified) {
+            NSRange sel = kEmptyRange;
+            if (!qpRPCReadSelection(&guard, &sel)) {
+                qpCleanAbortedRPC(&guard, NO, YES, YES);
+                return res;
+            }
+            NSInteger docLen = NSNotFound;
+            BOOL lenThrew = NO;
+            if (!qpRPCReadDocumentLength(&guard, &docLen, &lenThrew)) {
+                qpCleanAbortedRPC(&guard, NO, YES, YES);
+                return res;
+            }
+            if (!lenThrew && sel.location != NSNotFound && sel.length != NSNotFound) {
+                BOOL hasLen = (docLen >= 0 && docLen != NSNotFound);
+                if (!hasLen || NSMaxRange(sel) <= (NSUInteger)docLen) {
+                    res.selectionValid = YES;
+                    res.selection = sel;
+                    res.hasDocumentLength = hasLen;
+                    res.documentLength = hasLen ? docLen : NSNotFound;
+                }
+            }
+        }
+        // Re-verify target identity AFTER probing mark/geometry so a mid-probe target switch is never missed.
+        if (!qpRPCReadTargetID(&guard, &postStatus, &postID)) {
+            qpCleanAbortedRPC(&guard, NO, YES, YES);
+            return res;
+        }
+        res.targetChangedDuringProbe = (preStatus != postStatus) ||
+                                       (preStatus == QPTargetIDValue && ![preID isEqualToString:postID]);
+        if (preStatus == QPTargetIDQueryFailed || postStatus == QPTargetIDQueryFailed) {
+            res.targetStatus = QPTargetIDQueryFailed;
+        } else {
+            res.targetStatus = postStatus;
+            if (outTargetID) *outTargetID = postID;
+        }
         switch (ev) {
             case QPHostMarkEvidenceAborted:
-                return QPMarkReconcileAborted;
+                res.state = QPHostMarkProbeAborted;
+                break;
             case QPHostMarkEvidencePresentRange:
             case QPHostMarkEvidencePresentFlagOnly:
-                return QPMarkReconcileIntact;
+                res.state = QPHostMarkProbePresent;
+                break;
             case QPHostMarkEvidenceConfirmedEmpty:
             case QPHostMarkEvidenceUnavailableConfirmedEmpty:
-                return QPMarkReconcileGone;
+                res.state = QPHostMarkProbeConfirmedEmpty;
+                break;
             case QPHostMarkEvidenceEmptyUnverified:
+                res.state = QPHostMarkProbeReadableEmptyUnverified;
+                break;
             case QPHostMarkEvidenceQueryFailed:
-                return QPMarkReconcileUnknown;
+                res.state = QPHostMarkProbeUnreadable;
+                break;
         }
+        return res;
     } @finally {
         self.deliveringClient = NO;
     }

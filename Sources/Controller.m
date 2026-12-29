@@ -94,14 +94,6 @@ static BOOL qpTargetSnapshotConfirmsSameTarget(QPTargetIDStatus aStatus, NSStrin
            aID.length > 0 && bID.length > 0 && [aID isEqualToString:bID];
 }
 
-static BOOL qpManualRecoverMatchesTarget(QPTargetIDStatus authStatus, NSString *authID,
-                                         QPTargetIDStatus nowStatus, NSString *nowID) {
-    if (authStatus == QPTargetIDQueryFailed || nowStatus == QPTargetIDQueryFailed) return NO;
-    if (authStatus != nowStatus) return NO;
-    if (authStatus == QPTargetIDNone) return YES;
-    return authID.length > 0 && nowID.length > 0 && [authID isEqualToString:nowID];
-}
-
 enum { NilFocusDisplacedCap = 8 };
 
 @implementation QingInputController {
@@ -115,6 +107,10 @@ enum { NilFocusDisplacedCap = 8 };
     QPForeignEndSignal _foreignEndSignal;
     QPTargetIDStatus _foreignEndTargetStatus;
     NSString *_foreignEndTargetID;
+    BOOL _foreignAnonymousRecoverArmed;
+    BOOL _foreignAnonymousRecoverHasDocLength;
+    NSRange _foreignAnonymousRecoverSelection;
+    NSInteger _foreignAnonymousRecoverDocLength;
     const void *_nilFocusDisplaced[NilFocusDisplacedCap];
     NSUInteger _nilFocusDisplacedCount;
     BOOL _boundClientHadFocus;
@@ -173,13 +169,21 @@ enum { NilFocusDisplacedCap = 8 };
     _nilFocusDisplacedCount = 0;
 }
 
+- (void)clearForeignEndAuthorization {
+    _foreignEndSignal = QPForeignEndSignalNone;
+    _foreignEndTargetStatus = QPTargetIDNone;
+    _foreignEndTargetID = nil;
+    _foreignAnonymousRecoverArmed = NO;
+    _foreignAnonymousRecoverHasDocLength = NO;
+    _foreignAnonymousRecoverSelection = NSMakeRange(NSNotFound, 0);
+    _foreignAnonymousRecoverDocLength = NSNotFound;
+}
+
 - (void)clearForeignMarkTracking {
     _foreignMarkClientPtr = NULL;
     _foreignGuardedTargetStatus = QPTargetIDNone;
     _foreignGuardedTargetID = nil;
-    _foreignEndSignal = QPForeignEndSignalNone;
-    _foreignEndTargetStatus = QPTargetIDNone;
-    _foreignEndTargetID = nil;
+    [self clearForeignEndAuthorization];
 }
 
 - (void)updateForeignMarkGuardForClientPtr:(const void *)ptr
@@ -188,9 +192,7 @@ enum { NilFocusDisplacedCap = 8 };
     _foreignMarkClientPtr = ptr;
     _foreignGuardedTargetStatus = targetStatus;
     _foreignGuardedTargetID = [targetID copy];
-    _foreignEndSignal = QPForeignEndSignalNone;
-    _foreignEndTargetStatus = QPTargetIDNone;
-    _foreignEndTargetID = nil;
+    [self clearForeignEndAuthorization];
 }
 
 - (void)recordForeignMarkForClient:(id<IMKTextInput>)client {
@@ -200,12 +202,6 @@ enum { NilFocusDisplacedCap = 8 };
     [self updateForeignMarkGuardForClientPtr:(__bridge const void *)client
                                 targetStatus:status
                                     targetID:targetID];
-}
-
-- (void)clearForeignEndAuthorization {
-    _foreignEndSignal = QPForeignEndSignalNone;
-    _foreignEndTargetStatus = QPTargetIDNone;
-    _foreignEndTargetID = nil;
 }
 
 // Records a host session-end callback (`commitComposition:` or `deactivateServer:`) against the active
@@ -224,6 +220,7 @@ enum { NilFocusDisplacedCap = 8 };
     NSString *cbTargetID = nil;
     QPTargetIDStatus cbStatus = [_session queryTargetID:&cbTargetID inClient:target];
     if (qpTargetSnapshotConfirmsSameTarget(_foreignGuardedTargetStatus, _foreignGuardedTargetID, cbStatus, cbTargetID)) {
+        [self clearForeignEndAuthorization];
         _foreignEndSignal = signal;
         _foreignEndTargetStatus = cbStatus;
         _foreignEndTargetID = [cbTargetID copy];
@@ -540,12 +537,42 @@ enum { NilFocusDisplacedCap = 8 };
         id<IMKTextInput> focused = [self currentClient];
         if (focused && !_deferredUnderNilFocus && (__bridge const void *)focused == _foreignMarkClientPtr) {
             NSString *recTargetID = nil;
-            QPTargetIDStatus recStatus = [_session queryTargetID:&recTargetID inClient:focused];
-            if (recStatus != QPTargetIDQueryFailed) {
-                // Scope manual recovery strictly to the input field focused when the user invoked the menu item.
+            QPHostMarkProbeResult probe = [_session probeHostMarkInClient:focused
+                                                      retryTransientEmpty:YES
+                                                          includeGeometry:YES
+                                                              outTargetID:&recTargetID];
+            if (probe.state == QPHostMarkProbeAborted || QPIsSecureInputActive()) {
+                if (QPIsSecureInputActive()) [self clearForeignMarkTracking];
+                else [self clearForeignEndAuthorization];
+            } else if (probe.targetChangedDuringProbe || probe.state == QPHostMarkProbePresent) {
+                // Mid-probe target switch or live host mark right now: never arm deferred overwrite.
+                [self updateForeignMarkGuardForClientPtr:_foreignMarkClientPtr
+                                            targetStatus:probe.targetStatus
+                                                targetID:recTargetID];
+            } else if (probe.targetStatus == QPTargetIDValue && recTargetID.length > 0) {
+                // Positive non-empty target identifier: bind recovery strictly to this exact target ID,
+                // while keeping `_foreignMarkClientPtr` active so the next keystroke still probes live marks.
+                [self clearForeignEndAuthorization];
                 _foreignEndSignal = QPForeignEndSignalManualRecover;
-                _foreignEndTargetStatus = recStatus;
+                _foreignEndTargetStatus = QPTargetIDValue;
                 _foreignEndTargetID = [recTargetID copy];
+            } else if (probe.state == QPHostMarkProbeConfirmedEmpty) {
+                // Confirmed empty right now (`-hasMarkedText == NO`), without target ID: keep `_foreignMarkClientPtr`
+                // active so the next keystroke still re-checks `-hasMarkedText` if focus silently switches to C.
+                [self clearForeignEndAuthorization];
+                _foreignEndSignal = QPForeignEndSignalManualRecover;
+            } else if (probe.targetStatus == QPTargetIDNone &&
+                       probe.state == QPHostMarkProbeReadableEmptyUnverified &&
+                       probe.selectionValid) {
+                // Anonymous input without target ID or -hasMarkedText: NEVER arm deferred permission on nil==nil
+                // alone or on unreadable markedRange. Require readable empty markedRange at recover time AND
+                // unchanged readable-empty geometry on the immediate next keystroke without any focus transition.
+                [self clearForeignEndAuthorization];
+                _foreignEndSignal = QPForeignEndSignalManualRecover;
+                _foreignAnonymousRecoverArmed = YES;
+                _foreignAnonymousRecoverHasDocLength = probe.hasDocumentLength;
+                _foreignAnonymousRecoverSelection = probe.selection;
+                _foreignAnonymousRecoverDocLength = probe.documentLength;
             } else {
                 [self clearForeignEndAuthorization];
             }
@@ -981,6 +1008,8 @@ enum { NilFocusDisplacedCap = 8 };
     }
 
     const NSUInteger eventGen = _session.clientGeneration;
+    QPTargetIDStatus verifiedTargetStatus = QPTargetIDNone;
+    NSString *verifiedTargetID = nil;
     @try {
         if (QPIsSecureInputActive()) {
             [self purgeForSecureInput:sender];
@@ -1001,13 +1030,14 @@ enum { NilFocusDisplacedCap = 8 };
                 [self hidePalettes];
                 return NO;
             }
-            QPTargetIDStatus nowTargetStatus = QPTargetIDQueryFailed;
+            BOOL needGeometry = (_foreignEndSignal == QPForeignEndSignalManualRecover &&
+                                 _foreignAnonymousRecoverArmed);
             NSString *nowTargetID = nil;
-            QPMarkReconcileState fState = [_session probeHostMarkInClient:sender
+            QPHostMarkProbeResult probe = [_session probeHostMarkInClient:sender
                                                       retryTransientEmpty:YES
-                                                          outTargetStatus:&nowTargetStatus
+                                                          includeGeometry:needGeometry
                                                               outTargetID:&nowTargetID];
-            if (fState == QPMarkReconcileAborted || QPIsSecureInputActive() ||
+            if (probe.state == QPHostMarkProbeAborted || QPIsSecureInputActive() ||
                 !_session.clientActive || _session.clientGeneration != eventGen ||
                 ![_session isBoundToClient:sender]) {
                 if (QPIsSecureInputActive()) {
@@ -1017,32 +1047,40 @@ enum { NilFocusDisplacedCap = 8 };
                 [self hidePalettes];
                 return NO;
             }
-            if (fState == QPMarkReconcileIntact) {
-                // Positive live mark reported right now overrides any earlier end callback or manual recovery.
+            if (probe.targetChangedDuringProbe || probe.state == QPHostMarkProbePresent) {
+                // Mid-probe target switch or positive live mark overrides any prior signal.
                 [self updateForeignMarkGuardForClientPtr:senderPtr
-                                            targetStatus:nowTargetStatus
+                                            targetStatus:probe.targetStatus
                                                 targetID:nowTargetID];
                 [self hidePalettes];
                 return NO;
             }
-            if (fState == QPMarkReconcileUnknown) {
+            if (probe.state != QPHostMarkProbeConfirmedEmpty) {
                 BOOL unlockedByEndSignal = NO;
-                if (_foreignEndSignal == QPForeignEndSignalManualRecover) {
-                    unlockedByEndSignal = qpManualRecoverMatchesTarget(_foreignEndTargetStatus, _foreignEndTargetID,
-                                                                       nowTargetStatus, nowTargetID);
-                } else if (_foreignEndSignal == QPForeignEndSignalCommit ||
-                           _foreignEndSignal == QPForeignEndSignalDeactivated) {
+                if (_foreignEndSignal == QPForeignEndSignalCommit ||
+                    _foreignEndSignal == QPForeignEndSignalDeactivated ||
+                    (_foreignEndSignal == QPForeignEndSignalManualRecover && !_foreignAnonymousRecoverArmed)) {
                     unlockedByEndSignal = qpTargetSnapshotConfirmsSameTarget(_foreignEndTargetStatus, _foreignEndTargetID,
-                                                                             nowTargetStatus, nowTargetID);
+                                                                             probe.targetStatus, nowTargetID);
+                } else if (_foreignEndSignal == QPForeignEndSignalManualRecover && _foreignAnonymousRecoverArmed) {
+                    unlockedByEndSignal = (probe.targetStatus == QPTargetIDNone &&
+                                           probe.state == QPHostMarkProbeReadableEmptyUnverified &&
+                                           probe.selectionValid &&
+                                           NSEqualRanges(probe.selection, _foreignAnonymousRecoverSelection) &&
+                                           probe.hasDocumentLength == _foreignAnonymousRecoverHasDocLength &&
+                                           (!probe.hasDocumentLength ||
+                                            probe.documentLength == _foreignAnonymousRecoverDocLength));
                 }
                 if (!unlockedByEndSignal) {
                     [self updateForeignMarkGuardForClientPtr:senderPtr
-                                                targetStatus:nowTargetStatus
+                                                targetStatus:probe.targetStatus
                                                     targetID:nowTargetID];
                     [self hidePalettes];
                     return NO;
                 }
             }
+            verifiedTargetStatus = probe.targetStatus;
+            verifiedTargetID = nowTargetID;
             [self clearForeignMarkTracking];
         }
 
@@ -1167,6 +1205,7 @@ enum { NilFocusDisplacedCap = 8 };
 
         _session.commitPaused = (markUnconfirmed || unconfirmedContinuousTyping);
         BOOL hadPrediction = _session.predicting;
+        BOOL willQueryContextCursor = [_session needsCursorCheckIn:sender];
         if (!self.isHeadlessTest) _session.predictionsEnabled = gPredictions;
         [_session prepareContextIn:sender];
         if (!_session.clientActive || _session.clientGeneration != eventGen ||
@@ -1177,6 +1216,19 @@ enum { NilFocusDisplacedCap = 8 };
             }
             [self hidePalettes];
             return NO;
+        }
+        if (willQueryContextCursor && verifiedTargetStatus == QPTargetIDValue) {
+            NSString *afterContextTargetID = nil;
+            QPTargetIDStatus afterContextStatus = [_session queryTargetID:&afterContextTargetID inClient:sender];
+            if (!qpTargetSnapshotConfirmsSameTarget(verifiedTargetStatus, verifiedTargetID,
+                                                    afterContextStatus, afterContextTargetID)) {
+                [self updateForeignMarkGuardForClientPtr:senderPtr
+                                            targetStatus:afterContextStatus
+                                                targetID:afterContextTargetID];
+                [_session resetContext];
+                [self hidePalettes];
+                return NO;
+            }
         }
         if (![_session key:key characters:event.characters flags:flags]) {
             if (orphanHostMark && !hasCmdOptCtrl) [_session retractOrphanMarkInClient:sender];

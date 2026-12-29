@@ -26,6 +26,12 @@ static inline NSUUID * _Nullable QPProxyDocumentID(id<UITextDocumentProxy> _Null
     return doc;
 }
 
+// Positive document identity confirmation: requires both snapshots to carry equal non-nil UUIDs.
+// Two nil identifiers mean the host omitted identity and NEVER positively prove the same field.
+static inline BOOL QPProxyDocumentConfirmedSame(NSUUID * _Nullable aDoc, NSUUID * _Nullable bDoc) {
+    return aDoc != nil && bDoc != nil && [aDoc isEqual:bDoc];
+}
+
 static inline BOOL QPProxyDocumentSwitched(NSUUID * _Nullable beforeDoc, NSUUID * _Nullable afterDoc) {
     if (beforeDoc == nil && afterDoc == nil) return NO;
     if (beforeDoc == nil || afterDoc == nil) return YES;

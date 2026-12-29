@@ -117,30 +117,78 @@ if explicit_udid:
 # Default to creating a dedicated ephemeral Simulator clone when QINGPIN_EPHEMERAL_SIM=1,
 # while verify_ios itself always isolates its UserDefaults suite and SQLite container under QINGPIN_TESTING.
 if os.environ.get("QINGPIN_EPHEMERAL_SIM", "") == "1":
+    import re
+    def model_rank(item):
+        name = item.get("name", "")
+        nums = [int(x) for x in re.findall(r"\d+", name)]
+        gen = nums[0] if nums else 0
+        return (gen, 1 if "Pro" in name else 0, name)
+
+    def runtime_rank(rt):
+        ver = rt.get("version", "") or rt.get("name", "")
+        nums = tuple(int(x) for x in re.findall(r"\d+", ver))
+        return (nums, rt.get("identifier", ""))
+
     types = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devicetypes", "-j"], text=True)).get("devicetypes", [])
     rts = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"], text=True)).get("runtimes", [])
-    iphone_types = [t["identifier"] for t in types if "iPhone" in t.get("name", "")]
-    ios_rts = [r["identifier"] for r in rts if r.get("isAvailable", True) and "iOS" in r.get("name", "")]
-    if iphone_types and ios_rts:
-        ephem_name = f"QingPinVerify-{os.getpid()}"
-        created = subprocess.check_output(
-            ["xcrun", "simctl", "create", ephem_name, iphone_types[-1], ios_rts[-1]],
-            text=True,
-        ).strip()
-        print(f"1\t1\t{created}\t{ephem_name}")
-        sys.exit(0)
+    fallback_iphones = [
+        t["identifier"]
+        for t in sorted(
+            (t for t in types if "iPhone" in t.get("name", "") and t.get("identifier")),
+            key=model_rank,
+            reverse=True,
+        )
+    ]
+    avail_ios_rts = sorted(
+        (r for r in rts if r.get("isAvailable", True) and "iOS" in r.get("name", "") and r.get("identifier")),
+        key=runtime_rank,
+        reverse=True,
+    )
+    if not avail_ios_rts:
+        sys.stderr.write("ERROR: No available iOS Simulator runtime found.\n")
+        sys.exit(1)
+
+    ephem_name = f"QingPinVerify-{os.getpid()}"
+    create_errors = []
+    for rt in avail_ios_rts:
+        rt_id = rt["identifier"]
+        supported = [
+            dt["identifier"]
+            for dt in sorted(
+                (
+                    dt for dt in rt.get("supportedDeviceTypes", [])
+                    if dt.get("identifier") and (dt.get("productFamily") == "iPhone" or "iPhone" in dt.get("name", ""))
+                ),
+                key=model_rank,
+                reverse=True,
+            )
+        ]
+        candidate_types = supported if supported else fallback_iphones
+        for dt_id in candidate_types[:4]:
+            proc = subprocess.run(
+                ["xcrun", "simctl", "create", ephem_name, dt_id, rt_id],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                created = proc.stdout.strip()
+                print(f"1\t1\t{created}\t{ephem_name}")
+                sys.exit(0)
+            err_msg = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+            create_errors.append(f"simctl create {dt_id} {rt_id}: {err_msg}")
+
+    sys.stderr.write("ERROR: Failed to create ephemeral iPhone Simulator:\n" + "\n".join(create_errors) + "\n")
+    sys.exit(1)
 
 if booted:
     print(f"0\t0\t{booted[0][2]}\t{booted[0][1]}")
 elif candidates:
     print(f"1\t0\t{candidates[0][2]}\t{candidates[0][1]}")
 else:
+    sys.stderr.write("ERROR: No available iPhone Simulator device found for verify_ios.\n")
     sys.exit(1)
 PY
-)" || {
-    echo "ERROR: No available iPhone Simulator runtime found for verify_ios." >&2
-    exit 1
-}
+)" || exit 1
 
 IFS=$'\t' read -r need_boot need_delete sim_udid sim_name <<< "$sim_info"
 cleanup_sim() {

@@ -222,7 +222,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (wasMarked && ownedDoc != nil) {
         id<UITextDocumentProxy> proxy = self.textDocumentProxy;
         NSUUID *curDoc = nil;
-        if (proxy && QPQueryProxyDocumentID(proxy, &curDoc) && curDoc != nil && [curDoc isEqual:ownedDoc]) {
+        if (proxy && QPQueryProxyDocumentID(proxy, &curDoc) && QPProxyDocumentConfirmedSame(ownedDoc, curDoc)) {
             [self markProxyEdited];
             BOOL switchedOrLost = NO;
             [self setAndUnmarkText:@"" inProxy:proxy expectedDoc:ownedDoc outSwitchedOrLost:&switchedOrLost];
@@ -847,15 +847,16 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         }
     }
 
-    // External cursor jump, field wipe, or field switch: re-verify live document identity against `ownedDoc`
-    // immediately before calling `unmarkText` so a newly focused field B or unverified proxy NEVER receives `unmarkText`.
+    // External cursor jump, field wipe, or field switch: require positive non-nil document identity match
+    // against `ownedDoc` immediately before calling `unmarkText` so a newly focused field B or anonymous
+    // nil-ID proxy (`nil -> nil`) NEVER receives `unmarkText`.
     _lastSpaceTime = 0;
     _needsUnmarkBeforeNextEdit = NO;
     if (_hasMarkedText) {
-        if (!docChanged && docOK) {
+        if (!docChanged && docOK && ownedDoc != nil) {
             NSUUID *unmarkDoc = nil;
             BOOL unmarkDocOK = QPQueryProxyDocumentID(proxy, &unmarkDoc);
-            if (unmarkDocOK && !QPProxyDocumentSwitched(ownedDoc, unmarkDoc)) {
+            if (unmarkDocOK && QPProxyDocumentConfirmedSame(ownedDoc, unmarkDoc)) {
                 [self markProxyEdited];
                 QPProxyPerformWrite(proxy, ^{ [proxy unmarkText]; });
             } else if (unmarkDocOK && unmarkDoc) {
@@ -936,12 +937,23 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (BOOL)reconcilePendingUnmarkInProxy:(nullable id<UITextDocumentProxy>)proxy closeOrphanMark:(BOOL)closeOrphanMark {
     if (!proxy) return NO;
-    if ((_needsUnmarkBeforeNextEdit || (closeOrphanMark && _hasMarkedText && !_session.raw.length)) &&
-        [self verifyActiveProxyContinuity:proxy] != QPProxyContinuityIntact) {
+    BOOL needDeferredUnmark = (_needsUnmarkBeforeNextEdit || (closeOrphanMark && _hasMarkedText && !_session.raw.length));
+    if (needDeferredUnmark && [self verifyActiveProxyContinuity:proxy] != QPProxyContinuityIntact) {
         return NO;
     }
     NSUUID *beforeDoc = nil;
     if (!QPQueryProxyDocumentID(proxy, &beforeDoc)) return NO;
+    if (needDeferredUnmark && !QPProxyDocumentConfirmedSame(_lastDocumentID, beforeDoc)) {
+        // Without positive non-nil document identity continuity, never send a deferred `unmarkText` across turns.
+        _needsUnmarkBeforeNextEdit = NO;
+        if (closeOrphanMark && !_session.raw.length) {
+            _hasMarkedText = NO;
+            _lastDeliveredRaw = nil;
+            _lastDeliveredT9Filter = nil;
+            [self clearMarkedAnchors];
+        }
+        return YES;
+    }
 
     if (_needsUnmarkBeforeNextEdit) {
         BOOL retryFailed = NO;

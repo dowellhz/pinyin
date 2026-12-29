@@ -1,6 +1,7 @@
 #import "QPKeyboardTheme.h"
 #import "QPSharedConfig.h"
 #import <ImageIO/ImageIO.h>
+#import <malloc/malloc.h>
 #import <objc/runtime.h>
 
 @interface QPSlicedCaps : NSObject {
@@ -89,19 +90,49 @@ static UIImage *loadUncachedPNG(NSString *themeDir, NSString *filename, CGFloat 
         CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url,
                                                           (__bridge CFDictionaryRef)srcOpts);
         if (!src) return nil;
-        CGImageRef raw = CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)srcOpts);
-        CFRelease(src);
-        if (!raw) return nil;
 
-        size_t srcW = CGImageGetWidth(raw);
-        size_t srcH = CGImageGetHeight(raw);
-        if (srcW == 0 || srcH == 0) {
-            CGImageRelease(raw);
-            return nil;
+        size_t srcW = 0, srcH = 0;
+        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
+        if (props) {
+            NSNumber *wNum = ((__bridge NSDictionary *)props)[(__bridge NSString *)kCGImagePropertyPixelWidth];
+            NSNumber *hNum = ((__bridge NSDictionary *)props)[(__bridge NSString *)kCGImagePropertyPixelHeight];
+            srcW = (size_t)MAX(0, wNum.integerValue);
+            srcH = (size_t)MAX(0, hNum.integerValue);
+            CFRelease(props);
         }
+
         CGFloat scale = 1.0;
-        if (maxPixelHeight > 0.0 && (CGFloat)srcH > maxPixelHeight) {
+        if (srcH > 0 && maxPixelHeight > 0.0 && (CGFloat)srcH > maxPixelHeight) {
             scale = maxPixelHeight / (CGFloat)srcH;
+        }
+
+        CGImageRef decoded = NULL;
+        if (srcW > 0 && srcH > 0 && scale < 1.0) {
+            size_t targetMax = MAX((size_t)2, (size_t)llround((CGFloat)MAX(srcW, srcH) * scale));
+            NSDictionary *thumbOpts = @{
+                (__bridge NSString *)kCGImageSourceShouldCache: @NO,
+                (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @(targetMax),
+            };
+            decoded = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)thumbOpts);
+        }
+        if (!decoded) {
+            decoded = CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)srcOpts);
+        }
+        CFRelease(src);
+        if (!decoded) return nil;
+
+        if (srcW == 0 || srcH == 0) {
+            srcW = CGImageGetWidth(decoded);
+            srcH = CGImageGetHeight(decoded);
+            if (srcW == 0 || srcH == 0) {
+                CGImageRelease(decoded);
+                return nil;
+            }
+            if (maxPixelHeight > 0.0 && (CGFloat)srcH > maxPixelHeight) {
+                scale = maxPixelHeight / (CGFloat)srcH;
+            }
         }
         size_t dstW = MAX((size_t)2, (size_t)llround((CGFloat)srcW * scale));
         size_t dstH = MAX((size_t)2, (size_t)llround((CGFloat)srcH * scale));
@@ -112,12 +143,12 @@ static UIImage *loadUncachedPNG(NSString *themeDir, NSString *filename, CGFloat 
                                                 kCGBitmapByteOrder32Little);
         CGColorSpaceRelease(cs);
         if (!bm) {
-            CGImageRelease(raw);
+            CGImageRelease(decoded);
             return nil;
         }
         CGContextSetInterpolationQuality(bm, kCGInterpolationHigh);
-        CGContextDrawImage(bm, CGRectMake(0, 0, (CGFloat)dstW, (CGFloat)dstH), raw);
-        CGImageRelease(raw);
+        CGContextDrawImage(bm, CGRectMake(0, 0, (CGFloat)dstW, (CGFloat)dstH), decoded);
+        CGImageRelease(decoded);
 
         CGImageRef compact = CGBitmapContextCreateImage(bm);
         CGContextRelease(bm);
@@ -230,20 +261,30 @@ static QPKeyboardTheme *sActiveCustom;
     @synchronized (self) {
         sActiveCustom = nil;
     }
+    malloc_zone_pressure_relief(NULL, 0);
 }
 
 + (instancetype)themeWithIdentifier:(NSString *)identifier dark:(BOOL)dark {
     if (!identifier.length || [identifier isEqualToString:@"default"]) {
+        BOOL hadCustom = NO;
         @synchronized (self) {
+            hadCustom = (sActiveCustom != nil);
             sActiveCustom = nil;
         }
+        if (hadCustom) malloc_zone_pressure_relief(NULL, 0);
         return [self themeForDark:dark];
     }
     @synchronized (self) {
         if (sActiveCustom && [sActiveCustom.identifier isEqualToString:identifier]) {
             return sActiveCustom;
         }
+        // Evict previous textured theme BEFORE decoding the next theme so two textured themes
+        // never overlap in the iOS Keyboard Extension's tight Jetsam budget.
+        BOOL replacedExisting = (sActiveCustom != nil);
+        sActiveCustom = nil;
+        if (replacedExisting) malloc_zone_pressure_relief(NULL, 0);
         QPKeyboardTheme *built = [self buildCustomThemeWithIdentifier:identifier];
+        malloc_zone_pressure_relief(NULL, 0);
         if (!built) return [self themeForDark:dark];
         sActiveCustom = built;
         return built;

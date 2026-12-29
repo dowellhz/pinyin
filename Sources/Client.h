@@ -20,6 +20,24 @@ typedef NS_ENUM(NSUInteger, QPTargetIDStatus) {
     QPTargetIDQueryFailed
 };
 
+typedef NS_ENUM(NSUInteger, QPHostMarkProbeState) {
+    QPHostMarkProbeAborted = 0,
+    QPHostMarkProbePresent,
+    QPHostMarkProbeConfirmedEmpty,
+    QPHostMarkProbeReadableEmptyUnverified,
+    QPHostMarkProbeUnreadable
+};
+
+typedef struct {
+    QPHostMarkProbeState state;
+    QPTargetIDStatus targetStatus;
+    BOOL targetChangedDuringProbe;
+    BOOL selectionValid;
+    BOOL hasDocumentLength;
+    NSRange selection;
+    NSInteger documentLength;
+} QPHostMarkProbeResult;
+
 typedef struct {
     QPMarkReconcileState state;
     BOOL orphanHostMark;
@@ -33,10 +51,10 @@ typedef struct {
 - (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client;
 - (QPMarkReconcileResult)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client;
 - (QPTargetIDStatus)queryTargetID:(NSString **)outTargetID inClient:(id<IMKTextInput>)client;
-- (QPMarkReconcileState)probeHostMarkInClient:(id<IMKTextInput>)client
-                          retryTransientEmpty:(BOOL)retryTransientEmpty
-                              outTargetStatus:(QPTargetIDStatus *)outTargetStatus
-                                  outTargetID:(NSString **)outTargetID;
+- (QPHostMarkProbeResult)probeHostMarkInClient:(id<IMKTextInput>)client
+                           retryTransientEmpty:(BOOL)retryTransientEmpty
+                               includeGeometry:(BOOL)includeGeometry
+                                   outTargetID:(NSString **)outTargetID;
 - (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;
