@@ -9,6 +9,7 @@
 | 文档 | 内容说明 |
 |---|---|
 | [MODEL_HISTORY.md](MODEL_HISTORY.md) | **十代演进通俗全记录**：从初代实验到 `1.2.1` 新一代 `ModernLM-8M` 的痛点、解法、16M 对照与搜狗/百度完整评测对比 |
+| [TRAINING_LESSONS.md](TRAINING_LESSONS.md) | **`ModernLMv2-8M`（`QPCAUS10`）训练与协同教训**：INT4 vs INT8 取舍、16M 跨尺度蒸馏、`<bos>` 后半句根因训练、双模态防误纠与神经词格经验总结 |
 | [MODERN_8M.md](MODERN_8M.md) | **新一代 8M 架构与缩放律**：`ModernLM-8M`（`QPCAUS06`）网络结构、四阶段训练方法，以及 12 组 `(d, H, H_kv, L) × Token` 缩放律定量实验 |
 | [MODEL.md](MODEL.md) | **随包权重与实操指南**：`qingpin-8m.safetensors` 文件清单、SHA-256 校验、本地 CPU 续训、行为水印与原生 INT8 导出 |
 | [solo/SHORT_WORDS.md](solo/SHORT_WORDS.md) | **短词索引（`short.qps`）**：16.5 万条二至四字词的全拼、简拼、混拼离线词频编译与独立复测 |
@@ -21,7 +22,7 @@
 
 | 子目录 | 角色 | 核心文件 |
 |---|---|---|
-| [weights/](weights) | **随包 FP32 权重** | `qingpin-8m.safetensors`（可继续训练的 67 个 FP32 张量）、`training.json` |
+| [weights/](weights) | **随包 FP32 权重** | `qingpin-8m.safetensors`（可继续训练的 83 个 FP32 张量，`7,914,574` 参数）、`training.json` |
 | [examples/](examples) | **CPU 快速示例** | `sentences.txt`、`ranking.jsonl`、`name8.tsv`（无需大规模语料即可跑通本地训练与校验） |
 | [solo/](solo) | **8M 单模型主力与索引工具** | **模型与训练**：[modern_model.py](solo/modern_model.py)、[pretrain_modern8.py](solo/pretrain_modern8.py)、[fit_modern8.py](solo/fit_modern8.py)、[preference_qat8.py](solo/preference_qat8.py)、[variant_mlp8.py](solo/variant_mlp8.py)、[scaling_dhl8.py](solo/scaling_dhl8.py)<br>**导出与校验**：[train8.py](solo/train8.py)、[native.py](solo/native.py)、[mark8.py](solo/mark8.py)、[name8.py](solo/name8.py)、[verify_app.sh](solo/verify_app.sh)<br>**索引编译**：[short_words.py](solo/short_words.py)（`short.qps`）、[transitions.py](solo/transitions.py)（`pairs.qpl`） |
 | [variants/](variants) | **读音索引与变体评测** | [native_export.py](variants/native_export.py)（导出 `variants.qpv`）及合成错拼/简混拼评测工具 |

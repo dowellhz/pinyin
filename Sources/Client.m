@@ -1,5 +1,6 @@
 #import "Client.h"
 #import <Carbon/Carbon.h>
+#import <objc/runtime.h>
 
 static const NSRange kEmptyRange = {NSNotFound, 0};
 static NSAttributedStringKey const MarkedClauseAttribute = @"NSMarkedClauseSegment";
@@ -168,6 +169,173 @@ static BOOL qpRPCReadTargetID(QPRPCGuard *g, QPTargetIDStatus *outStatus, NSStri
         if (outTargetID) *outTargetID = [ident copy];
     }
     return YES;
+}
+
+typedef NS_ENUM(NSUInteger, QPTargetMatchState) {
+    QPTargetMatchConfirmed = 0,
+    QPTargetMatchSwitched,
+    QPTargetMatchUnverified
+};
+
+@interface QPMacTargetTracker : NSObject
+@property(nonatomic) BOOL hasActiveTarget;
+@property(nonatomic) NSUInteger activeGen;
+@property(nonatomic) const void *activeClientPtr;
+@property(nonatomic) QPTargetIDStatus activeStatus;
+@property(nonatomic, copy) NSString *activeTargetID;
+
+@property(nonatomic) BOOL hasUnresolvedTarget;
+@property(nonatomic) const void *unresolvedClientPtr;
+@property(nonatomic) QPTargetIDStatus unresolvedStatus;
+@property(nonatomic, copy) NSString *unresolvedTargetID;
+
+@property(nonatomic) BOOL hasContextTarget;
+@property(nonatomic) NSUInteger contextGen;
+@property(nonatomic) const void *contextClientPtr;
+@property(nonatomic) QPTargetIDStatus contextStatus;
+@property(nonatomic, copy) NSString *contextTargetID;
+@end
+
+@implementation QPMacTargetTracker
+@end
+
+static const char kQPTargetTrackerKey = 0;
+
+static QPMacTargetTracker *qpTargetTracker(Session *session, BOOL create) {
+    if (!session) return nil;
+    QPMacTargetTracker *tr = objc_getAssociatedObject(session, &kQPTargetTrackerKey);
+    if (!tr && create) {
+        tr = [QPMacTargetTracker new];
+        objc_setAssociatedObject(session, &kQPTargetTrackerKey, tr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return tr;
+}
+
+static void qpRecordActiveTarget(Session *session, id<IMKTextInput> client, QPTargetIDStatus status, NSString *targetID) {
+    if (!session || !client) return;
+    QPMacTargetTracker *tr = qpTargetTracker(session, YES);
+    tr.hasActiveTarget = YES;
+    tr.activeGen = session.clientGeneration;
+    tr.activeClientPtr = (__bridge const void *)client;
+    tr.activeStatus = status;
+    tr.activeTargetID = [targetID copy];
+}
+
+static void qpClearActiveTarget(Session *session) {
+    QPMacTargetTracker *tr = qpTargetTracker(session, NO);
+    if (!tr) return;
+    tr.hasActiveTarget = NO;
+    tr.activeGen = 0;
+    tr.activeClientPtr = NULL;
+    tr.activeStatus = QPTargetIDNone;
+    tr.activeTargetID = nil;
+}
+
+static void qpRecordUnresolvedTarget(Session *session, id<IMKTextInput> client, QPTargetIDStatus status, NSString *targetID) {
+    if (!session || !client) return;
+    QPMacTargetTracker *tr = qpTargetTracker(session, YES);
+    tr.hasUnresolvedTarget = YES;
+    tr.unresolvedClientPtr = (__bridge const void *)client;
+    tr.unresolvedStatus = status;
+    tr.unresolvedTargetID = [targetID copy];
+}
+
+static void qpClearUnresolvedTarget(Session *session) {
+    QPMacTargetTracker *tr = qpTargetTracker(session, NO);
+    if (!tr) return;
+    tr.hasUnresolvedTarget = NO;
+    tr.unresolvedClientPtr = NULL;
+    tr.unresolvedStatus = QPTargetIDNone;
+    tr.unresolvedTargetID = nil;
+}
+
+static void qpRecordContextTarget(Session *session, id<IMKTextInput> client, QPTargetIDStatus status, NSString *targetID) {
+    if (!session || !client) return;
+    QPMacTargetTracker *tr = qpTargetTracker(session, YES);
+    tr.hasContextTarget = YES;
+    tr.contextGen = session.clientGeneration;
+    tr.contextClientPtr = (__bridge const void *)client;
+    tr.contextStatus = status;
+    tr.contextTargetID = [targetID copy];
+}
+
+static void qpClearContextTarget(Session *session) {
+    QPMacTargetTracker *tr = qpTargetTracker(session, NO);
+    if (!tr) return;
+    tr.hasContextTarget = NO;
+    tr.contextGen = 0;
+    tr.contextClientPtr = NULL;
+    tr.contextStatus = QPTargetIDNone;
+    tr.contextTargetID = nil;
+}
+
+static BOOL qpReadTrackedActiveTarget(Session *session,
+                                      id<IMKTextInput> client,
+                                      QPTargetIDStatus *outStatus,
+                                      NSString **outTargetID) {
+    if (outStatus) *outStatus = QPTargetIDNone;
+    if (outTargetID) *outTargetID = nil;
+    QPMacTargetTracker *tr = qpTargetTracker(session, NO);
+    if (!tr || !tr.hasActiveTarget ||
+        tr.activeClientPtr != (__bridge const void *)client ||
+        (tr.activeGen != session.clientGeneration && ![session ownsMarkInClient:client])) {
+        return NO;
+    }
+    if (outStatus) *outStatus = tr.activeStatus;
+    if (outTargetID) *outTargetID = tr.activeTargetID;
+    return YES;
+}
+
+static BOOL qpReadTrackedUnresolvedTarget(Session *session,
+                                          id<IMKTextInput> client,
+                                          QPTargetIDStatus *outStatus,
+                                          NSString **outTargetID) {
+    if (outStatus) *outStatus = QPTargetIDNone;
+    if (outTargetID) *outTargetID = nil;
+    QPMacTargetTracker *tr = qpTargetTracker(session, NO);
+    if (!tr || !tr.hasUnresolvedTarget || tr.unresolvedClientPtr != (__bridge const void *)client) {
+        return NO;
+    }
+    if (outStatus) *outStatus = tr.unresolvedStatus;
+    if (outTargetID) *outTargetID = tr.unresolvedTargetID;
+    return YES;
+}
+
+static BOOL qpReadTrackedContextTarget(Session *session,
+                                       id<IMKTextInput> client,
+                                       QPTargetIDStatus *outStatus,
+                                       NSString **outTargetID) {
+    if (outStatus) *outStatus = QPTargetIDNone;
+    if (outTargetID) *outTargetID = nil;
+    QPMacTargetTracker *tr = qpTargetTracker(session, NO);
+    if (!tr || !tr.hasContextTarget || tr.contextGen != session.clientGeneration ||
+        tr.contextClientPtr != (__bridge const void *)client) {
+        return NO;
+    }
+    if (outStatus) *outStatus = tr.contextStatus;
+    if (outTargetID) *outTargetID = tr.contextTargetID;
+    return YES;
+}
+
+static QPTargetMatchState qpCompareTargetOwnership(BOOL hasExpected,
+                                                   QPTargetIDStatus expStatus,
+                                                   NSString *expID,
+                                                   QPTargetIDStatus nowStatus,
+                                                   NSString *nowID) {
+    if (!hasExpected || expStatus == QPTargetIDQueryFailed) {
+        return QPTargetMatchConfirmed;
+    }
+    if (expStatus == QPTargetIDValue) {
+        if (nowStatus == QPTargetIDQueryFailed) return QPTargetMatchUnverified;
+        if (nowStatus == QPTargetIDValue && expID.length > 0 && [expID isEqualToString:nowID]) {
+            return QPTargetMatchConfirmed;
+        }
+        return QPTargetMatchSwitched;
+    }
+    if (nowStatus == QPTargetIDValue) {
+        return QPTargetMatchSwitched;
+    }
+    return QPTargetMatchConfirmed;
 }
 
 typedef NS_ENUM(NSUInteger, QPHostMarkEvidence) {
@@ -497,23 +665,49 @@ static BOOL writeInlineMarkToClient(QPRPCGuard *g,
     return YES;
 }
 
-static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NSRange fullSel) {
+static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
+                                         NSString *fullMarked,
+                                         NSRange fullSel,
+                                         QPTargetIDStatus targetStatus,
+                                         NSString *targetID) {
     Session *s = g->session;
+    BOOL hadTrackedTarget = qpReadTrackedActiveTarget(s, g->client, NULL, NULL);
     s.clientMarked = YES;
     [s recordMarkOwner:g->client];
     s.markedClientText = fullMarked;
     s.markedClientSelection = fullSel;
-    if ([s hasUnresolvedMarkForClient:g->client]) [s clearUnresolvedMark];
+    if (!hadTrackedTarget) {
+        qpRecordActiveTarget(s, g->client, targetStatus, targetID);
+    }
+    if ([s hasUnresolvedMarkForClient:g->client]) {
+        [s clearUnresolvedMark];
+        qpClearUnresolvedTarget(s);
+    }
     return resolveMarkedLocationIfNeeded(g, fullMarked.length);
 }
 
 @implementation Session (Client)
 
+- (void)clearActiveTargetOwnership {
+    qpClearActiveTarget(self);
+}
+
 - (BOOL)clearIfSecure:(BOOL)secure inClient:(id<IMKTextInput>)client {
     if (!secure) return NO;
-    BOOL clearHostMark = !self.deliveringClient &&
-                         (([self ownsMarkInClient:client] && [self matchesBoundClient:client]) ||
-                          [self hasUnresolvedMarkForClient:client]);
+    BOOL ownsActive = [self ownsMarkInClient:client] && [self matchesBoundClient:client];
+    BOOL ownsUnresolved = [self hasUnresolvedMarkForClient:client];
+    BOOL clearHostMark = !self.deliveringClient && (ownsActive || ownsUnresolved);
+    QPTargetIDStatus expStatus = QPTargetIDNone;
+    NSString *expID = nil;
+    BOOL hasExpTarget = NO;
+    if (ownsActive) {
+        hasExpTarget = qpReadTrackedActiveTarget(self, client, &expStatus, &expID);
+    } else if (ownsUnresolved) {
+        hasExpTarget = qpReadTrackedUnresolvedTarget(self, client, &expStatus, &expID);
+    }
+    qpClearActiveTarget(self);
+    qpClearUnresolvedTarget(self);
+    qpClearContextTarget(self);
     [self clearUnresolvedMark];
     [self discardPendingChoices];
     [self clear];
@@ -522,12 +716,96 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     if (clearHostMark) {
         self.deliveringClient = YES;
         @try {
-            retractClientMark(client);
+            BOOL sameTarget = YES;
+            if (hasExpTarget && [(id)client respondsToSelector:@selector(uniqueClientIdentifierString)]) {
+                QPTargetIDStatus nowStatus = QPTargetIDNone;
+                NSString *nowID = nil;
+                @try {
+                    NSString *ident = [client uniqueClientIdentifierString];
+                    if (ident.length > 0) {
+                        nowStatus = QPTargetIDValue;
+                        nowID = [ident copy];
+                    }
+                } @catch (NSException *exception) {
+                    nowStatus = QPTargetIDQueryFailed;
+                }
+                sameTarget = (qpCompareTargetOwnership(hasExpTarget, expStatus, expID, nowStatus, nowID) == QPTargetMatchConfirmed);
+            }
+            if (sameTarget) retractClientMark(client);
         } @finally {
             self.deliveringClient = NO;
         }
     }
     return YES;
+}
+
+- (QPMarkReconcileResult)verifyActiveTargetInClient:(id<IMKTextInput>)client {
+    QPMarkReconcileResult report = {
+        .state = QPMarkReconcileAborted,
+        .orphanHostMark = NO,
+        .foreignHostMark = NO,
+        .unverifiedHostMark = NO,
+    };
+    if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
+        return report;
+    }
+    if (!self.hasActiveComposition || self.terminal) {
+        report.state = QPMarkReconcileIntact;
+        return report;
+    }
+    QPTargetIDStatus expStatus = QPTargetIDNone;
+    NSString *expID = nil;
+    BOOL hasExpTarget = qpReadTrackedActiveTarget(self, client, &expStatus, &expID);
+    if (!hasExpTarget) {
+        report.state = QPMarkReconcileIntact;
+        return report;
+    }
+    QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
+    QPTargetIDStatus nowStatus = QPTargetIDNone;
+    NSString *nowID = nil;
+    QPHostMarkEvidence switchedEv = QPHostMarkEvidenceAborted;
+    QPTargetMatchState match = QPTargetMatchConfirmed;
+    self.deliveringClient = YES;
+    @try {
+        if (!qpRPCReadTargetID(&guard, &nowStatus, &nowID)) {
+            qpClearActiveTarget(self);
+            qpCleanAbortedRPC(&guard, [self ownsMarkInClient:client], YES, YES);
+            return report;
+        }
+        match = qpCompareTargetOwnership(hasExpTarget, expStatus, expID, nowStatus, nowID);
+        if (match == QPTargetMatchSwitched) {
+            switchedEv = qpProbeHostMark(&guard, YES, NULL);
+            if (switchedEv == QPHostMarkEvidenceAborted) {
+                qpClearActiveTarget(self);
+                qpCleanAbortedRPC(&guard, NO, YES, YES);
+                return report;
+            }
+        }
+    } @finally {
+        self.deliveringClient = NO;
+    }
+
+    if (match == QPTargetMatchConfirmed) {
+        if (expStatus == QPTargetIDQueryFailed && nowStatus != QPTargetIDQueryFailed) {
+            qpRecordActiveTarget(self, client, nowStatus, nowID);
+        }
+        report.state = QPMarkReconcileIntact;
+        return report;
+    }
+    if (match == QPTargetMatchUnverified) {
+        report.state = QPMarkReconcileUnknown;
+        report.unverifiedHostMark = YES;
+        return report;
+    }
+    qpClearActiveTarget(self);
+    [self discardPendingChoices];
+    [self clear];
+    [self resetClientState];
+    [self purgeIdleState];
+    report.state = QPMarkReconcileGone;
+    report.foreignHostMark = (switchedEv != QPHostMarkEvidenceConfirmedEmpty &&
+                              switchedEv != QPHostMarkEvidenceUnavailableConfirmedEmpty);
+    return report;
 }
 
 - (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client {
@@ -545,6 +823,9 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
         return report;
     }
 
+    QPTargetIDStatus expTargetStatus = QPTargetIDNone;
+    NSString *expTargetID = nil;
+    BOOL hasExpTarget = qpReadTrackedActiveTarget(self, client, &expTargetStatus, &expTargetID);
     NSString *expectedText = [self.markedClientText copy];
     QPMarkExpectation exp = {
         .expectedText = expectedText,
@@ -558,11 +839,75 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     };
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
     QPMarkInspection ins;
+    QPTargetIDStatus postStatus = QPTargetIDNone;
+    NSString *postID = nil;
     self.deliveringClient = YES;
     @try {
+        QPTargetIDStatus preStatus = QPTargetIDNone;
+        NSString *preID = nil;
+        if (!qpRPCReadTargetID(&guard, &preStatus, &preID)) {
+            qpClearActiveTarget(self);
+            qpCleanAbortedRPC(&guard, exp.hadMarkOnClient, YES, YES);
+            return report;
+        }
+        QPTargetMatchState preMatch = qpCompareTargetOwnership(hasExpTarget, expTargetStatus, expTargetID, preStatus, preID);
+        if (preMatch == QPTargetMatchUnverified) {
+            report.state = QPMarkReconcileUnknown;
+            report.unverifiedHostMark = YES;
+            return report;
+        }
+        if (preMatch == QPTargetMatchSwitched) {
+            QPHostMarkEvidence newEv = qpProbeHostMark(&guard, YES, NULL);
+            if (newEv == QPHostMarkEvidenceAborted) {
+                qpClearActiveTarget(self);
+                qpCleanAbortedRPC(&guard, NO, YES, YES);
+                return report;
+            }
+            qpClearActiveTarget(self);
+            [self discardPendingChoices];
+            [self clear];
+            [self resetClientState];
+            [self purgeIdleState];
+            report.state = QPMarkReconcileGone;
+            report.foreignHostMark = (newEv != QPHostMarkEvidenceConfirmedEmpty &&
+                                      newEv != QPHostMarkEvidenceUnavailableConfirmedEmpty);
+            return report;
+        }
+
         ins = inspectHostMarkInSession(&guard, &exp);
         if (ins.state == QPMarkReconcileAborted) {
+            qpClearActiveTarget(self);
             qpCleanAbortedRPC(&guard, exp.hadMarkOnClient, YES, YES);
+            return report;
+        }
+
+        if (!qpRPCReadTargetID(&guard, &postStatus, &postID)) {
+            qpClearActiveTarget(self);
+            qpCleanAbortedRPC(&guard, exp.hadMarkOnClient, YES, YES);
+            return report;
+        }
+        BOOL changedDuringInspect = (preStatus != postStatus) ||
+                                    (preStatus == QPTargetIDValue && ![preID isEqualToString:postID]);
+        if (changedDuringInspect) {
+            if (postStatus == QPTargetIDQueryFailed) {
+                report.state = QPMarkReconcileUnknown;
+                report.unverifiedHostMark = YES;
+                return report;
+            }
+            QPHostMarkEvidence postEv = qpProbeHostMark(&guard, YES, NULL);
+            if (postEv == QPHostMarkEvidenceAborted) {
+                qpClearActiveTarget(self);
+                qpCleanAbortedRPC(&guard, NO, YES, YES);
+                return report;
+            }
+            qpClearActiveTarget(self);
+            [self discardPendingChoices];
+            [self clear];
+            [self resetClientState];
+            [self purgeIdleState];
+            report.state = QPMarkReconcileGone;
+            report.foreignHostMark = (postEv != QPHostMarkEvidenceConfirmedEmpty &&
+                                      postEv != QPHostMarkEvidenceUnavailableConfirmedEmpty);
             return report;
         }
     } @finally {
@@ -578,7 +923,11 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
         if (self.markedClientLocation == NSNotFound && ins.resolvedLoc != NSNotFound) {
             self.markedClientLocation = ins.resolvedLoc;
         }
+        if ((!hasExpTarget || expTargetStatus == QPTargetIDQueryFailed) && postStatus != QPTargetIDQueryFailed) {
+            qpRecordActiveTarget(self, client, postStatus, postID);
+        }
     } else if (ins.state == QPMarkReconcileGone) {
+        qpClearActiveTarget(self);
         report.orphanHostMark = ins.shiftedOwnMark;
         [self discardPendingChoices];
         [self clear];
@@ -599,15 +948,20 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
         return report;
     }
     if (![self hasUnresolvedMarkForClient:client]) {
+        qpClearUnresolvedTarget(self);
         report.state = QPMarkReconcileGone;
         return report;
     }
     if (self.terminal) {
         [self clearUnresolvedMark];
+        qpClearUnresolvedTarget(self);
         report.state = QPMarkReconcileGone;
         return report;
     }
 
+    QPTargetIDStatus expTargetStatus = QPTargetIDNone;
+    NSString *expTargetID = nil;
+    BOOL hasExpTarget = qpReadTrackedUnresolvedTarget(self, client, &expTargetStatus, &expTargetID);
     NSString *expectedText = [self.unresolvedMarkText copy];
     QPMarkExpectation exp = {
         .expectedText = expectedText,
@@ -623,10 +977,68 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     QPMarkInspection ins;
     self.deliveringClient = YES;
     @try {
+        QPTargetIDStatus preStatus = QPTargetIDNone;
+        NSString *preID = nil;
+        if (!qpRPCReadTargetID(&guard, &preStatus, &preID)) {
+            [self clearUnresolvedMark];
+            qpClearUnresolvedTarget(self);
+            qpCleanAbortedRPC(&guard, YES, NO, YES);
+            return report;
+        }
+        QPTargetMatchState preMatch = qpCompareTargetOwnership(hasExpTarget, expTargetStatus, expTargetID, preStatus, preID);
+        if (preMatch == QPTargetMatchUnverified) {
+            report.state = QPMarkReconcileUnknown;
+            report.unverifiedHostMark = YES;
+            return report;
+        }
+        if (preMatch == QPTargetMatchSwitched) {
+            QPHostMarkEvidence newEv = qpProbeHostMark(&guard, YES, NULL);
+            [self clearUnresolvedMark];
+            qpClearUnresolvedTarget(self);
+            if (newEv == QPHostMarkEvidenceAborted) {
+                qpCleanAbortedRPC(&guard, NO, NO, YES);
+                return report;
+            }
+            report.state = QPMarkReconcileGone;
+            report.foreignHostMark = (newEv != QPHostMarkEvidenceConfirmedEmpty &&
+                                      newEv != QPHostMarkEvidenceUnavailableConfirmedEmpty);
+            return report;
+        }
+
         ins = inspectHostMarkInSession(&guard, &exp);
         if (ins.state == QPMarkReconcileAborted) {
             [self clearUnresolvedMark];
+            qpClearUnresolvedTarget(self);
             qpCleanAbortedRPC(&guard, YES, NO, YES);
+            return report;
+        }
+
+        QPTargetIDStatus postStatus = QPTargetIDNone;
+        NSString *postID = nil;
+        if (!qpRPCReadTargetID(&guard, &postStatus, &postID)) {
+            [self clearUnresolvedMark];
+            qpClearUnresolvedTarget(self);
+            qpCleanAbortedRPC(&guard, YES, NO, YES);
+            return report;
+        }
+        BOOL changedDuringInspect = (preStatus != postStatus) ||
+                                    (preStatus == QPTargetIDValue && ![preID isEqualToString:postID]);
+        if (changedDuringInspect) {
+            if (postStatus == QPTargetIDQueryFailed) {
+                report.state = QPMarkReconcileUnknown;
+                report.unverifiedHostMark = YES;
+                return report;
+            }
+            QPHostMarkEvidence postEv = qpProbeHostMark(&guard, YES, NULL);
+            [self clearUnresolvedMark];
+            qpClearUnresolvedTarget(self);
+            if (postEv == QPHostMarkEvidenceAborted) {
+                qpCleanAbortedRPC(&guard, NO, NO, YES);
+                return report;
+            }
+            report.state = QPMarkReconcileGone;
+            report.foreignHostMark = (postEv != QPHostMarkEvidenceConfirmedEmpty &&
+                                      postEv != QPHostMarkEvidenceUnavailableConfirmedEmpty);
             return report;
         }
     } @finally {
@@ -636,6 +1048,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     // Only clear the unresolved-mark record once the host confirms the mark is gone (or foreign) and did not shift.
     if (ins.state == QPMarkReconcileGone && !ins.shiftedOwnMark) {
         [self clearUnresolvedMark];
+        qpClearUnresolvedTarget(self);
     }
     report.state = ins.state;
     report.orphanHostMark = ins.shiftedOwnMark;
@@ -745,6 +1158,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     }
     if (ok && [self hasUnresolvedMarkForClient:client]) {
         [self clearUnresolvedMark];
+        qpClearUnresolvedTarget(self);
     }
     return ok;
 }
@@ -774,21 +1188,65 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
 }
 
 - (void)prepareContextIn:(id<IMKTextInput>)client {
-    if (self.deliveringClient || !client || !self.clientActive ||
-        ![self matchesBoundClient:client] || ![self needsCursorCheckIn:client]) return;
+    if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) return;
+    QPTargetIDStatus expCtxStatus = QPTargetIDNone;
+    NSString *expCtxID = nil;
+    BOOL hasCtxTarget = (self.context.length > 0 || self.predicting) &&
+                        qpReadTrackedContextTarget(self, client, &expCtxStatus, &expCtxID);
+    BOOL needCursor = [self needsCursorCheckIn:client];
+    if (!hasCtxTarget && !needCursor) return;
+
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
     self.deliveringClient = YES;
     NSRange cursor = kEmptyRange;
+    BOOL targetMismatch = NO;
     @try {
-        cursor = queryRawSelection(client);
+        if (hasCtxTarget) {
+            QPTargetIDStatus preStatus = QPTargetIDNone;
+            NSString *preID = nil;
+            if (!qpRPCReadTargetID(&guard, &preStatus, &preID)) {
+                qpClearContextTarget(self);
+                cleanAfterAbort(self, client);
+                return;
+            }
+            if (qpCompareTargetOwnership(YES, expCtxStatus, expCtxID, preStatus, preID) != QPTargetMatchConfirmed) {
+                targetMismatch = YES;
+            }
+        }
+        if (!targetMismatch && needCursor) {
+            cursor = queryRawSelection(client);
+            if (!qpRPCSessionChanged(&guard) && hasCtxTarget) {
+                QPTargetIDStatus postStatus = QPTargetIDNone;
+                NSString *postID = nil;
+                if (!qpRPCReadTargetID(&guard, &postStatus, &postID)) {
+                    qpClearContextTarget(self);
+                    cleanAfterAbort(self, client);
+                    return;
+                }
+                if (qpCompareTargetOwnership(YES, expCtxStatus, expCtxID, postStatus, postID) != QPTargetMatchConfirmed) {
+                    targetMismatch = YES;
+                }
+            }
+        }
     } @finally {
         self.deliveringClient = NO;
     }
     if (qpRPCSessionChanged(&guard)) {
+        qpClearContextTarget(self);
         cleanAfterAbort(self, client);
         return;
     }
-    if (cursor.length) [self resetContext];
+    if (targetMismatch) {
+        qpClearContextTarget(self);
+        [self dismissPrediction];
+        [self resetContext];
+        return;
+    }
+    if (!needCursor) return;
+    if (cursor.length) {
+        qpClearContextTarget(self);
+        [self resetContext];
+    }
     [self checkCursor:cursor.length ? NSNotFound : cursor.location];
 }
 
@@ -801,6 +1259,26 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
         NSString *pending = self.preedit ?: @"";
         NSString *oldPrefix = self.inlinePrefix ?: @"";
         BOOL wasMarked = self.clientMarked;
+        QPTargetIDStatus expTargetStatus = QPTargetIDNone;
+        NSString *expTargetID = nil;
+        BOOL hasExpTarget = wasMarked && qpReadTrackedActiveTarget(self, client, &expTargetStatus, &expTargetID);
+        QPTargetIDStatus turnTargetStatus = QPTargetIDNone;
+        NSString *turnTargetID = nil;
+        if (!self.terminal) {
+            if (!qpRPCReadTargetID(&guard, &turnTargetStatus, &turnTargetID)) {
+                qpClearActiveTarget(self);
+                qpCleanAbortedRPC(&guard, wasMarked, NO, NO);
+                return NO;
+            }
+            if (hasExpTarget &&
+                qpCompareTargetOwnership(YES, expTargetStatus, expTargetID, turnTargetStatus, turnTargetID) != QPTargetMatchConfirmed) {
+                qpClearActiveTarget(self);
+                [self discardPendingChoices];
+                [self clear];
+                [self resetClientState];
+                return NO;
+            }
+        }
 
         // Keep partial selections inside one continuous inline marked string so web
         // editors never receive insertText: and setMarkedText: on the same keystroke.
@@ -831,7 +1309,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
             if (!learn) [self breakPhrase];
             else [self stageConfirmedAt:location];
             self.inlinePrefix = nextPrefix;
-            return recordDeliveredMarkOnSession(&guard, fullMarked, fullSel);
+            return recordDeliveredMarkOnSession(&guard, fullMarked, fullSel, turnTargetStatus, turnTargetID);
         }
 
         if (commit.length || (oldPrefix.length && !pending.length)) {
@@ -861,11 +1339,13 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
             @try {
                 [client insertText:fullCommit replacementRange:kEmptyRange];
             } @catch (NSException *exception) {
+                qpClearActiveTarget(self);
                 [self clear];
                 [self resetClientState];
                 return NO;
             }
             if (qpRPCSessionChanged(&guard)) {
+                qpClearActiveTarget(self);
                 cleanAfterAbort(self, client);
                 return NO;
             }
@@ -877,6 +1357,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
             if (pureChineseCommit && (self.terminal || fullLocation == NSNotFound)) {
                 postCursor = queryRawSelection(client);
                 if (qpRPCSessionChanged(&guard)) {
+                    qpClearActiveTarget(self);
                     cleanAfterAbort(self, client);
                     return NO;
                 }
@@ -886,6 +1367,13 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
             learn = commit.length && flushLearn;
             smart = fullCommit.length && self.ranker.enabled && !secure;
             applyCommittedContext(self, client, fullCommit, fullLocation, postCursor, smart);
+            if (self.context.length > 0 && !self.terminal) {
+                qpRecordContextTarget(self, client,
+                                      hasExpTarget ? expTargetStatus : turnTargetStatus,
+                                      hasExpTarget ? expTargetID : turnTargetID);
+            } else {
+                qpClearContextTarget(self);
+            }
             if (flushLearn && [self hasPendingLearningForCommit:learn]) {
                 BOOL persisted = [self.learning performBatch:^{
                     [self flushPendingChoices];
@@ -901,7 +1389,11 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
                 [self discardPendingChoices];
                 [self breakPhrase];
             }
-            if ([self hasUnresolvedMarkForClient:client]) [self clearUnresolvedMark];
+            if ([self hasUnresolvedMarkForClient:client]) {
+                [self clearUnresolvedMark];
+                qpClearUnresolvedTarget(self);
+            }
+            qpClearActiveTarget(self);
             [self resetClientState];
             [self scheduleIdleCleanupIfNeeded];
             return YES;
@@ -918,20 +1410,26 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
                 return YES;
             }
             if (!writeInlineMarkToClient(&guard, oldPrefix, pending, subSel, NULL, NULL)) {
+                qpClearActiveTarget(self);
                 return NO;
             }
-            return recordDeliveredMarkOnSession(&guard, fullMarked, fullSel);
+            return recordDeliveredMarkOnSession(&guard, fullMarked, fullSel, turnTargetStatus, turnTargetID);
         }
 
         if (wasMarked) {
             @try {
                 [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:kEmptyRange];
             } @catch (NSException *exception) {
+                qpClearActiveTarget(self);
                 [self clear];
                 [self resetClientState];
                 return NO;
             }
-            if ([self hasUnresolvedMarkForClient:client]) [self clearUnresolvedMark];
+            if ([self hasUnresolvedMarkForClient:client]) {
+                [self clearUnresolvedMark];
+                qpClearUnresolvedTarget(self);
+            }
+            qpClearActiveTarget(self);
             [self resetClientState];
         }
         return YES;
@@ -953,6 +1451,9 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     QPRPCGuard guard = qpMakeRPCGuard(self, client, self.clientActive);
     BOOL ownsMark = [self ownsMarkInClient:client];
     BOOL ownsPending = client && (ownsMark || (!self.clientMarked && [self matchesBoundClient:client]));
+    QPTargetIDStatus expTargetStatus = QPTargetIDNone;
+    NSString *expTargetID = nil;
+    BOOL hasExpTarget = client && qpReadTrackedActiveTarget(self, client, &expTargetStatus, &expTargetID);
     NSString *oldPrefix = self.inlinePrefix ?: @"";
     NSString *pending = self.preedit ?: @"";
     NSString *fullPending = oldPrefix.length ? [oldPrefix stringByAppendingString:pending] : pending;
@@ -968,17 +1469,73 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
         .allowCaretOutsideAsGone = YES,
     };
     BOOL isTerminal = self.terminal;
+    qpClearActiveTarget(self);
     [self discardPendingChoices];
     [self clear];
     [self resetClientState];
     if (secure) {
         [self clearUnresolvedMark];
+        qpClearUnresolvedTarget(self);
+        qpClearContextTarget(self);
         [self purgeIdleState];
     }
     if (!client) return;
-    if ([self hasUnresolvedMarkForClient:client]) [self clearUnresolvedMark];
+    if ([self hasUnresolvedMarkForClient:client]) {
+        [self clearUnresolvedMark];
+        qpClearUnresolvedTarget(self);
+    }
     self.deliveringClient = YES;
     @try {
+        QPTargetMatchState targetMatch = QPTargetMatchConfirmed;
+        QPTargetIDStatus preTargetStatus = QPTargetIDNone;
+        NSString *preTargetID = nil;
+        if (hasExpTarget && !isTerminal) {
+            if (secure) {
+                if ([(id)client respondsToSelector:@selector(uniqueClientIdentifierString)]) {
+                    @try {
+                        NSString *ident = [client uniqueClientIdentifierString];
+                        if (ident.length > 0) {
+                            preTargetStatus = QPTargetIDValue;
+                            preTargetID = [ident copy];
+                        }
+                    } @catch (NSException *exception) {
+                        preTargetStatus = QPTargetIDQueryFailed;
+                    }
+                    targetMatch = qpCompareTargetOwnership(YES, expTargetStatus, expTargetID, preTargetStatus, preTargetID);
+                }
+            } else {
+                if (!qpRPCReadTargetID(&guard, &preTargetStatus, &preTargetID)) {
+                    if (guard.turnedSecure && !qpRPCSessionChanged(&guard)) {
+                        [self clearUnresolvedMark];
+                        qpClearUnresolvedTarget(self);
+                        qpClearContextTarget(self);
+                        [self purgeIdleState];
+                        if (ownsMark) retractClientMark(client);
+                    }
+                    return;
+                }
+                targetMatch = qpCompareTargetOwnership(YES, expTargetStatus, expTargetID, preTargetStatus, preTargetID);
+            }
+        }
+        if (targetMatch == QPTargetMatchSwitched) {
+            qpClearContextTarget(self);
+            [self purgeIdleState];
+            return;
+        }
+        if (targetMatch == QPTargetMatchUnverified) {
+            [self purgeIdleState];
+            if (!secure && ownsMark && expectedText.length) {
+                [self recordUnresolvedMarkForClient:client
+                                               text:expectedText
+                                           location:exp.expectedLoc
+                                     fallbackCursor:exp.fallbackCursor
+                                        fallbackLen:exp.fallbackLen
+                                     rangeSupported:exp.rangeSupported];
+                qpRecordUnresolvedTarget(self, client, expTargetStatus, expTargetID);
+            }
+            return;
+        }
+
         if (secure) {
             if (ownsMark) [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:kEmptyRange];
         } else if (verifyMark && !isTerminal) {
@@ -986,10 +1543,43 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
             if (ins.state == QPMarkReconcileAborted) {
                 if (guard.turnedSecure && !qpRPCSessionChanged(&guard)) {
                     [self clearUnresolvedMark];
+                    qpClearUnresolvedTarget(self);
+                    qpClearContextTarget(self);
                     [self purgeIdleState];
                     if (ownsMark) retractClientMark(client);
                 }
-            } else if (ins.state == QPMarkReconcileIntact) {
+                return;
+            }
+            if (hasExpTarget) {
+                QPTargetIDStatus postTargetStatus = QPTargetIDNone;
+                NSString *postTargetID = nil;
+                if (!qpRPCReadTargetID(&guard, &postTargetStatus, &postTargetID)) {
+                    if (guard.turnedSecure && !qpRPCSessionChanged(&guard)) {
+                        [self clearUnresolvedMark];
+                        qpClearUnresolvedTarget(self);
+                        qpClearContextTarget(self);
+                        [self purgeIdleState];
+                        if (ownsMark) retractClientMark(client);
+                    }
+                    return;
+                }
+                BOOL changedDuringInspect = (preTargetStatus != postTargetStatus) ||
+                                            (preTargetStatus == QPTargetIDValue && ![preTargetID isEqualToString:postTargetID]);
+                if (changedDuringInspect) {
+                    [self purgeIdleState];
+                    if (postTargetStatus == QPTargetIDQueryFailed && ownsMark && expectedText.length) {
+                        [self recordUnresolvedMarkForClient:client
+                                                       text:expectedText
+                                                   location:exp.expectedLoc
+                                             fallbackCursor:exp.fallbackCursor
+                                                fallbackLen:exp.fallbackLen
+                                             rangeSupported:exp.rangeSupported];
+                        qpRecordUnresolvedTarget(self, client, expTargetStatus, expTargetID);
+                    }
+                    return;
+                }
+            }
+            if (ins.state == QPMarkReconcileIntact) {
                 if (fullPending.length && ownsPending) {
                     [client insertText:fullPending replacementRange:kEmptyRange];
                 } else if (ownsMark) {
@@ -1008,6 +1598,9 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
                                          fallbackCursor:exp.fallbackCursor
                                             fallbackLen:exp.fallbackLen
                                          rangeSupported:exp.rangeSupported];
+                    if (hasExpTarget) {
+                        qpRecordUnresolvedTarget(self, client, expTargetStatus, expTargetID);
+                    }
                 }
             }
         } else if (fullPending.length && ownsPending) {

@@ -5,7 +5,12 @@ from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
-from prepare import ROOT,number
+import sys
+
+_LEGACY = str(Path(__file__).resolve().parents[1] / "legacy")
+if _LEGACY not in sys.path:
+    sys.path.append(_LEGACY)
+from prepare import ROOT, number
 
 BASE=ROOT/"build/qp-train"
 SCALE=BASE/"scale"

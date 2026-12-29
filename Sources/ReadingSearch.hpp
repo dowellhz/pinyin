@@ -4,8 +4,8 @@
 // For v2 Joint models, passes the exact pinyin `key` into CandidateTree so all
 // hidden states attend to both `context` and `key`.
 namespace qp_readings {
-constexpr int breadth = 9, beam = 20, proposals = 8, endings = 32;
-constexpr size_t extraBranchBudget = 96;
+constexpr int breadth = 16, beam = 26, proposals = 10, endings = 32;
+constexpr size_t extraBranchBudget = 120;
 
 struct Letters {
     unichar chars[endings]{};
@@ -63,10 +63,33 @@ struct Transitions {
         }
         return fallback[j];
     }
+    void scoreWord(NSString *word, unichar ctxLast, float &outAvgNats, float &outWorstNats) const {
+        const NSUInteger len = word.length;
+        if (!len || len > 32) {
+            outAvgNats = -10.5f;
+            outWorstNats = -14.0f;
+            return;
+        }
+        unichar buf[32];
+        [word getCharacters:buf range:NSMakeRange(0, len)];
+        const int c0 = cost(ctxLast, buf[0]);
+        int sum = c0;
+        int worst = (len == 1 || ctxLast != 0) ? c0 : 0;
+        for (NSUInteger k = 1; k < len; ++k) {
+            const int ck = cost(buf[k - 1], buf[k]);
+            sum += ck;
+            if (ck > worst) worst = ck;
+        }
+        outAvgNats = -float(sum) / (12.0f * float(len));
+        outWorstNats = -float(worst) / 12.0f;
+    }
 };
 
 template<class Append>
 static void prefixes(const Transitions &table, const Letters *parts, int n, unichar begin, Append add) {
+    const int effBreadth = (n <= 4) ? 12 : breadth;
+    const int effBeam = (n <= 4) ? 20 : beam;
+    const int effProposals = (n <= 4) ? 8 : proposals;
     struct Path { int cost; unichar text[24]; };
     Path paths[2][beam]{};
     int live = 1;
@@ -81,7 +104,7 @@ static void prefixes(const Transitions &table, const Letters *parts, int n, unic
             unichar prev = i ? path.text[i - 1] : begin;
             int row = 0;
             while (row < rows && previous[row] != prev) ++row;
-            int choices = std::min(part.count, breadth);
+            int choices = std::min(part.count, effBreadth);
             if (row == rows) {
                 previous[rows++] = prev;
                 for (int j = 0; j < choices; ++j) costs[row][j] = table.cost(prev, part.chars[j]);
@@ -91,8 +114,8 @@ static void prefixes(const Transitions &table, const Letters *parts, int n, unic
                 first = int(std::min_element(costs[row], costs[row] + choices) - costs[row]);
             for (int j = first; j < choices; ++j) {
                 int cost = path.cost + costs[row][j];
-                if (kept < beam || cost < dst[beam - 1].cost) {
-                    int k = kept < beam ? kept++ : beam - 1;
+                if (kept < effBeam || cost < dst[effBeam - 1].cost) {
+                    int k = kept < effBeam ? kept++ : effBeam - 1;
                     while (k && dst[k - 1].cost > cost) { dst[k] = dst[k - 1]; --k; }
                     dst[k] = path;
                     dst[k].text[i] = part.chars[j];
@@ -103,7 +126,36 @@ static void prefixes(const Transitions &table, const Letters *parts, int n, unic
         }
         live = kept;
     }
-    for (int i = 0; i < std::min(live, proposals); ++i) add(paths[n % 2][i].text);
+    for (int i = 0; i < std::min(live, effProposals); ++i) add(paths[n % 2][i].text);
+}
+
+struct AnchoredCand {
+    int delta;
+    int absCost;
+    int site;
+    unichar altChar;
+    unichar text[24];
+};
+
+template<class Add>
+inline int emitAnchoredDualCombinations(const std::vector<AnchoredCand> &anchored,
+                                        const unichar *baseChars, int n, Add add) {
+    if (n < 5) return 0;
+    int combAdded = 0;
+    for (size_t a = 0; a < anchored.size() && combAdded < 3; ++a) {
+        if (anchored[a].site < 0 || anchored[a].delta > 4) continue;
+        for (size_t b = a + 1; b < anchored.size() && combAdded < 3; ++b) {
+            if (anchored[b].site < 0 || anchored[b].delta > 4) continue;
+            if (std::abs(anchored[a].site - anchored[b].site) < 2) continue;
+            unichar dual[24];
+            std::memcpy(dual, baseChars, size_t(n) * sizeof(unichar));
+            dual[anchored[a].site] = anchored[a].altChar;
+            dual[anchored[b].site] = anchored[b].altChar;
+            add(dual);
+            ++combAdded;
+        }
+    }
+    return combAdded;
 }
 
 static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *context,
@@ -166,12 +218,15 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     CandidateTree tree;
     if (!tree.packJoint(words, context, net.contextLimit, useJointKey ? key : nil, net.ids, false))
         return nil;
-    const size_t nodeLimit = std::min<size_t>(CandidateTree::maxNodes - 24,
-                                              tree.nodes.size() + extraBranchBudget);
+    const size_t leafReserve = size_t(words.count) + 8;
+    const size_t nodeLimit = (CandidateTree::maxNodes > leafReserve)
+                                 ? std::min<size_t>(CandidateTree::maxNodes - leafReserve,
+                                                    tree.nodes.size() + extraBranchBudget)
+                                 : 0;
     NSUInteger original = words.count;
     NSMutableArray<NSString *> *batch = [words mutableCopy];
     auto add = [&](const unichar *chars) {
-        if (tree.batch >= 32 || tree.nodes.size() >= nodeLimit) return;
+        if (tree.batch >= 44 || tree.nodes.size() >= nodeLimit) return;
         CandidateTree::Id tokens[24];
         for (int j = 0; j < n; ++j) tokens[j] = net.ids[chars[j]];
         if (tree.addPrefix(tokens, nodeLimit))
@@ -183,19 +238,12 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             pair[0] = parts[0].chars[i];
             add(pair);
         }
-    } else if (tree.nodes.size() < nodeLimit && tree.batch < 32) {
+    } else if (tree.nodes.size() < nodeLimit && tree.batch < 44) {
         unichar begin = context.length ? [context characterAtIndex:context.length - 1] : 0;
         Transitions trans(model.pairs);
         if (n >= 3 && n <= 20) {
             unichar baseChars[24];
             [first.text getCharacters:baseChars range:NSMakeRange(0, n)];
-            struct AnchoredCand {
-                int delta;
-                int absCost;
-                int site;
-                unichar altChar;
-                unichar text[24];
-            };
             std::vector<AnchoredCand> anchored;
             anchored.reserve(24);
             auto collectSingleSite = [&](const unichar *srcChars, int bonusBias) {
@@ -229,9 +277,11 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
                     }
                 }
             };
-            // 1. Single unprotected interior position j on first.text (and first distinct multi-word lattice alternative)
+            // 1. Single unprotected interior position j on first.text (and top distinct multi-word lattice alternatives)
             collectSingleSite(baseChars, 0);
-            for (NSUInteger wi = 1; wi < original; ++wi) {
+            int altChecked = 0;
+            const int altCap = (n >= 7) ? 2 : 1;
+            for (NSUInteger wi = 1; wi < original && altChecked < altCap; ++wi) {
                 if ((int)words[wi].length != n) continue;
                 unichar altChars[24];
                 [words[wi] getCharacters:altChars range:NSMakeRange(0, n)];
@@ -242,8 +292,8 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
                     if (parts[j].find(net.ids[altChars[j]]) < 0) { aligned = false; break; }
                 }
                 if (aligned && diffs >= 2) {
-                    collectSingleSite(altChars, 2);
-                    break;
+                    collectSingleSite(altChars, 2 + altChecked);
+                    ++altChecked;
                 }
             }
             // 2. Adjacent unprotected 2-syllable OOV spans (j, j + 1) (e.g. 肘子, 社情, 扇叶, 贮粪)
@@ -292,24 +342,9 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             std::sort(anchored.begin(), anchored.end(), [](const AnchoredCand &a, const AnchoredCand &b) {
                 return a.delta != b.delta ? a.delta < b.delta : a.absCost < b.absCost;
             });
-            const size_t take = std::min<size_t>(anchored.size(), 6);
+            const size_t take = std::min<size_t>(anchored.size(), (n >= 6) ? 8 : 6);
             for (size_t k = 0; k < take; ++k) add(anchored[k].text);
-            if (n >= 5) {
-                int combAdded = 0;
-                for (size_t a = 0; a < anchored.size() && combAdded < 2; ++a) {
-                    if (anchored[a].site < 0 || anchored[a].delta > 4) continue;
-                    for (size_t b = a + 1; b < anchored.size() && combAdded < 2; ++b) {
-                        if (anchored[b].site < 0 || anchored[b].delta > 4) continue;
-                        if (std::abs(anchored[a].site - anchored[b].site) < 2) continue;
-                        unichar dual[24];
-                        std::memcpy(dual, baseChars, n * sizeof(unichar));
-                        dual[anchored[a].site] = anchored[a].altChar;
-                        dual[anchored[b].site] = anchored[b].altChar;
-                        add(dual);
-                        ++combAdded;
-                    }
-                }
-            }
+            emitAnchoredDualCombinations(anchored, baseChars, n, add);
         }
         prefixes(trans, parts, n, begin, add);
     }
@@ -424,10 +459,10 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             tree.positions.push_back(tree.positions[parent] + 1);
             return idx;
         };
-        // Only evaluate <eos> leaf nodes on orig[0] + contenders within 3.2 nats of maxOrigCharSum!
+        // Only evaluate <eos> leaf nodes on orig[0] + contenders within 4.5 nats of maxOrigCharSum!
         std::vector<ssize_t> origLeaf(original, -1);
         for (NSUInteger i = 0; i < original; ++i) {
-            if (i == 0 || scaledCharSums[i] >= maxOrigCharSum - 3.2f) {
+            if (i == 0 || scaledCharSums[i] >= maxOrigCharSum - 4.5f) {
                 const int wiLen = int(tree.lengths[i]);
                 auto cell = i * n + (wiLen - 1);
                 origLeaf[i] = ssize_t(appendLeaf(tree.steps[cell], tree.choices[cell]));

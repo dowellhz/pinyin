@@ -6,16 +6,16 @@
 
 ## 从已有模型开始
 
-当前随包发布权重为新一代 **`ModernLM-8M`**（原生二进制格式 `QPCAUS06`，导出前加入了[行为水印](#行为水印)与无上文姓名校准）。普通 Git 克隆即包含 FP32 与 INT8 两份权重，无需 Git LFS。默认构建使用 `Resources/Smart`、`Resources/pairs.qpl`、`Resources/name-scores.json` 和独立的[短词索引](solo/SHORT_WORDS.md)，无需 Python 训练环境、网络模型服务或第三方推理库。
+当前随包发布权重为新一代 **`ModernLMv2-8M`**（原生二进制格式 `QPCAUS10`，经 12B 语料 `15.98M` 大教师跨尺度蒸馏，导出前加入了[行为水印](#行为水印)与无上文姓名校准）。普通 Git 克隆即包含 FP32 与 INT8 两份权重，无需 Git LFS。默认构建使用 `Resources/Smart`、`Resources/pairs.qpl`、`Resources/name-scores.json` 和独立的[短词索引](solo/SHORT_WORDS.md)，无需 Python 训练环境、网络模型服务或第三方推理库。
 
 | 文件 | 字节数 | 用途 |
 |---|---:|---|
-| [qingpin-8m.safetensors](weights/qingpin-8m.safetensors) | 31,663,184 | 67 个 FP32 参数张量（`7,914,240` 参数）及词表摘要，可继续训练 |
-| [lm.qpc](../Resources/Smart/lm.qpc) | 8,079,392 | macOS 应用内的 `QPCAUS06` INT8 量化权重 |
+| [qingpin-8m.safetensors](weights/qingpin-8m.safetensors) | 31,665,848 | 83 个 FP32 参数张量（`7,914,574` 参数）及词表摘要，可继续训练 |
+| [lm.qpc](../Resources/Smart/lm.qpc) | 8,080,736 | 应用内的 `QPCAUS10` Full-INT8 量化权重（macOS 与 iOS 共享） |
 | [vocab.json](../Resources/Smart/vocab.json) | 135,197 | 12,288 个字符与整数 ID 的固定映射 |
-| [model.json](../Resources/Smart/model.json) | 541 | 格式、规格、上下文窗口（32 字）和对应的 SHA-256 摘要 |
+| [model.json](../Resources/Smart/model.json) | 544 | 格式、规格、上下文窗口（32 字）和对应的 SHA-256 摘要 |
 | [variants.qpv](../Resources/Smart/variants.qpv) | 120,657 | `QPRDG001` 零参数合法音节与汉字读音索引（绑定当前模型与词表摘要） |
-| [name-scores.json](../Resources/name-scores.json) | 1,186 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
+| [name-scores.json](../Resources/name-scores.json) | 1,181 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
 | [pairs.qpl](../Resources/pairs.qpl) | 992,940 | 288,992 对常见相邻汉字的量化代价，供全拼组词使用 |
 | [short.qps](../Resources/short.qps) | 2,368,788 | 独立生成的 165,439 条二至四字词读音，包含全拼和混拼排序数据 |
 
@@ -88,12 +88,12 @@ PYTHONPATH=Training "$py" -m solo.transitions --root build/qp-train/solo --out b
 
 ## 结构与打分
 
-当前随包模型为 **`ModernLM-8M`**（定义见 [modern_model.py](solo/modern_model.py)，完整架构对照与 12 组缩放律分析见 [MODERN_8M.md](MODERN_8M.md)）：一个现代字级因果 Transformer，共 **7,914,240 个可训练参数**。8 层，隐藏宽度 256，分组查询注意力 GQA（8 个查询头、2 个键值头，每头维度 32），融合 SwiGLU 前馈层（中间宽度 560）。采用前置 RMSNorm 与逐头 QK-RMSNorm、共享输入与输出字符嵌入、半切分旋转位置编码 RoPE（最大位置 64）。词表包含 12,284 个汉字和 4 个控制符（`<pad>`、`<unk>`、`<bos>`、`<eos>`）。运行时中文上文窗口为最近 **32 个字符**（总 KV 缓存比早期 6 层 GPT-2 缩小 33%）。
+当前随包模型为 **`ModernLMv2-8M`**（定义见 [modern_model.py](solo/modern_model.py)，基础缩放律分析见 [MODERN_8M.md](MODERN_8M.md)）：一个带首层 Value 残差（`v0_logit`）、逐头输出门控（`head_gate`）与正字法字符直通残差（`emb_skip`）的现代字级因果 Transformer，共 **7,914,574 个可训练参数**。8 层，隐藏宽度 256，分组查询注意力 GQA（8 个查询头、2 个键值头，每头维度 32），融合 SwiGLU 前馈层（中间宽度 560）。采用前置 RMSNorm 与逐头 QK-RMSNorm、共享输入与输出字符嵌入、半切分旋转位置编码 RoPE（最大位置 64）。训练阶段联合多步前瞻预测头（MTP `t+2`，导出时无损剥离）并经 12B 语料 `15.98M` 大教师模型候选树跨尺度蒸馏。词表包含 12,284 个汉字和 4 个控制符（`<pad>`、`<unk>`、`<bos>`、`<eos>`）。运行时中文上文窗口为最近 **32 个字符**（总 KV 缓存比早期 6 层 GPT-2 缩小 33%）。
 
 1. **自归一化语言建模**：预训练在预测下一字与 `<eos>` 的交叉熵之外，加入 `0.04 × (logsumexp(logits) − 12)²`，使推理阶段无需计算 12,288 全词表 Softmax，仅对候选树上实际出现的字与 `<eos>` 做稀疏点积即可跨候选直接比较。
 2. **双轨 `<eos>` 完整性打分**：对完整词句候选同时计算逐字累加分与句尾 `<eos>` 完结分 `(char_sum + 0.30 × eos_val) / (L + 0.30)`，有效抑制简混拼与整句末尾的未完结虚词残片；训练时仅对语义完整的短语/分句监督 `<eos>` 头（见 [fit_modern8.py](solo/fit_modern8.py)）。
-3. **跨标点长上文与难例间隔精调**：预训练与微调中复用 `<unk>` 作为分句标点分隔符，配合 RoPE 学习最长 48 tokens 的跨分句上下文；高歧义难例阶段结合成对翻盘间隔损失与直通估计器 INT8 量化感知训练（见 [preference_qat8.py](solo/preference_qat8.py)）。
-4. **原生 INT8 推理**：通过[原生导出器](solo/native.py)导出为 `QPCAUS06` 按输出通道对称 INT8 权重。应用内[候选前缀树](../Sources/CandidateTree.hpp)共享上文和公共前缀，[原生推理](../Sources/NativeRanker.hpp)调用 Apple Silicon Accelerate 做 FP16 矩阵乘法并用 FP32 累加。主线程同步等待预算为 6 毫秒，全按键中位响应耗时约 `1.38 ms`。
+3. **跨尺度教师蒸馏与量化感知精调**：预训练与微调中复用 `<unk>` 作为分句标点分隔符，配合 RoPE 学习最长 48 tokens 的跨分句上下文；高歧义难例阶段融合 `15.98M` 大教师候选树 `<eos>`/逐字暗知识蒸馏与直通估计器 INT8 量化感知训练（见 [preference_qat8.py](solo/preference_qat8.py)）。
+4. **原生 Full-INT8 与 SIMD 推理**：通过[原生导出器](solo/native.py)导出为 `QPCAUS10` 按输出通道对称 INT8 权重（亦兼容 `QPCAUS09` 分组 INT4 与 `QPCAUS06`）。应用内[候选前缀树](../Sources/CandidateTree.hpp)共享上文和公共前缀，[原生推理](../Sources/NativeRanker.hpp)直接以 INT8 访存字符嵌入（省去 6.0 MiB FP16 常驻展开），调用 Apple Silicon Accelerate 做 FP16 矩阵乘法与 16 路 ARM64 SIMD SwiGLU 激活。主线程同步等待预算为 6 毫秒，Apple M2 实测全按键中位响应耗时约 `0.77 ms`。
 
 ## 已发布权重的训练过程
 
@@ -186,9 +186,9 @@ python -m solo.recipe8 --execute /path/to/prepared-data --start base --end edge8
 ### 文件校验
 
 ```text
-9efeca7fbc99eeed5b62979aa5a275a7d92b90ad36f9b92c3f5d3fb87a868ae8  Training/weights/qingpin-8m.safetensors
-da7ee8c7511d633fcc68fb4f2016e1993f3f11b4640ffe060205ddc1f6092010  Resources/Smart/lm.qpc
+98d31a7df74fff53310af6a00548009434d4be053707e94941749913f6604e22  Training/weights/qingpin-8m.safetensors
+b1a218e16b930cbbe6a4b25ffc1d97187889fedadbe9391402f17d19d490d1c1  Resources/Smart/lm.qpc
 88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289  Resources/Smart/vocab.json
-7b91fce11dc7766541ddd693b356944a962399eefcadd945965e40f1ce542573  Resources/name-scores.json
+10d8adff229e8d64d8929ff7ce171186335140d6f26a92e7a8a321f77d8f4027  Resources/name-scores.json
 51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d  Resources/pairs.qpl
 ```

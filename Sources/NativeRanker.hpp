@@ -94,12 +94,14 @@ struct Reader {
 static constexpr size_t bnnsPad = 4096;
 
 struct Buffer {
-    Floats state, attention, fa, fb;
-    Halves a, b, qkv, out, up, down, beamIn, beamOut;
+    Floats state, state0, attention, fa, fb;
+    Halves a, b, v0, qkv, out, up, down, beamIn, beamOut;
     std::vector<uint8_t> work;
     void reserve(size_t count, size_t d, size_t h) {
         state.resize(count * d);
+        state0.resize(count * d);
         attention.resize(count * d);
+        v0.resize(count * std::max<size_t>(64, d / 2));
         const size_t width = std::max({h, 2 * h, 3 * d});
         const size_t active = count * width;
         fa.resize(active);
@@ -515,6 +517,7 @@ struct Prefix {
 struct Layer {
     Norm attnNorm, ffNorm, qNorm, kNorm;
     Projection qkv, out, up, down;
+    Floats v0Mix, headGate;
     Floats fQkv, fOut, fUp, fDown;
     Halves hQkv, hOut, hUp, hDown;
     void read(Reader &src, size_t d, size_t f) {
@@ -525,13 +528,23 @@ struct Layer {
         up.read(src, d, f);
         down.read(src, f, d);
     }
-    void readModern(Reader &src, size_t d, size_t f) {
-        const size_t nKvHeads = (d / modernHead) / 4;
+    void readModern(Reader &src, size_t d, size_t f, bool v2 = false) {
+        const size_t nHeads = d / modernHead;
+        const size_t nKvHeads = nHeads / 4;
         const size_t kvDim = nKvHeads * modernHead;
         attnNorm.readRms(src, d);
         qkv.readNoBias(src, d, d + 2 * kvDim);
         qNorm.readRms(src, modernHead);
         kNorm.readRms(src, modernHead);
+        if (v2) {
+            v0Mix = src.numbers(nKvHeads);
+            for (float a : v0Mix)
+                if (!(a >= 0.f && a <= 1.f)) throw std::runtime_error("Invalid QPCAUS09 v0Mix");
+            headGate = src.numbers(nHeads);
+        } else {
+            v0Mix.clear();
+            headGate.clear();
+        }
         out.readNoBias(src, d, d);
         ffNorm.readRms(src, d);
         up.readNoBias(src, d, 2 * f);
@@ -874,7 +887,7 @@ struct Layer {
         down.residual(n, buf.a.data(), buf.down.data(), buf);
     }
     void attendModern(const Tree &tree, Buffer &buf, Half *qkvWeights, const RopeTable &rope,
-                      size_t offset, Halves *savedKV, size_t keep) const {
+                      size_t offset, Halves *savedKV, size_t keep, size_t layerIdx = 0) const {
 #pragma clang fp reassociate(on)
         using VecF16 = Half __attribute__((ext_vector_type(16)));
         using VecF32 = float __attribute__((ext_vector_type(16)));
@@ -887,6 +900,40 @@ struct Layer {
 
         attnNorm.apply(n - offset, buf.state.data(), buf.a.data());
         qkv.multiply(n - offset, buf.a.data(), qkvWeights, buf.b.data() + qkvRow * offset, buf);
+
+        // First-layer Value Residual (QPCAUS09): record V_0 on layer 0 for new nodes [offset, n),
+        // and blend V_l = (1 - alpha) * V_l + alpha * V_0 on layer l >= 1 BEFORE saving savedKV!
+        if (!v0Mix.empty()) {
+            if (layerIdx == 0) {
+                for (size_t i = offset; i < n; ++i) {
+                    const Half *vSrc = buf.b.data() + i * qkvRow + d + kvDim;
+                    std::copy_n(vSrc, kvDim, buf.v0.data() + (i - offset) * kvDim);
+                }
+            } else {
+                for (size_t i = offset; i < n; ++i) {
+                    Half *vBase = buf.b.data() + i * qkvRow + d + kvDim;
+                    const Half *v0Base = buf.v0.data() + (i - offset) * kvDim;
+                    for (size_t kh = 0; kh < nKvHeads; ++kh) {
+                        const float alpha = v0Mix[kh];
+                        if (alpha == 0.f) continue;
+                        const VecF32 wCur = VecF32(1.f - alpha), wV0 = VecF32(alpha);
+                        Half *vp = vBase + kh * modernHead;
+                        const Half *v0p = v0Base + kh * modernHead;
+                        VecF16 vlo, vhi, v0lo, v0hi;
+                        std::memcpy(&vlo, vp, sizeof(vlo));
+                        std::memcpy(&vhi, vp + 16, sizeof(vhi));
+                        std::memcpy(&v0lo, v0p, sizeof(v0lo));
+                        std::memcpy(&v0hi, v0p + 16, sizeof(v0hi));
+                        VecF16 mlo = __builtin_convertvector(wCur * __builtin_convertvector(vlo, VecF32) +
+                                                             wV0 * __builtin_convertvector(v0lo, VecF32), VecF16);
+                        VecF16 mhi = __builtin_convertvector(wCur * __builtin_convertvector(vhi, VecF32) +
+                                                             wV0 * __builtin_convertvector(v0hi, VecF32), VecF16);
+                        std::memcpy(vp, &mlo, sizeof(mlo));
+                        std::memcpy(vp + 16, &mhi, sizeof(mhi));
+                    }
+                }
+            }
+        }
 
         // Apply kNorm + half-split RoPE in-place to newly computed keys so savedKV stores rotated K + V!
         for (size_t i = offset; i < n; ++i) {
@@ -976,6 +1023,11 @@ struct Layer {
                     wlo += prob * __builtin_convertvector(vh_lo, VecF32);
                     whi += prob * __builtin_convertvector(vh_hi, VecF32);
                 }
+                if (!headGate.empty()) {
+                    const VecF32 g = VecF32(headGate[qh]);
+                    wlo *= g;
+                    whi *= g;
+                }
                 VecF16 olo = __builtin_convertvector(wlo, VecF16);
                 VecF16 ohi = __builtin_convertvector(whi, VecF16);
                 Half *outPtr = buf.a.data() + (i - offset) * d + qh * modernHead;
@@ -984,45 +1036,68 @@ struct Layer {
             }
         }
     }
+    static inline void applySwiGluSimd(const Half *bRow, Half *dstRow, size_t n, size_t f) {
+        using VecF16 = Half __attribute__((ext_vector_type(16)));
+        using VecF32 = float __attribute__((ext_vector_type(16)));
+        using VecI32 = int32_t __attribute__((ext_vector_type(16)));
+        const VecF32 loClamp = VecF32(-87.3f), hiClamp = VecF32(87.3f);
+        const VecF32 log2e = VecF32(1.44269504089f);
+        const VecF32 ln2Hi = VecF32(0.69314575195f), ln2Lo = VecF32(1.42860676533e-6f);
+        const VecF32 c1 = VecF32(1.0f), c2 = VecF32(0.5f), c3 = VecF32(0.16666667163f);
+        const VecF32 c4 = VecF32(0.04166666791f), c5 = VecF32(0.00833333377f);
+        for (size_t i = 0; i < n; ++i) {
+            const Half *gateSrc = bRow + i * 2 * f;
+            const Half *upSrc = gateSrc + f;
+            Half *dst = dstRow + i * f;
+            size_t j = 0;
+            for (; j + 16 <= f; j += 16) {
+                VecF16 gh, uh;
+                std::memcpy(&gh, gateSrc + j, sizeof(gh));
+                std::memcpy(&uh, upSrc + j, sizeof(uh));
+                VecF32 g = __builtin_convertvector(gh, VecF32);
+                VecF32 u = __builtin_convertvector(uh, VecF32);
+                VecF32 z = __builtin_elementwise_max(loClamp, __builtin_elementwise_min(hiClamp, -g));
+                VecF32 kf = __builtin_elementwise_rint(z * log2e);
+                VecF32 r = (z - kf * ln2Hi) - kf * ln2Lo;
+                VecF32 p = c1 + r * (c1 + r * (c2 + r * (c3 + r * (c4 + r * c5))));
+                VecI32 ki = __builtin_convertvector(kf, VecI32);
+                VecI32 bits = (ki + VecI32(127)) << 23;
+                VecF32 scale;
+                std::memcpy(&scale, &bits, sizeof(scale));
+                VecF32 expNeg = p * scale;
+                VecF16 out = __builtin_convertvector((g / (c1 + expNeg)) * u, VecF16);
+                std::memcpy(dst + j, &out, sizeof(out));
+            }
+            for (; j < f; ++j) {
+                float gv = float(gateSrc[j]);
+                float sig = 1.0f / (1.0f + std::exp(-gv));
+                dst[j] = Half(gv * sig * float(upSrc[j]));
+            }
+        }
+    }
     void applyModern(const Tree &tree, Buffer &buf, const Floats &silu, const RopeTable &rope,
-                     Decode &job, const Layer *next, size_t offset, Halves *savedKV, size_t keep) {
+                     Decode &job, const Layer *next, size_t offset, Halves *savedKV, size_t keep,
+                     size_t layerIdx = 0) {
+        (void)silu;
         const size_t n = tree.nodes.size() - offset;
         const size_t f = down.input;
         if (!hQkv.empty()) {
-            attendModern(tree, buf, hQkv.data(), rope, offset, savedKV, keep);
+            attendModern(tree, buf, hQkv.data(), rope, offset, savedKV, keep, layerIdx);
             out.residualNoBias(n, buf.a.data(), hOut.data(), buf);
             ffNorm.apply(n, buf.state.data(), buf.a.data());
             up.multiply(n, buf.a.data(), hUp.data(), buf.b.data(), buf);
-            for (size_t i = 0; i < n; ++i) {
-                const Half *gateSrc = buf.b.data() + i * 2 * f;
-                const Half *upSrc = gateSrc + f;
-                Half *dst = buf.a.data() + i * f;
-                for (size_t j = 0; j < f; ++j) {
-                    uint16_t idx;
-                    std::memcpy(&idx, gateSrc + j, sizeof(idx));
-                    dst[j] = Half(silu[idx] * float(upSrc[j]));
-                }
-            }
+            applySwiGluSimd(buf.b.data(), buf.a.data(), n, f);
             down.residualNoBias(n, buf.a.data(), hDown.data(), buf);
             return;
         }
         job.begin(&out, buf.out.data(), &up, buf.up.data());
-        attendModern(tree, buf, buf.qkv.data(), rope, offset, savedKV, keep);
+        attendModern(tree, buf, buf.qkv.data(), rope, offset, savedKV, keep, layerIdx);
         job.join();
         job.begin(&down, buf.down.data(), next ? &next->qkv : nullptr, buf.qkv.data());
         out.residualNoBias(n, buf.a.data(), buf.out.data(), buf);
         ffNorm.apply(n, buf.state.data(), buf.a.data());
         up.multiply(n, buf.a.data(), buf.up.data(), buf.b.data(), buf);
-        for (size_t i = 0; i < n; ++i) {
-            const Half *gateSrc = buf.b.data() + i * 2 * f;
-            const Half *upSrc = gateSrc + f;
-            Half *dst = buf.a.data() + i * f;
-            for (size_t j = 0; j < f; ++j) {
-                uint16_t idx;
-                std::memcpy(&idx, gateSrc + j, sizeof(idx));
-                dst[j] = Half(silu[idx] * float(upSrc[j]));
-            }
-        }
+        applySwiGluSimd(buf.b.data(), buf.a.data(), n, f);
         job.join();
         down.residualNoBias(n, buf.a.data(), buf.down.data(), buf);
     }
@@ -1035,8 +1110,8 @@ struct Model {
     size_t numLayers = layers, contextLimit = context, kvStride = 0;
     std::vector<int8_t> tokens;
     Packed4 packed;
-    bool four = false, joint = false, modern = false;
-    Floats scales, pos, bias, silu;
+    bool four = false, mix4 = false, int8v2 = false, joint = false, modern = false;
+    Floats scales, pos, bias, embSkip, silu;
     RopeTable rope{};
     float maxHanziBias = 0.f;
     Norm finalNorm;
@@ -1065,11 +1140,15 @@ struct Model {
         const bool v6_8 = !std::memcmp(name, "QPCAUS06", 8);
         const bool v7_8 = !std::memcmp(name, "QPCAUS07", 8);
         const bool v8_4 = !std::memcmp(name, "QPCAUS08", 8);
-        if (!(v1_8 || v1_4 || v2_8 || v2_4 || v6_8 || v7_8 || v8_4))
+        const bool v9_4 = !std::memcmp(name, "QPCAUS09", 8);
+        const bool v10_8 = !std::memcmp(name, "QPCAUS10", 8);
+        if (!(v1_8 || v1_4 || v2_8 || v2_4 || v6_8 || v7_8 || v8_4 || v9_4 || v10_8))
             throw std::runtime_error("Unknown QingPin weight magic");
         src.four = four = (v1_4 || v2_4 || v8_4);
+        mix4 = v9_4;
+        int8v2 = v10_8;
         joint = (v2_8 || v2_4);
-        modern = (v6_8 || v7_8 || v8_4);
+        modern = (v6_8 || v7_8 || v8_4 || v9_4 || v10_8);
 
         if (modern) {
             numLayers = config[2];
@@ -1080,6 +1159,15 @@ struct Model {
                 if (d != 256 || f != 560 || numLayers != modernLayers ||
                     posSize != modernPositions || vocabSize != baseVocab || config[5] != modernContext)
                     throw std::runtime_error("Invalid QPCAUS06 modern 8M dimensions");
+                scales = src.numbers(vocabSize);
+                tokens.resize(vocabSize * d);
+                src.get(tokens.data(), tokens.size());
+            } else if (v9_4 || v10_8) {
+                const size_t align = v9_4 ? group : 16;
+                if (d != 256 || f < 256 || f > 2048 || (f % align) != 0 ||
+                    numLayers < 4 || numLayers > maxLayers ||
+                    posSize != modernPositions || vocabSize != baseVocab || config[5] != modernContext)
+                    throw std::runtime_error("Invalid QPCAUS09/10 modern dimensions");
                 scales = src.numbers(vocabSize);
                 tokens.resize(vocabSize * d);
                 src.get(tokens.data(), tokens.size());
@@ -1146,18 +1234,14 @@ struct Model {
                 }
             }
             bias = src.numbers(vocabSize);
-            for (size_t l = 0; l < numLayers; ++l) blocks[l].readModern(src, d, f);
-            finalNorm.readRms(src, d);
-            if (src.left) throw std::runtime_error("Unexpected trailing bytes in QPCAUS06/07/08");
-            for (size_t l = 0; l < numLayers; ++l) blocks[l].cacheHalfWeights();
-            silu.resize(65536);
-            for (size_t i = 0; i < silu.size(); ++i) {
-                uint16_t bits = uint16_t(i);
-                Half x;
-                std::memcpy(&x, &bits, sizeof(bits));
-                float v = float(x);
-                silu[i] = std::isfinite(v) ? (v / (1.0f + std::exp(-v))) : v;
+            if (v9_4 || v10_8) {
+                embSkip = src.numbers(d);
+                if (v9_4) src.four = true;
             }
+            for (size_t l = 0; l < numLayers; ++l) blocks[l].readModern(src, d, f, v9_4 || v10_8);
+            finalNorm.readRms(src, d);
+            if (src.left) throw std::runtime_error("Unexpected trailing bytes in QPCAUS06/07/08/09/10");
+            for (size_t l = 0; l < numLayers; ++l) blocks[l].cacheHalfWeights();
             for (size_t j = 0; j < 16; ++j) {
                 const float invFreq = 1.0f / std::pow(10000.0f, float(j) / 32.0f);
                 for (size_t p = 0; p < modernPositions; ++p) {
@@ -1439,6 +1523,9 @@ struct Model {
                     temp.state[(i - offset) * d + j] = tokens[tok * d + j] * scale + pos[position * d + j];
             }
         }
+        if (!embSkip.empty()) {
+            std::copy_n(temp.state.data(), (n - offset) * d, temp.state0.data());
+        }
         const bool cached = !blocks.front().fQkv.empty() || !blocks.front().hQkv.empty();
         Decode job(resume);
         if (cached) job.pending = nullptr;
@@ -1449,10 +1536,26 @@ struct Model {
             const Layer *nxt = (i + 1 < numLayers) ? &blocks[i + 1] : nullptr;
             if (modern) {
                 blocks[i].applyModern(tree, temp, silu, rope, job, nxt,
-                                      offset, cache ? &(*cache)[i] : nullptr, search ? n : Prefix::limit);
+                                      offset, cache ? &(*cache)[i] : nullptr, search ? n : Prefix::limit, i);
             } else {
                 blocks[i].apply(tree, temp, gelu, job, nxt,
                                 offset, cache ? &(*cache)[i] : nullptr, search ? n : Prefix::limit);
+            }
+        }
+        if (!embSkip.empty()) {
+            using VecF32 = float __attribute__((ext_vector_type(16)));
+            const size_t rows = n - offset;
+            for (size_t r = 0; r < rows; ++r) {
+                float *st = temp.state.data() + r * d;
+                const float *s0 = temp.state0.data() + r * d;
+                for (size_t j = 0; j < d; j += 16) {
+                    VecF32 sv, v0, gv;
+                    std::memcpy(&sv, st + j, sizeof(sv));
+                    std::memcpy(&v0, s0 + j, sizeof(v0));
+                    std::memcpy(&gv, embSkip.data() + j, sizeof(gv));
+                    sv += gv * v0;
+                    std::memcpy(st + j, &sv, sizeof(sv));
+                }
             }
         }
         finalNorm.apply(n - offset, temp.state.data(), temp.attention.data() + offset * d);
@@ -1539,8 +1642,11 @@ struct Model {
         if (![tokens isKindOfClass:NSArray.class] || tokens.count != _runner->vocabSize ||
             ![tokens[2] isEqual:@"<bos>"] || (_runner->joint != (bool)isV2)) return nil;
         if (![meta[@"size"] isEqual:(_runner->d == 256 ? @"8m" : @"16m")]) return nil;
-        if (![meta[@"quantization"] isEqual:(_runner->four ? @"int4-block64-fp16-matmul" :
-                                                             @"int8-weights-fp16-matmul")]) return nil;
+        NSString *expectedQuant = _runner->mix4 ? @"int8-emb-int4-block64-fp16-matmul"
+                                                : (_runner->int8v2 ? @"int8-v2-weights-fp16-matmul"
+                                                                   : (_runner->four ? @"int4-block64-fp16-matmul"
+                                                                                    : @"int8-weights-fp16-matmul"));
+        if (![meta[@"quantization"] isEqual:expectedQuant]) return nil;
         for (size_t i = 4; i < qp_native::baseVocab; i++) {
             NSString *c = tokens[i];
             if (![c isKindOfClass:NSString.class] || c.length != 1) return nil;

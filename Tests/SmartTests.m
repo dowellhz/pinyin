@@ -571,6 +571,26 @@ int main(int argc, char **argv) {
         type(s,doc,@"zheduandaima bianyi");
         assert([s.items.firstObject.text isEqual:@"编译"]);
         [s clear];
+        // Learned 2..6-char phrases also inject into multi-word clauses & 6..16-char neural sentence lattice,
+        // and immediately vanish on pause or erase.
+        for (int i=0; i<2; ++i) [s.learning record:@{@"linshan":@"琳珊"}];
+        doc.cursor=0;
+        type(s,doc,@"wojiaolinshan");
+        assert([s.items.firstObject.text isEqual:@"我叫琳珊"]);
+        [s clear];
+        doc.cursor=0;
+        type(s,doc,@"womenhelinshanyiqiquchifan");
+        assert([s.items.firstObject.text isEqual:@"我们和琳珊一起去吃饭"]);
+        [s clear];
+        s.learning.paused=YES;
+        type(s,doc,@"wojiaolinshan");
+        assert(![s.items.firstObject.text isEqual:@"我叫琳珊"]);
+        [s clear];
+        s.learning.paused=NO;
+        assert([s.learning erase]);
+        type(s,doc,@"wojiaolinshan");
+        assert(![s.items.firstObject.text isEqual:@"我叫琳珊"]);
+        [s clear];
         assert(!s.context.length);
         [s recordCommit:@"中文" at:NSNotFound];
         assert(!s.context.length);

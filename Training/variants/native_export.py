@@ -48,7 +48,8 @@ def export(native, dest):
         raise FileExistsError(dest)
     meta = json.loads((native / "model.json").read_text())
     if (meta["format"] != "qingpin-native-v1" or meta["version"] != 1 or
-            meta["size"] != "8m" or meta["quantization"] != "int8-weights-fp16-matmul" or
+            meta["size"] != "8m" or
+            meta["quantization"] not in ("int8-weights-fp16-matmul", "int8-v2-weights-fp16-matmul", "int8-emb-int4-block64-fp16-matmul") or
             meta["graph"] != digest(native / "lm.qpc") or
             meta["vocabulary"] != digest(native / "vocab.json")):
         raise ValueError("Expected a verified native 8M model")

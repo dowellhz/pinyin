@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 import hashlib
 import json
 import os
+import struct
 import subprocess
 
 import numpy as np
@@ -13,10 +15,10 @@ import torch
 
 if __package__:
     from .model import BOS, MAX_CTX, VOCAB, LM
-    from .modern_model import ModernLM
+    from .modern_model import ModernLM, ModernLMv2
 else:
     from model import BOS, MAX_CTX, VOCAB, LM
-    from modern_model import ModernLM
+    from modern_model import ModernLM, ModernLMv2
 
 
 def digest(path):
@@ -55,6 +57,16 @@ def load_model(path, vocab="vocab.json", device="cpu"):
     if digest(vocab) != ck["vocab"]:
         raise ValueError("Checkpoint/vocabulary mismatch")
     arch = ck.get("arch") or ck.get("args", {}).get("arch")
+    if arch in ("qpcaus09", "qpcaus10") or "emb_skip" in ck["model"]:
+        clean_sd = {k.replace("_orig_mod.", ""): v for k, v in ck["model"].items()
+                    if not k.endswith(("rope_cos", "rope_sin"))}
+        clean_sd.pop("layers.0.v0_logit", None)
+        ff_dim = int(clean_sd["layers.0.down.weight"].shape[1])
+        n_layers = max(int(k.split(".")[1]) for k in clean_sd if k.startswith("layers.")) + 1
+        v2_arch = arch if arch in ("qpcaus09", "qpcaus10") else ("qpcaus10" if ff_dim % 64 != 0 else "qpcaus09")
+        m = ModernLMv2(dim=256, ff_dim=ff_dim, n_heads=8, n_kv_heads=2, n_layers=n_layers, arch=v2_arch)
+        m.load_state_dict(clean_sd, strict=True)
+        return m.to(device)
     if arch == "qpcaus06" or "layers.0.gate_up.weight" in ck["model"]:
         m = ModernLM(ck.get("args", {}).get("size", "8m"))
         clean_sd = {k.replace("_orig_mod.", ""): v for k, v in ck["model"].items()
@@ -68,25 +80,91 @@ def load_model(path, vocab="vocab.json", device="cpu"):
 
 def checkpoint(path):
     if Path(path).suffix == ".safetensors":
-        from safetensors import safe_open
-        with safe_open(str(path), framework="pt", device="cpu") as data:
+        with open_safetensors(str(path)) as data:
             meta = data.metadata() or {}
             if set(meta) != {"qingpin_8m_vocab_sha256"}:
                 raise ValueError("Expected QingPin 8M weights and vocabulary checksum")
             weights = {k: data.get_tensor(k) for k in data.keys()}
         n_params = sum(t.numel() for t in weights.values())
-        if (n_params not in (7_905_280, 7_914_240) or
+        if (n_params not in (7_905_280, 7_914_240, 7_914_574, 9_978_958, 11_551_822) or
                 any(t.dtype != torch.float32 or not torch.isfinite(t).all() for t in weights.values())):
             raise ValueError("Invalid 8M FP32 parameters")
-        arch = "qpcaus06" if n_params == 7_914_240 else "qpcaus01"
+        if "emb_skip" in weights:
+            ff_d = int(weights["layers.0.down.weight"].shape[1])
+            arch = "qpcaus10" if (ff_d % 64 != 0 or n_params == 7_914_574) else "qpcaus09"
+        else:
+            arch = "qpcaus06" if n_params == 7_914_240 else "qpcaus01"
         return dict(args={"size": "8m", "arch": arch}, arch=arch,
                     vocab=meta["qingpin_8m_vocab_sha256"], model=weights)
     with torch.serialization.safe_globals([Counter]):
         return torch.load(path, map_location="cpu", weights_only=True)
 
 
-def fields(ctx, word, ids):
-    return ([BOS] + [ids.get(c, 1) for c in ctx[-MAX_CTX:]], [ids.get(c, 1) for c in word])
+@contextmanager
+def open_safetensors(path, framework="pt", device="cpu"):
+    try:
+        from safetensors import safe_open
+    except ModuleNotFoundError:
+        raw = Path(path).read_bytes()
+        if len(raw) < 8:
+            raise ValueError("Truncated safetensors header")
+        (hlen,) = struct.unpack("<Q", raw[:8])
+        header = json.loads(raw[8:8 + hlen].decode("utf-8"))
+        base = 8 + hlen
+        meta = header.get("__metadata__")
+
+        class _Reader:
+            def keys(self):
+                return [k for k in header if k != "__metadata__"]
+
+            def metadata(self):
+                return meta
+
+            def get_tensor(self, name):
+                info = header[name]
+                if info["dtype"] != "F32":
+                    raise ValueError(f"Unsupported safetensors dtype: {info['dtype']}")
+                start, end = info["data_offsets"]
+                arr = np.frombuffer(raw, dtype="<f4", count=(end - start) // 4, offset=base + start).copy()
+                return torch.from_numpy(arr.reshape(info["shape"])).to(device)
+
+        yield _Reader()
+    else:
+        with safe_open(str(path), framework=framework, device=device) as reader:
+            yield reader
+
+
+def write_safetensors(tensors, dest, metadata=None):
+    try:
+        from safetensors.torch import save_file
+    except ModuleNotFoundError:
+        header = {}
+        if metadata is not None:
+            header["__metadata__"] = {str(k): str(v) for k, v in metadata.items()}
+        chunks = []
+        offset = 0
+        for name, tensor in tensors.items():
+            if tensor.dtype != torch.float32:
+                raise ValueError("Fallback safetensors writer only supports FP32")
+            buf = np.ascontiguousarray(tensor.detach().cpu().numpy(), dtype="<f4").tobytes()
+            header[name] = {"dtype": "F32", "shape": list(tensor.shape), "data_offsets": [offset, offset + len(buf)]}
+            chunks.append(buf)
+            offset += len(buf)
+        hbytes = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        pad = (-len(hbytes)) % 8
+        if pad:
+            hbytes += b" " * pad
+        with Path(dest).open("wb") as out:
+            out.write(struct.pack("<Q", len(hbytes)))
+            out.write(hbytes)
+            for buf in chunks:
+                out.write(buf)
+    else:
+        save_file(tensors, str(dest), metadata=metadata)
+
+
+def fields(ctx, word, ids, max_ctx=MAX_CTX):
+    return ([BOS] + [ids.get(c, 1) for c in ctx[-max_ctx:]], [ids.get(c, 1) for c in word])
 
 
 def dense(inputs, width, device):

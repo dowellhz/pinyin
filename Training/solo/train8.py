@@ -15,13 +15,12 @@ import tempfile
 
 import torch
 import torch.nn.functional as F
-from safetensors.torch import save_file
 
 from .model import BOS, LM, MAX_CTX, POS, Z
-from .modern_model import ModernLM
+from .modern_model import MODERN_MAX_CTX, ModernLM, ModernLMv2
 from .native import export
 from .recipe8 import stages
-from .training import dense, digest, fields, load_model, vocabulary
+from .training import dense, digest, fields, load_model, vocabulary, write_safetensors
 
 PROJECT = Path(__file__).resolve().parents[2]
 SMART = PROJECT / "Resources/Smart"
@@ -34,14 +33,14 @@ FORMAT = str.maketrans(",.?!:;", PUNCT[:-1])
 
 
 def save_weights(model, dest, vocab=VOCAB):
-    if model.size != "8m" or sum(t.numel() for t in model.parameters()) not in (7_905_280, 7_914_240):
+    if model.size != "8m" or sum(t.numel() for t in model.parameters()) not in (7_905_280, 7_914_240, 7_914_574, 9_978_958, 11_551_822):
         raise ValueError("Only the QingPin 8M network is supported")
     if dest.exists():
         raise FileExistsError(dest)
     tensors = {k: t.detach().cpu().contiguous() for k, t in model.named_parameters()}
     if any(t.dtype != torch.float32 or not torch.isfinite(t).all() for t in tensors.values()):
         raise ValueError("Training weights must be finite FP32")
-    save_file(tensors, str(dest), metadata={"qingpin_8m_vocab_sha256":digest(vocab)})
+    write_safetensors(tensors, str(dest), metadata={"qingpin_8m_vocab_sha256":digest(vocab)})
 
 
 def validate_folder(path):
@@ -131,7 +130,11 @@ def phrases(path, ids):
                         tokens.clear()
 
 
-def alternatives(path, ids):
+def context_window(model):
+    return MODERN_MAX_CTX if isinstance(model, (ModernLM, ModernLMv2)) else MAX_CTX
+
+
+def alternatives(path, ids, max_ctx=MODERN_MAX_CTX):
     with path.open(encoding="utf-8-sig") as stream:
         for i, line in enumerate(stream, 1):
             if not line.strip():
@@ -147,7 +150,7 @@ def alternatives(path, ids):
                     or row.get("target") not in words):
                 raise ValueError(f"Invalid ranking example on line {i}")
             label = words.index(row["target"])
-            yield [fields(ctx.translate(FORMAT), w, ids) for w in words], label
+            yield [fields(ctx.translate(FORMAT), w, ids, max_ctx=max_ctx) for w in words], label
 
 
 def batches(factory, count, seed):
@@ -181,9 +184,10 @@ def language_loss(model, samples, device):
 
 
 def ranking_loss(model, samples, device):
+    max_ctx = context_window(model)
     groups, labels = zip(*samples)
     flat = [item for g in groups for item in g]
-    scores = model.sparse_scores(*dense(flat, MAX_CTX+12, device))
+    scores = model.sparse_scores(*dense(flat, max_ctx+12, device))
     scale = torch.tensor([sum(len(w) for _, w in g) / len(g) for g in groups], device=device)
     parts = scores.split([len(g) for g in groups])
     padded = torch.nn.utils.rnn.pad_sequence(parts, batch_first=True, padding_value=-1e4)
@@ -196,9 +200,10 @@ def predict(model, context, choices):
     ids = vocabulary(VOCAB)
     if any(any(c not in ids for c in word) for word in choices):
         raise ValueError("Candidate outside the released vocabulary")
-    examples = [fields(context.translate(FORMAT), word, ids) for word in choices]
+    max_ctx = context_window(model)
+    examples = [fields(context.translate(FORMAT), word, ids, max_ctx=max_ctx) for word in choices]
     with torch.inference_mode():
-        scores = model.sparse_scores(*dense(examples, MAX_CTX+24, "cpu")).tolist()
+        scores = model.sparse_scores(*dense(examples, max_ctx+24, "cpu")).tolist()
     return sorted(zip(choices, scores, strict=True), key=lambda pair:-pair[1])
 
 
@@ -215,8 +220,9 @@ def fine_tune(a):
         raise ValueError("Expected a QingPin .safetensors file")
     model = (ModernLM("8m") if a.random_init else load_model(source, VOCAB)).to(device).train()
     ids = vocabulary(VOCAB)
+    max_ctx = context_window(model)
     corpus = batches(lambda:phrases(a.corpus, ids), a.batch, a.seed) if a.corpus else None
-    rank = batches(lambda:alternatives(a.rank, ids), a.batch, a.seed + 1) if a.rank else None
+    rank = batches(lambda:alternatives(a.rank, ids, max_ctx=max_ctx), a.batch, a.seed + 1) if a.rank else None
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, betas=(.9, .98), weight_decay=0.)
     a.out.mkdir(parents=True, exist_ok=False)
     for i in range(1, a.steps+1):

@@ -33,6 +33,7 @@ struct RepairProposal {
     EditKind kind;
     int lexCost;
     float qwertyBonus = 0.0f;
+    bool twoEdit = false;
 };
 
 struct Option {
@@ -234,15 +235,25 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
                                                   bool allowRepeatBypass = false,
                                                   size_t origChars = 0,
                                                   int *outOrigCost = nullptr,
-                                                  bool attestedTwoWhole = false) {
+                                                  bool attestedTwoWhole = false,
+                                                  bool hasLongCorrected = false,
+                                                  bool firstCorrected = false) {
     const size_t n = key.size();
     size_t lo = 0, hi = n;
+    size_t unparseMaxL = 0, unparseMinR = n;
+    bool wideDualGap = false;
     if (!parseable) {
-        const size_t maxL = 63 - size_t(__builtin_clzll(leftMask));
-        const size_t minR = size_t(__builtin_ctzll(rightMask));
-        if (minR > maxL + 13) return {};
-        lo = minR > 7 ? minR - 7 : 0;
-        hi = std::min(n, maxL + 6);
+        unparseMaxL = 63 - size_t(__builtin_clzll(leftMask));
+        unparseMinR = size_t(__builtin_ctzll(rightMask));
+        if (unparseMinR > unparseMaxL + 13) {
+            if (n < 6 || n > 48) return {};
+            wideDualGap = true;
+            lo = n;
+            hi = 0;
+        } else {
+            lo = unparseMinR > 7 ? unparseMinR - 7 : 0;
+            hi = std::min(n, unparseMaxL + 6);
+        }
     }
 
     bool hasRepeat = false;
@@ -250,7 +261,9 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
     const int origCost = parseable ? [literal fullPathCost:key.c_str() length:int(n)] : INT_MAX;
     if (outOrigCost) *outOrigCost = origCost;
     if (parseable && origCost < 680 && !(allowRepeatBypass && hasRepeat)) return {};
-    // On clean multi-word parseable sentences with strong per-char lexical support (<= 298/char),
+    if (parseable && !(allowRepeatBypass && hasRepeat) && origChars > 10 &&
+        origCost <= int(origChars) * (hasLongCorrected ? 265 : 285)) return {};
+    // On clean multi-word parseable sentences with strong per-char lexical support (<= 296/char),
     // skip the 700-neighbor keyboard scan and only check phonetic confusables!
     bool hasOrphanVowel = (n >= 4 && (key[0] == 'a' || key[0] == 'e' || key[0] == 'o'));
     for (size_t i = 1; i + 1 < n && !hasOrphanVowel; ++i) {
@@ -262,7 +275,8 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
                                (origChars == 3 && origCost <= 980) ||
                                (origChars == 4 && origCost <= 1140) ||
                                (origChars >= 5 && origCost <= int(origChars) * 268) ||
-                               (origChars >= 6 && origCost <= int(origChars) * 280));
+                               (origChars >= 6 && origCost <= int(origChars) * 280) ||
+                               (origChars > 10 && origCost <= int(origChars) * 296));
 
     struct RawRepair {
         Key spelling;
@@ -358,13 +372,15 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
         }), rawCands.end());
     }
 
-    std::vector<RepairProposal> phonetics, fallbackPhonetics, keyboards;
+    std::vector<RepairProposal> phonetics, fallbackPhonetics, twoStepPhonSeeds, keyboards;
     for (const auto &[cand, kind, qBonus] : rawCands) {
         const int cost = [literal fullPathCost:cand.c_str() length:int(cand.size())];
         if (cost == INT_MAX) continue;
         if (kind == EditKind::phonetic) {
-            if (parseable && origCost != INT_MAX && cost > origCost + (allowRepeatBypass ? 80 : 40)) {
-                if (!attestedTwoWhole && origChars >= 3 &&
+            twoStepPhonSeeds.push_back({cand, kind, cost, 0.0f});
+            const int maxPhonDelta = allowRepeatBypass ? 80 : ((origChars > 10 && !hasLongCorrected) ? -45 : 40);
+            if (parseable && origCost != INT_MAX && cost > origCost + maxPhonDelta) {
+                if (!attestedTwoWhole && origChars >= 3 && (origChars <= 10 || hasLongCorrected) &&
                     origCost >= int(origChars) * (origChars >= 5 ? 312 : 290) &&
                     cost <= origCost + (allowRepeatBypass ? 115 : 85)) {
                     fallbackPhonetics.push_back({cand, kind, cost, -0.25f});
@@ -394,9 +410,57 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
         std::sort(fallbackPhonetics.begin(), fallbackPhonetics.end(), rankByLex);
         phonetics.push_back(fallbackPhonetics.front());
     }
-    // Tier-2 fallback: dialectal initial confusables (n<->l, r<->l, f<->h, hu<->f) when no classic phonetic edit exists.
-    if (phonetics.empty() &&
-        (!parseable || (!attestedTwoWhole && origChars >= 2 && origCost >= int(origChars) * 305))) {
+    // Multi-site classic phonetic confusable recall (2 retroflex z/c/s<->zh/ch/sh or nasal -n<->-ng confusions in one phrase/sentence).
+    if (!twoStepPhonSeeds.empty() && n >= 4 && n <= 36 &&
+        (!parseable || (!attestedTwoWhole && origChars >= 2 && origCost >= int(origChars) * 288))) {
+        std::sort(twoStepPhonSeeds.begin(), twoStepPhonSeeds.end(), rankByLex);
+        const size_t seedLim = std::min<size_t>(twoStepPhonSeeds.size(), 4);
+        RepairProposal bestTwoPhon{{}, EditKind::phonetic, INT_MAX, -0.22f};
+        char b2[MaxInput + 2];
+        auto tryTwoPhon = [&](const char *s2, size_t len2) {
+            if (len2 < 3 || len2 > MaxInput || (len2 == n && !std::memcmp(s2, raw, n))) return;
+            if (!index.canParse(s2, len2)) return;
+            const int c2 = [literal fullPathCost:s2 length:int(len2)];
+            if (c2 == INT_MAX) return;
+            if (parseable && origCost != INT_MAX && c2 > origCost - (origChars <= 2 ? 235 : 170)) return;
+            if (!parseable && c2 > int(n) * 145) return;
+            if (c2 < bestTwoPhon.lexCost) {
+                Key k2(s2, len2);
+                for (const auto &ep : phonetics) if (ep.spelling == k2) return;
+                bestTwoPhon = {std::move(k2), EditKind::phonetic, c2, -0.22f};
+            }
+        };
+        for (size_t si = 0; si < seedLim; ++si) {
+            const Key &sp1 = twoStepPhonSeeds[si].spelling;
+            const char *s1 = sp1.c_str();
+            const size_t n1 = sp1.size();
+            for (size_t j = 0; j < n1; ++j) {
+                if (!isPhoneticInsertOrDelete(s1, n1, j, s1[j], false)) continue;
+                std::memcpy(b2, s1, j);
+                std::memcpy(b2 + j, s1 + j + 1, n1 - j - 1);
+                tryTwoPhon(b2, n1 - 1);
+            }
+            if (n1 + 1 <= MaxInput) {
+                for (size_t j = 0; j <= n1; ++j) {
+                    for (char c : {'h', 'g'}) {
+                        if (!isPhoneticInsertOrDelete(s1, n1, j, c, true)) continue;
+                        std::memcpy(b2, s1, j);
+                        b2[j] = c;
+                        std::memcpy(b2 + j + 1, s1 + j, n1 - j);
+                        tryTwoPhon(b2, n1 + 1);
+                    }
+                }
+            }
+        }
+        if (bestTwoPhon.lexCost != INT_MAX &&
+            (phonetics.empty() || bestTwoPhon.lexCost + 45 < phonetics.front().lexCost)) {
+            phonetics.push_back(std::move(bestTwoPhon));
+        }
+    }
+    // Tier-2 dialectal initial confusables (n<->l, r<->l, f<->h, hu<->f), active even when an unrelated +-h/+-g candidate exists.
+    if (phonetics.size() < 2 &&
+        (!parseable || (!attestedTwoWhole && origChars >= 2 &&
+                        origCost >= int(origChars) * (phonetics.empty() ? 305 : 315)))) {
         auto isPhonVowel = [](char c) {
             return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'v';
         };
@@ -453,6 +517,194 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
         }
         if (bestInit.lexCost != INT_MAX) phonetics.push_back(bestInit);
     }
+
+    // 1-Keyboard + 1-Phonetic dual slip chaining (e.g. zudao -> zidao -> zhidao, womrnchifang -> womenchifan):
+    // Only when !firstCorrected and all 1-edit keyboard repairs are severely fragmented, test 1 classic phonetic edit.
+    if (!parseable && !firstCorrected && !keyboards.empty() && n >= 4 && n <= 40) {
+        std::sort(keyboards.begin(), keyboards.end(), rankByLex);
+        if (keyboards.front().lexCost >= int(keyboards.front().spelling.size()) * 165) {
+            const size_t kSeedLim = std::min<size_t>(keyboards.size(), 2);
+            RepairProposal bestKbPhon{{}, EditKind::adjacent, INT_MAX, -0.22f, true};
+            char kpBuf[MaxInput + 2];
+            for (size_t ki = 0; ki < kSeedLim; ++ki) {
+                const Key &ks = keyboards[ki].spelling;
+                const char *ksRaw = ks.c_str();
+                const size_t kn = ks.size();
+                const int baseKCost = keyboards[ki].lexCost;
+                const EditKind kKind = keyboards[ki].kind;
+                const float kQb = keyboards[ki].qwertyBonus - 0.22f;
+                auto tryKbPhon = [&](const char *s2, size_t len2) {
+                    if (len2 < 3 || len2 > MaxInput || (len2 == n && !std::memcmp(s2, raw, n))) return;
+                    if (!index.canParse(s2, len2)) return;
+                    const int c2 = [literal fullPathCost:s2 length:int(len2)];
+                    if (c2 == INT_MAX || c2 + 280 > baseKCost || c2 > int(len2) * 126) return;
+                    const int penCost = c2 + 240;
+                    if (penCost < bestKbPhon.lexCost) bestKbPhon = {Key(s2, len2), kKind, penCost, kQb, true};
+                };
+                for (size_t j = 0; j < kn; ++j) {
+                    if (isPhoneticInsertOrDelete(ksRaw, kn, j, ksRaw[j], false)) {
+                        std::memcpy(kpBuf, ksRaw, j);
+                        std::memcpy(kpBuf + j, ksRaw + j + 1, kn - j - 1);
+                        tryKbPhon(kpBuf, kn - 1);
+                    }
+                    if ((ksRaw[j] == 'n' || ksRaw[j] == 'l') && j + 1 < kn &&
+                        (ksRaw[j + 1] == 'a' || ksRaw[j + 1] == 'e' || ksRaw[j + 1] == 'i' ||
+                         ksRaw[j + 1] == 'o' || ksRaw[j + 1] == 'u' || ksRaw[j + 1] == 'v')) {
+                        std::memcpy(kpBuf, ksRaw, kn);
+                        kpBuf[j] = (ksRaw[j] == 'n') ? 'l' : 'n';
+                        tryKbPhon(kpBuf, kn);
+                    }
+                }
+                if (kn + 1 <= MaxInput) {
+                    for (size_t j = 0; j <= kn; ++j) {
+                        for (char c : {'h', 'g'}) {
+                            if (isPhoneticInsertOrDelete(ksRaw, kn, j, c, true)) {
+                                std::memcpy(kpBuf, ksRaw, j);
+                                kpBuf[j] = c;
+                                std::memcpy(kpBuf + j + 1, ksRaw + j, kn - j);
+                                tryKbPhon(kpBuf, kn + 1);
+                            }
+                        }
+                    }
+                }
+            }
+            if (bestKbPhon.lexCost != INT_MAX) keyboards.push_back(std::move(bestKbPhon));
+        }
+    }
+
+    // Bidirectional-Anchor 2-Edit Solver: when !parseable, !firstCorrected, and NO 1-edit repair can parse the input
+    // (two separated keyboard/phonetic slips in one phrase/sentence, including wideDualGap), heal the
+    // left break around `unparseMaxL` first, then heal the remaining right break around `s1_minR .. s1_maxL`!
+    if (!parseable && !firstCorrected && phonetics.empty() && keyboards.empty() && (wideDualGap || (n >= 5 && n <= 48))) {
+        struct MidSeed {
+            Key s1;
+            EditKind kind1;
+            float qb1;
+            size_t maxL1;
+            size_t minR1;
+            int gain;
+        };
+        std::vector<MidSeed> mids;
+        mids.reserve(32);
+        const size_t w1Lo = (unparseMaxL > 4) ? (unparseMaxL - 4) : 0;
+        const size_t w1Hi = std::min(n, unparseMaxL + 2);
+        auto offerMid = [&](const char *b1, size_t len1, EditKind k1, float qb1) {
+            if (len1 < 4 || len1 > MaxInput) return;
+            uint64_t l1 = 0, r1 = 0;
+            index.reachMasks(b1, len1, l1, r1);
+            if ((l1 >> len1) & 1ULL) return;
+            const size_t mL1 = 63 - size_t(__builtin_clzll(l1));
+            const size_t mR1 = size_t(__builtin_ctzll(r1));
+            if (mL1 < unparseMaxL + 2 || mR1 > mL1 + 12) return;
+            const int gain = int(mL1) - int(mR1);
+            Key ks1(b1, len1);
+            for (const auto &ex : mids) if (ex.s1 == ks1) return;
+            mids.push_back({std::move(ks1), k1, qb1, mL1, mR1, gain});
+        };
+
+        char b1[MaxInput + 2];
+        for (size_t i = w1Lo; i < w1Hi; ++i) {
+            const bool phon = isPhoneticInsertOrDelete(raw, n, i, raw[i], false);
+            const bool rep = (i > 0 && raw[i] == raw[i - 1]) || (i + 1 < n && raw[i] == raw[i + 1]);
+            const bool ins = (i > 0 && isAdjacentKey(raw[i], raw[i - 1])) || (i + 1 < n && isAdjacentKey(raw[i], raw[i + 1]));
+            std::memcpy(b1, raw, i);
+            std::memcpy(b1 + i, raw + i + 1, n - i - 1);
+            offerMid(b1, n - 1, phon ? EditKind::phonetic : (rep ? EditKind::repeat : EditKind::insert), ins ? -0.05f : -0.18f);
+
+            if (i + 1 < n && raw[i] != raw[i + 1]) {
+                std::memcpy(b1, raw, n);
+                std::swap(b1[i], b1[i + 1]);
+                offerMid(b1, n, EditKind::swap, qwertySwapBonus(raw[i], raw[i + 1]));
+            }
+            std::memcpy(b1, raw, n);
+            for (const char *p = adjacentKeys(raw[i]); *p; ++p) {
+                b1[i] = *p;
+                offerMid(b1, n, EditKind::adjacent, qwertyAdjBonus(raw[i], *p));
+            }
+        }
+        if (n + 1 <= MaxInput) {
+            for (size_t i = w1Lo; i <= w1Hi; ++i) {
+                std::memcpy(b1, raw, i);
+                std::memcpy(b1 + i + 1, raw + i, n - i);
+                for (char c = 'a'; c <= 'z'; ++c) {
+                    const bool phon = isPhoneticInsertOrDelete(raw, n, i, c, true);
+                    b1[i] = c;
+                    offerMid(b1, n + 1, phon ? EditKind::phonetic : EditKind::omit, phon ? 0.0f : qwertyOmitBonus(c));
+                }
+            }
+        }
+
+        if (!mids.empty()) {
+            std::sort(mids.begin(), mids.end(), [](const MidSeed &a, const MidSeed &b) {
+                if (a.gain != b.gain) return a.gain > b.gain;
+                return a.qb1 > b.qb1;
+            });
+            if (mids.size() > 7) mids.resize(7);
+
+            std::vector<RawRepair> dualRaw;
+            dualRaw.reserve(48);
+            char b2[MaxInput + 2];
+            for (const auto &ms : mids) {
+                const char *s1 = ms.s1.c_str();
+                const size_t n1 = ms.s1.size();
+                const size_t w2Lo = std::max(unparseMaxL, (ms.minR1 > 5) ? (ms.minR1 - 5) : 0);
+                const size_t w2Hi = std::min(n1, ms.maxL1 + 3);
+                if (w2Lo >= w2Hi) continue;
+                auto rec2 = [&](const char *s2, size_t len2, EditKind k2, float qb2) {
+                    if (len2 < 4 || len2 > MaxInput || (len2 == n && !std::memcmp(s2, raw, n))) return;
+                    if (!index.canParse(s2, len2)) return;
+                    const EditKind combKind = (ms.kind1 == EditKind::phonetic && k2 == EditKind::phonetic)
+                                                  ? EditKind::phonetic
+                                                  : ((k2 == EditKind::omit || ms.kind1 == EditKind::omit) ? EditKind::omit : EditKind::adjacent);
+                    dualRaw.push_back({Key(s2, len2), combKind, 0.5f * (ms.qb1 + qb2) - 0.16f});
+                };
+                for (size_t j = w2Lo; j < w2Hi; ++j) {
+                    const bool phon = isPhoneticInsertOrDelete(s1, n1, j, s1[j], false);
+                    const bool rep = (j > 0 && s1[j] == s1[j - 1]) || (j + 1 < n1 && s1[j] == s1[j + 1]);
+                    std::memcpy(b2, s1, j);
+                    std::memcpy(b2 + j, s1 + j + 1, n1 - j - 1);
+                    rec2(b2, n1 - 1, phon ? EditKind::phonetic : (rep ? EditKind::repeat : EditKind::insert), -0.10f);
+
+                    if (j + 1 < n1 && s1[j] != s1[j + 1]) {
+                        std::memcpy(b2, s1, n1);
+                        std::swap(b2[j], b2[j + 1]);
+                        rec2(b2, n1, EditKind::swap, qwertySwapBonus(s1[j], s1[j + 1]));
+                    }
+                    std::memcpy(b2, s1, n1);
+                    for (const char *p = adjacentKeys(s1[j]); *p; ++p) {
+                        b2[j] = *p;
+                        rec2(b2, n1, EditKind::adjacent, qwertyAdjBonus(s1[j], *p));
+                    }
+                }
+                if (n1 + 1 <= MaxInput) {
+                    for (size_t j = w2Lo; j <= w2Hi; ++j) {
+                        std::memcpy(b2, s1, j);
+                        std::memcpy(b2 + j + 1, s1 + j, n1 - j);
+                        for (char c = 'a'; c <= 'z'; ++c) {
+                            const bool phon = isPhoneticInsertOrDelete(s1, n1, j, c, true);
+                            b2[j] = c;
+                            rec2(b2, n1 + 1, phon ? EditKind::phonetic : EditKind::omit, phon ? 0.0f : qwertyOmitBonus(c));
+                        }
+                    }
+                }
+            }
+            if (!dualRaw.empty()) {
+                std::sort(dualRaw.begin(), dualRaw.end(), [](const RawRepair &a, const RawRepair &b) {
+                    return a.spelling != b.spelling ? a.spelling < b.spelling : a.qBonus > b.qBonus;
+                });
+                dualRaw.erase(std::unique(dualRaw.begin(), dualRaw.end(), [](const RawRepair &a, const RawRepair &b) {
+                    return a.spelling == b.spelling;
+                }), dualRaw.end());
+                for (const auto &[cand, kind, qb] : dualRaw) {
+                    const int cost = [literal fullPathCost:cand.c_str() length:int(cand.size())];
+                    if (cost == INT_MAX || cost > int(cand.size()) * 112) continue;
+                    if (kind == EditKind::phonetic) phonetics.push_back({cand, kind, cost, qb, true});
+                    else keyboards.push_back({cand, kind, cost, qb, true});
+                }
+            }
+        }
+    }
+
     if (phonetics.empty() && keyboards.empty()) return {};
     std::sort(phonetics.begin(), phonetics.end(), rankByLex);
     std::sort(keyboards.begin(), keyboards.end(), rankByLex);
@@ -474,7 +726,7 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
         std::sort(result.begin(), result.end(), rankByLex);
         if (result.size() > 6) result.resize(6);
     } else {
-        const size_t np = std::min<size_t>(phonetics.size(), 2);
+        const size_t np = std::min<size_t>(phonetics.size(), 3);
         const size_t nk = std::min<size_t>(keyboards.size(), 3);
         result.reserve(np + nk);
         result.insert(result.end(), phonetics.begin(), phonetics.begin() + np);
@@ -529,7 +781,7 @@ inline void bigramAbbrevProposals(const qp_readings::Transitions &table, const P
                                   const Readings &index, unichar begin, Append add) {
     const int n = int(parts.size());
     if (n < 2 || n > int(maxParts)) return;
-    constexpr int kBeam0 = 56, kBeam = 22, kBreadth = 56, kOut = 3;
+    constexpr int kBeam0 = 84, kBeam = 28, kBreadth = 104, kOut = 4;
     struct BPath { int cost; unichar text[maxParts]; };
     BPath paths[2][kBeam0]{};
     int live = 1;
@@ -1131,12 +1383,12 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     const bool interiorShortAscii = full && !first.rawLetters && hasAccidentalInteriorAscii(first.text);
     const bool hasLongCorrected = allowEdits && (!full || (first.text.length > 10 && first.text.length <= 16)) &&
                                   hasLongCorrectedCandidate(items, input.length);
-    const NSUInteger maxFirstLen = hasLongCorrected ? 16 : 10;
+    const NSUInteger maxFirstLen = 16;
     if (full && !first.rawLetters && !interiorShortAscii && (!han(first.text) || first.text.length > maxFirstLen)) return base;
 
     const Key key = input.UTF8String;
     const size_t n = key.size();
-    if (n < 3 || n > (hasLongCorrected ? 48u : 42u)) return base;
+    if (n < 3 || n > 54u) return base;
     const auto &index = channel.index;
     uint64_t leftMask = 0, rightMask = 0;
     index.reachMasks(key.c_str(), n, leftMask, rightMask);
@@ -1158,7 +1410,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     }
 
     auto paths = (!parseable && (!first.corrected || (hasVowel && hasDigraph)) && n <= 38)
-                     ? segments(key, index, hasVowel, 4)
+                     ? segments(key, index, hasVowel, 5)
                      : std::vector<Path>{};
 
     bool wholeShortMixed = false;
@@ -1248,6 +1500,15 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                         false, 1, 0, INT_MAX, exactMixed ? std::max(0.75f, topPathSylRatio) : 0.0f);
             }
         }
+        if (!hasVowel && n >= 4 && n <= 8 && first.composedInitials) {
+            NSUInteger pj = 0;
+            for (NSString *pw in [literal pureInitialPhrasesForInput:input limit:4]) {
+                if ((!original || pw.length == original.length) && index.matches(pw, key, true)) {
+                    pushOpt(pw, Source::direct, 0.35 - .22 * std::log1p(double(pj)), false, 1, 0, INT_MAX, 0.0f);
+                    ++pj;
+                }
+            }
+        }
         if (hasTrailingPrefixVowel) {
             static const char *kSufA[] = {"n", "ng", nullptr};
             static const char *kSufE[] = {"n", "ng", nullptr};
@@ -1266,32 +1527,47 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                 }
             }
         }
+    } else if (full && first.corrected && !hasRepeat) {
+        const int litCost = [literal fullPathCost:key.c_str() length:int(n)];
+        int litAdded = 0;
+        for (Candidate *c in items) {
+            if (c.corrected || c.personalName || c.composedInitials || c.consumed != input.length ||
+                c.text.length < 3 || c.text.length > 16 || !han(c.text))
+                continue;
+            if (litCost >= int(c.text.length) * 335 || !index.matches(c.text, key, false)) continue;
+            pushOpt(c.text, Source::direct, 1.35 - 0.35 * double(litAdded), false, 1, 0, litCost, 1.0f);
+            if (++litAdded >= 2) break;
+        }
     }
 
-    bool hasAnyEditProposal = false;
+    bool hasAnyEditProposal = false, hasAny1EditProposal = false;
     if (allowEdits && !cancelled()) {
         const bool repeatBypass = parseable && hasRepeat && !(lastCh == 'a' || lastCh == 'o' || lastCh == 'e');
         const bool attestedTwoWhole = parseable && !context.length && original && original.length == 2 &&
                                       !first.sentencePrefixLength;
         auto proposals = proposeRepairs(key, index, literal, parseable, leftMask, rightMask,
                                         repeatBypass, original ? original.length : 0, &parseOrigCost,
-                                        attestedTwoWhole);
+                                        attestedTwoWhole, hasLongCorrected, first.corrected);
         hasAnyEditProposal = !proposals.empty();
+        for (const auto &pr : proposals) {
+            if (!pr.twoEdit) { hasAny1EditProposal = true; break; }
+        }
         const int bestPropLex = proposals.empty() ? 0 : proposals.front().lexCost;
         for (size_t idx = 0; idx < proposals.size() && options.size() < 22; ++idx) {
             if (cancelled()) return base;
             const auto &prop = proposals[idx];
             const bool isPhon = (prop.kind == EditKind::phonetic);
             const uint8_t eBit = uint8_t(1u << unsigned(prop.kind));
-            if (!parseable && prop.kind != EditKind::omit) hasStrongEditKind = true;
+            if (!parseable && !prop.twoEdit && prop.kind != EditKind::omit) hasStrongEditKind = true;
             // Mild lexical-plausibility decay for lower-ranked spelling proposals so rare multi-char parses
             // don't outscore strong 1-edit lexical words purely on unigram LM log-prob!
             const double lexLag = (!parseable && prop.lexCost > bestPropLex + 80)
                                       ? std::min(0.45, 0.0009 * double(prop.lexCost - bestPropLex - 80))
                                       : 0.0;
-            const double ev = repairEvidence(prop.kind, parseable) - lexLag + 0.55 * double(prop.qwertyBonus);
+            const double ev = repairEvidence(prop.kind, parseable) - lexLag + 0.55 * double(prop.qwertyBonus) -
+                              (prop.twoEdit ? 0.35 : 0.0);
             const NSUInteger perProp = parseable ? 3 : (idx < 2 ? 5 : 3);
-            const NSUInteger maxCandLen = (!parseable || hasLongCorrected || (original && original.length > 10)) ? 16 : 10;
+            const NSUInteger maxCandLen = 16;
             NSString *query = @(prop.spelling.c_str());
             NSArray<Candidate *> *looked = [literal lookup:query];
             NSMutableOrderedSet<NSString *> *propWords =
@@ -1316,25 +1592,31 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                     pushOpt(s, Source::edit, ev - .65 * std::log1p(double(j)), isPhon, 2, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
                 ++j;
             }
-            if (!parseable && idx == 0 && query.length >= 10) {
+            if (((!parseable && idx == 0 && query.length >= 10) ||
+                 (parseable && isPhon && idx < 2 && query.length >= 8 &&
+                  (hasRepeat || first.corrected || !original || parseOrigCost >= int(original.length) * 305)))) {
                 int altAdded = 0;
-                for (NSString *alt in [literal sentenceAlternatives:query]) {
-                    if (altAdded >= 2) break;
+                const int altCap = (!parseable || idx > 0) ? 2 : 3;
+                for (NSString *alt in [literal sentenceAlternatives:query excessCosts:nil pairs:(localModel ? localModel.pairs : nil)]) {
+                    if (altAdded >= altCap) break;
                     if ([propWords containsObject:alt]) continue;
-                    if (alt.length >= 4 && alt.length <= maxCandLen && han(alt) &&
+                    const NSUInteger minAltLen = !parseable ? 4 : 3;
+                    if (alt.length >= minAltLen && alt.length <= maxCandLen && han(alt) &&
                         index.matches(alt, prop.spelling, false)) {
-                        pushOpt(alt, Source::edit, ev - .35 - .35 * double(altAdded), isPhon, 2, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
+                        const double altPen = !parseable ? (.35 + .35 * double(altAdded)) : (.28 + .32 * double(altAdded));
+                        pushOpt(alt, Source::edit, ev - altPen, isPhon, 2, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
                         ++altAdded;
                     }
                 }
             }
             const bool skipCleanLongBigram = parseable && !hasRepeat && original && original.length >= 5 &&
                                              parseOrigCost <= int(original.length) * 270;
-            if (!skipCleanLongBigram && idx < 2 && localModel && localModel.pairs && options.size() < 22) {
-                NSArray<NSString *> *sounds = [literal syllables:query];
+            if (!skipCleanLongBigram && idx < 2 && localModel && localModel.pairs && options.size() < 26) {
+                uint64_t repCompMask = 0;
+                NSArray<NSString *> *sounds = [literal syllables:query compoundWords:&repCompMask];
                 const int m = int(sounds.count);
-                if (m >= 3 && m <= 10) {
-                    qp_readings::Letters parts[10];
+                if (m >= 3 && m <= 16) {
+                    qp_readings::Letters parts[16];
                     bool okLetters = true;
                     for (int si = 0; si < m; ++si) {
                         if (!qp_readings::letters(literal, localModel, sounds[si], parts[si])) {
@@ -1343,8 +1625,49 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                         }
                     }
                     if (okLetters) {
+                        qp_readings::Transitions repTrans(localModel.pairs);
+                        // Anchored unprotected single-site & final-character homophone refinement on top repair
+                        if ((!parseable || isPhon) && idx == 0 && propWords.count > 0 && propWords.firstObject.length == NSUInteger(m)) {
+                            unichar baseChars[16];
+                            [propWords.firstObject getCharacters:baseChars range:NSMakeRange(0, m)];
+                            struct HomCand { int delta; unichar text[16]; };
+                            std::vector<HomCand> homs;
+                            homs.reserve(8);
+                            for (int pos = 0; pos < m; ++pos) {
+                                if ((repCompMask & (1ULL << pos)) && pos + 1 < m) continue;
+                                const unichar prev = pos ? baseChars[pos - 1] : ctxLast;
+                                const unichar next = (pos + 1 < m) ? baseChars[pos + 1] : 0;
+                                const int baseBi = repTrans.cost(prev, baseChars[pos]) + (next ? repTrans.cost(baseChars[pos], next) : 0);
+                                const int lim = std::min(parts[pos].count, (pos + 1 == m) ? 14 : 16);
+                                int bestD = -65;
+                                unichar bestCh = 0;
+                                for (int r = 0; r < lim; ++r) {
+                                    const unichar alt = parts[pos].chars[r];
+                                    if (alt == baseChars[pos]) continue;
+                                    const int bi = repTrans.cost(prev, alt) + (next ? repTrans.cost(alt, next) : 0);
+                                    const int d = bi - baseBi;
+                                    if (d < bestD) { bestD = d; bestCh = alt; }
+                                }
+                                if (bestCh) {
+                                    HomCand hc{bestD, {}};
+                                    std::memcpy(hc.text, baseChars, size_t(m) * sizeof(unichar));
+                                    hc.text[pos] = bestCh;
+                                    homs.push_back(hc);
+                                }
+                            }
+                            std::sort(homs.begin(), homs.end(), [](const HomCand &a, const HomCand &b) {
+                                return a.delta < b.delta;
+                            });
+                            for (const auto &hc : homs) {
+                                NSString *hs = [NSString stringWithCharacters:hc.text length:m];
+                                if (![propWords containsObject:hs] && acceptable(hs) && index.matches(hs, prop.spelling, false)) {
+                                    pushOpt(hs, Source::edit, ev - .40, isPhon, 4, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
+                                    break;
+                                }
+                            }
+                        }
                         int bAdded = 0;
-                        qp_readings::prefixes(qp_readings::Transitions(localModel.pairs), parts, m, ctxLast,
+                        qp_readings::prefixes(repTrans, parts, m, ctxLast,
                                               [&](const unichar *chars) {
                             if (bAdded >= 2) return;
                             NSString *bs = [NSString stringWithCharacters:chars length:m];
@@ -1387,8 +1710,20 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     if (!paths.empty() && localModel && localModel.pairs) {
         const double beamBase = hasStrongEditKind ? 0.65 : 0.85;
         qp_readings::Transitions table(localModel.pairs);
-        for (const auto &p : paths) {
+        for (size_t pi = 0; pi < paths.size(); ++pi) {
+            const auto &p = paths[pi];
             const float sr = pathFullSylRatio(p.second);
+            if (pi < 3 && p.second.size() >= 4 && p.second.size() <= 14) {
+                NSMutableArray<NSString *> *nsParts = [NSMutableArray arrayWithCapacity:p.second.size()];
+                for (const auto &pt : p.second) [nsParts addObject:@(pt.c_str())];
+                int pRank = 0;
+                for (NSString *phr in [literal mixedPhraseCandidatesForParts:nsParts contextLast:ctxLast pairs:localModel.pairs]) {
+                    if (acceptable(phr) && index.matches(phr, key, true)) {
+                        pushOpt(phr, Source::beam, 0.55 * p.first + beamBase + 0.14 - 0.06 * double(pRank), false, 8, 0, INT_MAX, sr);
+                        ++pRank;
+                    }
+                }
+            }
             bigramAbbrevProposals(table, p.second, index, ctxLast, [&](NSString *s, int rankIdx) {
                 pushOpt(s, Source::beam, 0.55 * p.first + beamBase - 0.06 * double(rankIdx), false, 8, 0, INT_MAX, sr);
             });
@@ -1407,7 +1742,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     NSMutableOrderedSet<NSString *> *words = [NSMutableOrderedSet orderedSet];
     if (original) [words addObject:original];
     for (const auto &item : options) {
-        if (words.count >= 26) break;
+        if (words.count >= 40) break;
         [words addObject:item.text];
     }
     if (hasAnyEditProposal && rawOrig && ![words containsObject:rawOrig])
@@ -1457,7 +1792,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     }
     if (refLen == 8 && !paths.empty()) refLen = paths.front().second.size();
     const double minClamp = parseable ? 3 : 2;
-    const NSUInteger maxScaleLen = (hasLongCorrected && refLen > 10) ? 12 : 8;
+    const NSUInteger maxScaleLen = ((!parseable || hasLongCorrected || parseOrigCost >= int(refLen) * 305) && refLen > 10) ? 12 : 8;
     const double scale = std::pow(double(std::clamp<NSUInteger>(refLen, NSUInteger(minClamp), maxScaleLen)), .80);
 
     const bool strongCleanLex = parseable && !hasRepeat && (key[0] != 'a' && key[0] != 'e' && key[0] != 'o') &&
@@ -1507,7 +1842,8 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
             if (kind == Source::beam) evidence -= 1.35;
         }
         if (parseable && !hasRepeat && original && (eBit & (1u << unsigned(EditKind::omit))) &&
-            s.length > original.length && parseOrigCost < int(original.length) * 360) {
+            s.length > original.length &&
+            parseOrigCost < (original.length == 2 ? 1150 : int(original.length) * 360)) {
             return;
         }
         if (!parseable && hasStrongEditKind && bestEditScore >= -5.20 && kind == Source::beam && s.length > refLen) {
@@ -1595,7 +1931,13 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
 
     auto computeThresh = [&](NSString *cand, Source candSrc, float candComb) -> double {
         double thresh = wholeShortMixed ? 2.40 : 2.0;
-        if (!hasAnyEditProposal && (candSrc == Source::direct || candSrc == Source::beam) &&
+        if (context.length > 0 && parseable && !hasRepeat) {
+            thresh += (original && original.length > 10) ? 2.80 : 1.55;
+        } else if (!context.length && parseable && !hasRepeat && !first.corrected &&
+                   original && original.length > 10 && !hasLongCorrected) {
+            thresh += 1.20;
+        }
+        if (!hasAny1EditProposal && (candSrc == Source::direct || candSrc == Source::beam) &&
             cand && (!original || cand.length == original.length)) {
             if (leadingAbbrevMixed && candComb >= -4.25f) thresh = 1.35;
             else if (stitchedPureMixed && candComb >= -4.05f) thresh = 1.48;
@@ -1606,15 +1948,28 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     double topNetMargin = -INFINITY;
     NSString *winner = nil;
     Source winnerSource = Source::direct;
+    const bool hasPairs = (localModel && localModel.pairs != nil);
+    float origBiAvg = -7.5f, origBiWorst = -10.5f;
+    std::vector<float> mcBiAvg(merged.size(), -7.5f), mcBiWorst(merged.size(), -10.5f);
+    if (hasPairs) {
+        qp_readings::Transitions trans(localModel.pairs);
+        if (original) trans.scoreWord(original, ctxLast, origBiAvg, origBiWorst);
+        for (size_t i = 0; i < merged.size(); ++i)
+            trans.scoreWord(merged[i].text, ctxLast, mcBiAvg[i], mcBiWorst[i]);
+    }
 
     for (size_t i = 0; i < merged.size(); ++i) {
         const auto &mc = merged[i];
         float bestOtherComb = origSp.comb;
+        float bestOtherBiAvg = origBiAvg;
+        float bestOtherBiWorst = origBiWorst;
         for (size_t j = 0; j < merged.size(); ++j) {
             if (j == i) continue;
             if (mc.isPhon && mc.bestQwertyBonus >= -0.10f && merged[j].isPhon && merged[j].bestQwertyBonus < -0.20f)
                 continue;
             if (merged[j].sp.comb > bestOtherComb) bestOtherComb = merged[j].sp.comb;
+            if (mcBiAvg[j] > bestOtherBiAvg) bestOtherBiAvg = mcBiAvg[j];
+            if (mcBiWorst[j] > bestOtherBiWorst) bestOtherBiWorst = mcBiWorst[j];
         }
         const double thresh = computeThresh(mc.text, mc.bestSource, mc.sp.comb);
         const bool exactMixed = hasVowel && !parseable && index.matches(mc.text, key, true);
@@ -1654,19 +2009,37 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         feat[27] = first.corrected ? 1.0f : 0.0f;
         feat[28] = std::clamp(mc.bestQwertyBonus * 3.0f, -1.5f, 1.5f);
         feat[29] = std::clamp(mc.mixedCompDelta * 2.0f, -2.0f, 2.0f);
+        feat[30] = hasPairs ? std::clamp((mcBiAvg[i] - bestOtherBiAvg) * 0.55f, -4.0f, 4.0f) : 0.0f;
+        feat[31] = hasPairs ? std::clamp((mcBiWorst[i] - bestOtherBiWorst) * 0.35f, -4.0f, 4.0f) : 0.0f;
+        feat[32] = std::clamp((float(refLen) - 4.0f) / 6.0f, -0.5f, 2.0f);
+        feat[33] = (parseable && original && original.length > 0 && parseOrigCost < INT_MAX)
+                       ? std::clamp((float(parseOrigCost) / float(original.length) - 275.0f) / 60.0f, -2.5f, 2.5f)
+                       : 1.25f;
+        feat[34] = (hasPairs && original && original.length >= 2)
+                       ? std::clamp((-origBiWorst - 9.0f) * 0.25f, -2.5f, 2.5f)
+                       : 0.0f;
+        feat[35] = (hasPairs && original && original.length >= 2)
+                       ? std::clamp((mcBiWorst[i] - origBiWorst) * 0.25f, -2.5f, 2.5f)
+                       : 0.0f;
+        feat[36] = (parseable && !hasRepeat && breaksProtectedCompound(mc.text)) ? 1.0f : 0.0f;
+        feat[37] = (context.length > 0) ? 1.0f : ((original && original.length >= 5) ? -1.0f : 0.0f);
 
+        const bool cleanInteriorBigrams = !context.length && parseable && !hasRepeat && !first.corrected &&
+                                          original && original.length >= 3 && original.length <= 5 &&
+                                          mc.editMask != 0 && hasPairs && origBiWorst >= -7.55f &&
+                                          (mcBiWorst[i] - origBiWorst) < 1.65f;
         float residual = qp_variant_mlp::evalResidual(feat);
         if (first.corrected && !exactMixed) {
             residual = 0.0f;
         } else if (parseable && !hasRepeat && residual > 0.0f &&
                    (mc.bestQwertyBonus < -0.20f ||
                     (mc.bestLexCost < INT_MAX && parseOrigCost < INT_MAX && mc.bestLexCost > parseOrigCost + 40) ||
-                    (original && original.length <= 4 && !(mc.editMask & 1)))) {
+                    (original && original.length <= 4 && !(mc.editMask & 1)) ||
+                    cleanInteriorBigrams)) {
             residual = 0.0f;
-        } else if (parseable && !hasRepeat && original && original.length >= 6 && residual > 0.0f) {
-            residual = (original.length >= 8) ? 0.0f : (0.35f * residual);
         }
-        const double netMargin = (mc.bestBaseGain - thresh) + double(residual);
+        const double extraCleanGuard = cleanInteriorBigrams ? 0.95 : 0.0;
+        const double netMargin = (mc.bestBaseGain - thresh - extraCleanGuard) + double(residual);
         if (netMargin > topNetMargin) {
             topNetMargin = netMargin;
             winner = mc.text;

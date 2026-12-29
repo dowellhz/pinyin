@@ -9,7 +9,7 @@ struct CandidateTree {
     using Index = int64_t;
     using Id = Index;
     using Vec = std::vector<Index>;
-    static constexpr size_t maxNodes = 384;
+    static constexpr size_t maxNodes = 544;
     static constexpr Id tokEos = 3, tokSep = 12288, tokKeyA = 12289, tokApos = 12315;
 
     Vec nodes{2}, parents{-1}, positions{0}, choices, steps, lengths;
@@ -35,7 +35,7 @@ struct CandidateTree {
 
         Id maxWord = 0;
         for (NSString *w in words) maxWord = std::max(maxWord, Id(w.length));
-        if (!batch || batch > 40 || !maxWord || maxWord > 24) return false;
+        if (!batch || batch > 48 || !maxWord || maxWord > 24) return false;
         width = includeEos ? (maxWord + 1) : maxWord;
 
         for (NSUInteger j = ctx.length > cap ? ctx.length - cap : 0; j < ctx.length; j++) {
@@ -92,7 +92,7 @@ struct CandidateTree {
 
     // Extend a non-EOS equal-width packed tree with one more full-width reading (for ReadingSearch).
     bool addPrefix(const Id *word, size_t limit) {
-        if (eosScored || !batch || batch >= 32 || width < 2 || nodes.size() >= limit) return false;
+        if (eosScored || !batch || batch >= 44 || width < 2 || nodes.size() >= limit) return false;
         Id shared = 0, match = 0;
         for (Id i = 0; i < batch; ++i) {
             Id j = 0;

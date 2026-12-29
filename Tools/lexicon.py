@@ -212,6 +212,9 @@ def build(output, local, imports):
     combine('软件 系统 应用 版本', '更新 升级 设置 信息 管理 测试')
     combine('查看 自动 关闭 手动 立即', '更新 同步 下载 备份')
     combine('检查', '更新 版本 网络 连接')
+    combine('这是 那是 到底 究竟', '怎么回事 什么意思 什么情况 为什么')
+    combine('不好意思 没关系 没问题', '打扰了 麻烦了 谢谢你 辛苦了')
+    combine('我 你 我们 大家', '不知道 不清楚 没问题 不好意思 来不及')
 
     # Domain entries are full-spelling only. Keep them out of the short
     # candidate lists and use their verified readings before guessing locally.
@@ -278,6 +281,20 @@ def build(output, local, imports):
     for marker, source in (('{', 'surnames'), ('|', 'given')):
         for word, parts, order in read_tsv(ROOT / ('Data/' + source + '.tsv')):
             rows[(marker + ''.join(parts), word)] = (order, 0)
+    # Dedicated pure-initials phrase namespace ('@'), queried strictly when input has no vowels (!hasVowel),
+    # so multi-word pure-initial recall never collides with full-pinyin decoding or 1-edit keyboard repairs.
+    initials_path = ROOT / 'Data/initials.tsv'
+    if initials_path.is_file():
+        pure_init = defaultdict(dict)
+        for word, parts, weight in read_tsv(initials_path):
+            if 3 <= len(parts) <= 8:
+                ikey = ''.join(p[0] for p in parts)
+                if not any(ch in 'aeiouv' for ch in ikey):
+                    icost = max(200, 2000 - round(100 * math.log1p(weight)) - 110 * (len(parts) - 1))
+                    pure_init[ikey][word] = min(pure_init[ikey].get(word, 65535), icost)
+        for ikey, words_map in pure_init.items():
+            for word, icost in sorted(words_map.items(), key=lambda x: x[1])[:10]:
+                rows[('@' + ikey, word)] = (icost, 0)
     ordered = sorted((key, cost, word, mask) for (key, word), (cost, mask) in rows.items())
     with output.open('wb') as f:
         f.write(struct.pack('<4sI', b'QPY1', len(ordered)))

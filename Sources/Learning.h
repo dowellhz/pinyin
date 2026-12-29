@@ -14,6 +14,8 @@ typedef NS_ENUM(NSInteger, WordPreference) {
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input;
 - (void)record:(NSDictionary<NSString *,NSString *> *)entries;
 - (NSArray<NSString *> *)frequentPhrases;
+// Active 2..6-char learned/pinned pure-Chinese phrases mapped as code -> @[word, @(cost)] (nil when paused/empty).
+- (NSDictionary<NSString *, NSArray *> *)activePhraseEntries;
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input
                    application:(NSString *)app previous:(NSString *)previous;
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input

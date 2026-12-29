@@ -2,9 +2,9 @@
 from collections import Counter,defaultdict
 import gzip
 import random
+from .common import *
 from scale_data import (documents,exclusions,OUT as OLD_SCALE,OLD,NOISE,CUT,PERSONAL,CLEAN,
                         SRC,CHAT,SHA,CONVERT,pinyin,pools)
-from .common import *
 
 
 def cid(ctx,k):

@@ -197,12 +197,15 @@ static NSArray<Candidate *> *placeCandidate(NSArray<Candidate *> *list, NSString
 struct ExtraReading {
     NSString *text=nil;
     bool promote=false;
+    bool allowPersonalOverride=false;
     NSArray<Candidate *> *apply(NSArray<Candidate *> *list, NSUInteger consumed) const {
         Candidate *first=list.firstObject;
-        if (!text || !first || first.personalName || first.corrected || first.customWord ||
+        if (!text || !first || (first.personalName && !allowPersonalOverride) || first.corrected || first.customWord ||
             [first.text isEqual:text]) return list;
         NSUInteger slot=promote ? 0 : 1;
-        while (slot<list.count && list[slot].personalName) ++slot;
+        if (!allowPersonalOverride) {
+            while (slot<list.count && list[slot].personalName) ++slot;
+        }
         return placeCandidate(list,text,consumed,slot);
     }
 };
@@ -306,8 +309,23 @@ static NSArray<Candidate *> *rankTails(LocalRank *model, NSString *context,
 
 // Compare complete readings in one batch, including alternatives that
 // change earlier words or cross the last boundary of the cheapest path.
+#ifdef QP_NATIVE_ONLY
+static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *model, NSString *context,
+                                                     NSString *key, NSUInteger length,
+                                                     const qp_variant::Channel *channel,
+                                                     NSMutableOrderedSet<NSString *> *existingPool,
+                                                     uint64_t *outLongMask, uint64_t *outCompMask,
+                                                     size_t beamWidth = 9,
+                                                     NSDictionary<NSString *, NSArray *> *learnedPhrases = nil);
+#endif
 static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSString *context,
-                                           NSString *key, NSArray<Candidate *> *list) {
+                                           NSString *key, NSArray<Candidate *> *list
+#ifdef QP_NATIVE_ONLY
+                                           , const qp_variant::Channel *channel = nullptr,
+                                           NSDictionary<NSString *, NSArray *> *learnedPhrases = nil,
+                                           BOOL *strongContext = nullptr
+#endif
+                                           ) {
     Candidate *first=list.firstObject;
     NSUInteger length=first.text.length;
     if (length<3) return rankTails(model,context,key,list);
@@ -317,8 +335,8 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
 #endif
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithObject:first.text];
     // Bound attention work on long sentences even when the graph can fit more.
-    const NSUInteger maxPool = 28;
-    const NSUInteger baseBudget = 144;
+    const NSUInteger maxPool = (length >= 5) ? 32 : 28;
+    const NSUInteger baseBudget = (length >= 5) ? 200 : 144;
     NSUInteger budget=(baseBudget-MIN(context.length,64u)/2)-MIN(length-1, baseBudget/2);
     // The network only stores a shared prefix once. Charge each additional
     // branch for new nodes, excluding the last token, which is only scored.
@@ -352,18 +370,196 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
                 addReading(c.text,0,!context.length && c.shortFullWord && length>=5);
         }
     }
-    for (NSString *s in [engine sentenceAlternatives:key excessCosts:costs])
+#ifdef QP_NATIVE_ONLY
+    NSData *pairsForLattice = model ? model.pairs : nil;
+#else
+    NSData *pairsForLattice = nil;
+#endif
+    for (NSString *s in [engine sentenceAlternatives:key excessCosts:costs pairs:pairsForLattice])
         addReading(s,0,!context.length && length>=5);
-    if (pool.count<=tailCount && (!model.pairs || length<=4)) return rankTails(model,context,key,list);
+#ifdef QP_NATIVE_ONLY
+    struct LearnedSpanMatch { NSUInteger start; NSUInteger len; NSString *word; int cost; };
+    std::vector<LearnedSpanMatch> learnedMatches;
+    if (learnedPhrases.count > 0 && length >= 3 && length <= 16) {
+        NSArray<NSString *> *sylList = [engine syllables:key];
+        if (sylList.count == length) {
+            NSArray<NSString *> *seedPool = [pool.array subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)3, pool.count))];
+            for (NSUInteger s = 0; s + 2 <= length; ++s) {
+                const NSUInteger maxE = MIN(length, s + 6);
+                for (NSUInteger e = s + 2; e <= maxE; ++e) {
+                    if (s == 0 && e == length) continue;
+                    NSString *subCode = [[sylList subarrayWithRange:NSMakeRange(s, e - s)] componentsJoinedByString:@""];
+                    NSArray *entry = learnedPhrases[subCode];
+                    if (!entry || entry.count < 2) continue;
+                    NSString *lw = entry[0];
+                    if (lw.length != e - s || !han(lw)) continue;
+                    int lcost = [entry[1] intValue];
+                    learnedMatches.push_back({s, e - s, lw, lcost});
+                    for (NSString *baseStr in seedPool) {
+                        if (baseStr.length != length) continue;
+                        NSString *spliced = [baseStr stringByReplacingCharactersInRange:NSMakeRange(s, e - s) withString:lw];
+                        if (pool.count < maxPool + 4 && han(spliced) && ![pool containsObject:spliced]) {
+                            [pool addObject:spliced];
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
+    if (pool.count<=tailCount && (!model.pairs || length<=4)
+#ifdef QP_NATIVE_ONLY
+        && learnedMatches.empty()
+#endif
+        ) return rankTails(model,context,key,list);
     ExtraReading extra;
+#ifdef QP_NATIVE_ONLY
+    extra.allowPersonalOverride = !learnedMatches.empty();
+    auto learnedPerCharBonus = [](int lcost) -> double {
+        if (lcost <= 160) return 3.60;
+        return 2.60 + 0.003 * double(std::clamp(400 - lcost, 0, 200));
+    };
+    auto matchLearnedBonus = [&](NSString *cand) -> double {
+        if (cand.length != length || learnedMatches.empty()) return 0.0;
+        double bonus = 0.0;
+        for (const auto &lm : learnedMatches) {
+            if ([[cand substringWithRange:NSMakeRange(lm.start, lm.len)] isEqualToString:lm.word]) {
+                bonus += (learnedPerCharBonus(lm.cost) * double(lm.len)) / double(length);
+            }
+        }
+        return bonus;
+    };
+#endif
     NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,first,pool.array,extra);
     if (scores.count!=pool.count) return pool.count<=tailCount ? rankTails(model,context,key,list) : list;
+#ifdef QP_NATIVE_ONLY
+    if (!learnedMatches.empty()) {
+        NSMutableArray<NSNumber *> *adjScores = [scores mutableCopy];
+        for (NSUInteger pi = 0; pi < pool.count; ++pi) {
+            const double bonus = matchLearnedBonus(pool[pi]);
+            if (bonus > 0.0) adjScores[pi] = @(adjScores[pi].doubleValue + bonus);
+        }
+        scores = adjScores;
+    }
+#endif
     NSUInteger best=bestIndex(scores);
+#ifdef QP_NATIVE_ONLY
+    BOOL novelHasLearned = NO;
+    NSMutableArray<NSString *> *latticeAlts = nil;
+    const double latticeFloor = (length >= 8) ? (context.length ? -4.05 : -3.82)
+                                              : (context.length ? -4.75 : -4.25);
+    if (length >= 6 && length <= 16 && channel && model.network && !model.network->joint &&
+        scores[best].doubleValue < latticeFloor &&
+        (!model.network->prefix || !model.network->prefix->abandoned.load(std::memory_order_relaxed))) {
+        uint64_t longMask = 0, compMask = 0;
+        NSArray<NSString *> *novels = runNeuralWordLatticeBeam(engine, model, context, key, length, channel, pool,
+                                                               &longMask, &compMask, 9, learnedPhrases);
+        if (novels.count > 0) {
+            const BOOL useEos = qp_native::v1EosBeta() > 0.0;
+            NSArray<NSNumber *> *nScores = [model scores:novels context:context key:nil includeEos:useEos];
+            if (nScores.count == novels.count && !learnedMatches.empty()) {
+                NSMutableArray<NSNumber *> *adjN = [nScores mutableCopy];
+                for (NSUInteger ni = 0; ni < novels.count; ++ni) {
+                    const double bonus = matchLearnedBonus(novels[ni]);
+                    if (bonus > 0.0) adjN[ni] = @(adjN[ni].doubleValue + bonus);
+                }
+                nScores = adjN;
+            }
+            if (nScores.count == novels.count) {
+                NSUInteger nb = bestIndex(nScores);
+                NSString *novel = novels[nb];
+                const double nVal = nScores[nb].doubleValue;
+                const double refBest = extra.promote ? (scores[best].doubleValue + 1.5 / double(length))
+                                                     : scores[best].doubleValue;
+                double breakPen = 0.0;
+                int diffsAfter0 = 0;
+                for (NSUInteger j = 0; j < length; ++j) {
+                    if ([novel characterAtIndex:j] == [first.text characterAtIndex:j]) continue;
+                    if (j > 0) ++diffsAfter0;
+                    if ((longMask >> j) & 1ULL) breakPen = std::max(breakPen, 4.5);
+                }
+                if (!context.length && [novel characterAtIndex:0] != [first.text characterAtIndex:0]) {
+                    breakPen += (diffsAfter0 == 0 || (compMask & 1ULL)) ? 1.70 : 0.95;
+                }
+                const double reqLead = (context.length ? 1.25 : 1.05) + breakPen;
+                if ((nVal - refBest) * double(length) >= reqLead) {
+                    extra.text = novel;
+                    extra.promote = true;
+                    novelHasLearned = matchLearnedBonus(novel) > 0.0;
+                }
+                latticeAlts = [NSMutableArray arrayWithCapacity:3];
+                const double topRef = std::max(scores[best].doubleValue, nVal);
+                for (NSUInteger ni = 0; ni < novels.count && latticeAlts.count < 3; ++ni) {
+                    if (extra.promote && [novels[ni] isEqual:extra.text]) continue;
+                    if ((topRef - nScores[ni].doubleValue) * double(length) <= 5.2) {
+                        [latticeAlts addObject:novels[ni]];
+                    }
+                }
+            }
+        }
+    } else if (length == 5 && channel && model.network && !model.network->joint &&
+               scores[best].doubleValue < (context.length ? -5.35 : -4.80) &&
+               (!model.network->prefix || !model.network->prefix->abandoned.load(std::memory_order_relaxed))) {
+        uint64_t longMask = 0, compMask = 0;
+        NSArray<NSString *> *sounds = [engine syllables:key longWords:&longMask compoundWords:&compMask];
+        if (sounds.count == length) {
+            qp_variant::Parts fullParts;
+            fullParts.reserve(length);
+            bool allLegal = true;
+            for (NSString *sy in sounds) {
+                qp_variant::Key sk = sy.UTF8String ?: "";
+                if (sk.empty() || !channel->index.tokens.count(sk)) { allLegal = false; break; }
+                fullParts.push_back(std::move(sk));
+            }
+            if (allLegal) {
+                qp_variant::Search rescue;
+                if (rescue.run(fullParts, channel->index, *model.network, context ?: @"", 7)) {
+                    NSMutableArray<NSString *> *novels = [NSMutableArray arrayWithCapacity:2];
+                    qp_variant::Path rPath{0.0, fullParts};
+                    rescue.emit(rPath, channel->index, [&](NSString *w, double /*avg*/, double /*cost*/) {
+                        if (novels.count < 2 && w.length == length && ![pool containsObject:w])
+                            [novels addObject:w];
+                    });
+                    if (novels.count > 0) {
+                        const BOOL useEos = qp_native::v1EosBeta() > 0.0;
+                        NSArray<NSNumber *> *nScores = [model scores:novels context:context key:nil includeEos:useEos];
+                        if (nScores.count == novels.count) {
+                            NSUInteger nb = bestIndex(nScores);
+                            NSString *novel = novels[nb];
+                            const double nVal = nScores[nb].doubleValue;
+                            const double refBest = extra.promote ? (scores[best].doubleValue + 1.5 / double(length))
+                                                                 : scores[best].doubleValue;
+                            double breakPen = 0.0;
+                            int diffsAfter0 = 0;
+                            for (NSUInteger j = 0; j < length; ++j) {
+                                if ([novel characterAtIndex:j] == [first.text characterAtIndex:j]) continue;
+                                if (j > 0) ++diffsAfter0;
+                                if ((longMask >> j) & 1ULL) breakPen = std::max(breakPen, 4.5);
+                            }
+                            if (!context.length && [novel characterAtIndex:0] != [first.text characterAtIndex:0]) {
+                                breakPen += (diffsAfter0 == 0 || (compMask & 1ULL)) ? 1.85 : 1.10;
+                            }
+                            const double reqLead = (context.length ? 1.75 : 1.45) + breakPen;
+                            if ((nVal - refBest) * double(length) >= reqLead) {
+                                extra.text = novel;
+                                extra.promote = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
     double lead=(scores[best].doubleValue-scores[0].doubleValue)*length;
+    BOOL bestHasLearned = NO;
+#ifdef QP_NATIVE_ONLY
+    bestHasLearned = matchLearnedBonus(pool[best]) > 0.0;
+#endif
     // A text-only model can replace a reliable phrase with unrelated
     // homophones. Charge the winning path for losing dictionary evidence.
     double margin=best<tailCount ? 0.2*(length-first.sentencePrefixLength) : 1.0;
-    if (!context.length && length<=4) {
+    if (!context.length && !bestHasLearned && length<=4) {
         if (!first.sentencePrefixLength) {
             margin = 0.85;
         } else if (best>=tailCount && [shortWholeSet containsObject:pool[best]]) {
@@ -382,7 +578,7 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
     // Preserve the final dictionary compound when an unfamiliar phrase
     // would change only its last character to a speculative split.
     const BOOL usedJointSentence = isJoint && (context.length > 0 || length >= 7);
-    if (promote && !context.length && best>=tailCount && length-first.sentencePrefixLength>=2 &&
+    if (promote && !bestHasLearned && !context.length && best>=tailCount && length-first.sentencePrefixLength>=2 &&
         pool[best].length==length &&
         scores[best].doubleValue < (usedJointSentence ? -2.2 : -6.0) &&
         [pool[best] hasPrefix:[first.text substringToIndex:length-1]]) {
@@ -412,6 +608,14 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
         }
     }
     if (promote) list=placeCandidate(list,pool[best],key.length,0);
+#ifdef QP_NATIVE_ONLY
+    if (promote && bestHasLearned && !novelHasLearned) {
+        extra.promote = false;
+    }
+    if (strongContext && ((promote && bestHasLearned) || (extra.promote && novelHasLearned))) {
+        *strongContext = YES;
+    }
+#endif
 
     // Surface up to three other segmentations from the same inference.
     // Preserve both the promoted result and the original first choice.
@@ -436,10 +640,307 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
         [ranked insertObject:item atIndex:MIN(slot,ranked.count)];
         ++slot;
     }
+#ifdef QP_NATIVE_ONLY
+    for (NSString *latAlt in latticeAlts) {
+        BOOL shown = NO;
+        for (Candidate *item in ranked) {
+            if ([item.text isEqual:latAlt]) { shown = YES; break; }
+        }
+        if (shown) continue;
+        Candidate *item = [Candidate new];
+        item.text = latAlt;
+        item.consumed = key.length;
+        [ranked insertObject:item atIndex:MIN(slot, ranked.count)];
+        ++slot;
+        if (slot >= 5) break;
+    }
+#endif
     return extra.apply(ranked,key.length);
 }
 
 #ifdef QP_NATIVE_ONLY
+// Synchronous Word-Lattice + 8M Neural KV-Cached Beam Search for 6..16-char long sentences:
+// Explores multi-character dictionary/short.qps word spans (including cross-syllable splits like fangan -> 方案)
+// and single-character homophones jointly left-to-right in ONE shared CandidateTree pass, overcoming multi-site
+// homophone & static-frequency pruning errors that never entered the static 32-candidate pool.
+static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *model, NSString *context,
+                                                     NSString *key, NSUInteger length,
+                                                     const qp_variant::Channel *channel,
+                                                     NSMutableOrderedSet<NSString *> *existingPool,
+                                                     uint64_t *outLongMask, uint64_t *outCompMask,
+                                                     size_t beamWidth,
+                                                     NSDictionary<NSString *, NSArray *> *learnedPhrases) {
+    if (!engine || !model || !model.network || !channel || length < 5 || length > 16) return @[];
+    qp_native::Model &net = *model.network;
+    auto cancelled = [&]() { return net.prefix && net.prefix->abandoned.load(std::memory_order_relaxed); };
+    if (cancelled()) return @[];
+
+    NSArray<NSString *> *sounds = nil;
+    QPWordSpan spans[192];
+    int spanCount = [engine wordSpansForInput:key
+                                     longMask:outLongMask
+                                     compMask:outCompMask
+                                    syllables:&sounds
+                                        spans:spans
+                                     maxSpans:192];
+    if (sounds.count != length) return @[];
+
+    const int baseSpanCount = spanCount;
+    if (learnedPhrases.count > 0) {
+        for (NSUInteger s = 0; s + 2 <= length && spanCount < 192; ++s) {
+            const NSUInteger maxE = MIN(length, s + 6);
+            for (NSUInteger e = s + 2; e <= maxE && spanCount < 192; ++e) {
+                if (s == 0 && e == length) continue;
+                NSString *subCode = [[sounds subarrayWithRange:NSMakeRange(s, e - s)] componentsJoinedByString:@""];
+                NSArray *entry = learnedPhrases[subCode];
+                if (!entry || entry.count < 2) continue;
+                NSString *lw = entry[0];
+                const NSUInteger wLen = e - s;
+                if (lw.length != wLen || !han(lw)) continue;
+                uint16_t lcost = (uint16_t)std::clamp([entry[1] intValue], 120, 600);
+                QPWordSpan &dst = spans[spanCount++];
+                dst.startSyl = (uint8_t)s;
+                dst.sylLen = (uint8_t)wLen;
+                dst.cost = lcost;
+                std::memset(dst.chars, 0, sizeof(dst.chars));
+                [lw getCharacters:dst.chars range:NSMakeRange(0, wLen)];
+                const uint64_t clearBits = ((1ULL << wLen) - 1ULL) << s;
+                if (outLongMask) *outLongMask &= ~clearBits;
+                if (outCompMask) *outCompMask &= ~clearBits;
+            }
+        }
+    }
+
+    qp_variant::Parts fullParts;
+    fullParts.reserve(length);
+    for (NSString *sy in sounds) {
+        qp_variant::Key sk = sy.UTF8String ?: "";
+        if (sk.empty() || !channel->index.tokens.count(sk)) return @[];
+        fullParts.push_back(std::move(sk));
+    }
+
+    // Group word spans by startSyl + precompute per-character lexical cohesion bonus
+    std::vector<int> spansAt[16];
+    float spanCharBonus[192] = {0.0f};
+    for (int si = 0; si < spanCount; ++si) {
+        const QPWordSpan &sp = spans[si];
+        if (sp.startSyl >= length || sp.sylLen < 2 || sp.startSyl + sp.sylLen > length) continue;
+        bool validTokens = true;
+        for (uint8_t k = 0; k < sp.sylLen; ++k) {
+            if (net.ids[sp.chars[k]] < 4) { validTokens = false; break; }
+        }
+        if (!validTokens) continue;
+        spansAt[sp.startSyl].push_back(si);
+        if (si >= baseSpanCount) {
+            spanCharBonus[si] = (sp.cost <= 160) ? 2.60f : 1.95f;
+        } else {
+            float strength = std::clamp((960.0f - float(sp.cost)) / 660.0f, 0.08f, 0.96f);
+            float totBonus = strength * (0.40f + 0.16f * float(sp.sylLen - 1));
+            spanCharBonus[si] = totBonus / float(sp.sylLen);
+        }
+    }
+
+    // Initialize context prefix tree & reuse net.prefix KV cache!
+    CandidateTree tree;
+    tree.nodes = {2};
+    tree.parents = {-1};
+    tree.positions = {0};
+    const NSUInteger cLen = context.length;
+    const NSUInteger startJ = (cLen > net.contextLimit) ? (cLen - net.contextLimit) : 0;
+    for (NSUInteger j = startJ; j < cLen; ++j) {
+        tree.parents.push_back(CandidateTree::Id(tree.nodes.size()) - 1);
+        tree.positions.push_back(CandidateTree::Id(tree.nodes.size()));
+        tree.nodes.push_back(net.ids[[context characterAtIndex:j]]);
+    }
+    const size_t prefCount = tree.nodes.size();
+    const size_t kBeam = std::clamp<size_t>(beamWidth, 4, 10);
+    const size_t maxTreeNodes = prefCount + length * (kBeam + 2) + 8;
+    if (maxTreeNodes > CandidateTree::maxNodes) return @[];
+
+    std::array<qp_native::Halves, qp_native::maxLayers> beamKV;
+    net.temp.reserve(maxTreeNodes, net.d, net.f);
+    size_t shared = (!cLen && channel->index.rootKV[0].size() >= net.kvStride)
+                        ? 0
+                        : (net.prefix ? net.prefix->shared(tree) : 0);
+    if (!cLen && !shared) {
+        // Fast copy precomputed <bos> root KV from channel->index.rootKV when uncontextualized & net.prefix differs
+        for (size_t l = 0; l < net.numLayers; ++l) {
+            beamKV[l].resize(net.kvStride * maxTreeNodes);
+            if (channel->index.rootKV[l].size() >= net.kvStride) {
+                std::copy_n(channel->index.rootKV[l].begin(), net.kvStride, beamKV[l].begin());
+                shared = 1;
+            }
+        }
+        if (shared == 1 && !net.update(tree, 0, &beamKV)) return @[];
+    } else {
+        if (shared) {
+            std::copy_n(net.prefix->hidden.begin(), shared * net.d, net.temp.attention.begin());
+            for (size_t l = 0; l < net.numLayers; ++l) {
+                beamKV[l].resize(net.kvStride * maxTreeNodes);
+                const size_t avail = std::min(net.prefix->kv[l].size(), net.kvStride * shared);
+                std::copy_n(net.prefix->kv[l].begin(), avail, beamKV[l].begin());
+            }
+        }
+        if (shared < prefCount) {
+            if (!net.update(tree, shared, &beamKV)) return @[];
+        }
+    }
+
+    struct LatticeHyp {
+        float score = 0.0f;
+        uint16_t parentNode = 0;
+        uint8_t remWord = 0;
+        uint8_t spanIdx = 0;
+        uint8_t spanOff = 0;
+        uint16_t tokIds[16]{};
+        unichar chars[16]{};
+    };
+
+    std::vector<LatticeHyp> kept(1);
+    kept[0].parentNode = uint16_t(prefCount - 1);
+
+    for (size_t t = 0; t < length; ++t) {
+        if (cancelled()) return @[];
+        // Advance Transformer 1 step for tokens emitted at t - 1 (deduplicating identical (parentNode, tok) nodes)
+        if (t > 0) {
+            const size_t oldNodes = tree.nodes.size();
+            for (auto &h : kept) {
+                const CandidateTree::Id tok = CandidateTree::Id(h.tokIds[t - 1]);
+                const CandidateTree::Id par = CandidateTree::Id(h.parentNode);
+                size_t found = SIZE_MAX;
+                for (size_t k = oldNodes; k < tree.nodes.size(); ++k) {
+                    if (tree.parents[k] == par && tree.nodes[k] == tok) { found = k; break; }
+                }
+                if (found == SIZE_MAX) {
+                    if (tree.nodes.size() + 1 >= maxTreeNodes) break;
+                    found = tree.nodes.size();
+                    tree.nodes.push_back(tok);
+                    tree.parents.push_back(par);
+                    tree.positions.push_back(tree.positions[size_t(par)] + 1);
+                }
+                h.parentNode = uint16_t(found);
+            }
+            if (tree.nodes.size() > oldNodes) {
+                if (!net.update(tree, oldNodes, &beamKV)) return @[];
+            }
+        }
+
+        const bool useRootScores = (t == 0 && prefCount == 1);
+        const auto &allowedChars = channel->index.tokens.at(fullParts[t]);
+        const size_t charLim = std::min<size_t>(allowedChars.size(), (t == 0) ? 16 : 12);
+
+        std::vector<LatticeHyp> nextCands;
+        nextCands.reserve(kept.size() * (charLim + spansAt[t].size()));
+
+        for (const auto &h : kept) {
+            const size_t nodeIdx = size_t(h.parentNode);
+            if (h.remWord > 0) {
+                // Forced continuation inside a committed multi-character dictionary word span!
+                const QPWordSpan &sp = spans[h.spanIdx];
+                const unichar ch = sp.chars[h.spanOff];
+                const uint16_t tok = uint16_t(net.ids[ch]);
+                const float tokSc = useRootScores ? channel->index.rootScores[tok] : net.tokenScore(nodeIdx, tok);
+                if (std::isfinite(tokSc)) {
+                    LatticeHyp nh = h;
+                    nh.score += tokSc + spanCharBonus[h.spanIdx];
+                    nh.tokIds[t] = tok;
+                    nh.chars[t] = ch;
+                    nh.remWord = uint8_t(h.remWord - 1);
+                    nh.spanOff = uint8_t(h.spanOff + 1);
+                    nextCands.push_back(nh);
+                }
+            } else {
+                // 1. Multi-character word spans starting at word boundary `t`
+                for (int si : spansAt[t]) {
+                    const QPWordSpan &sp = spans[si];
+                    const unichar ch0 = sp.chars[0];
+                    const uint16_t tok0 = uint16_t(net.ids[ch0]);
+                    const float tokSc = useRootScores ? channel->index.rootScores[tok0] : net.tokenScore(nodeIdx, tok0);
+                    if (!std::isfinite(tokSc)) continue;
+                    LatticeHyp nh = h;
+                    nh.score += tokSc + spanCharBonus[si];
+                    nh.tokIds[t] = tok0;
+                    nh.chars[t] = ch0;
+                    nh.remWord = uint8_t(sp.sylLen - 1);
+                    nh.spanIdx = uint8_t(si);
+                    nh.spanOff = 1;
+                    nextCands.push_back(nh);
+                }
+                // 2. Single-character unigram transitions at syllable `t`
+                for (size_t ci = 0; ci < charLim; ++ci) {
+                    const uint16_t tok = allowedChars[ci];
+                    const unichar ch = channel->index.chars[tok];
+                    if (!ch) continue;
+                    const float tokSc = useRootScores ? channel->index.rootScores[tok] : net.tokenScore(nodeIdx, tok);
+                    if (!std::isfinite(tokSc)) continue;
+                    LatticeHyp nh = h;
+                    nh.score += tokSc - 0.07f;
+                    nh.tokIds[t] = tok;
+                    nh.chars[t] = ch;
+                    nh.remWord = 0;
+                    nextCands.push_back(nh);
+                }
+            }
+        }
+        if (nextCands.empty()) return @[];
+
+        std::sort(nextCands.begin(), nextCands.end(), [](const LatticeHyp &a, const LatticeHyp &b) {
+            return a.score > b.score;
+        });
+
+        const size_t effCap = (t == 0) ? 12 : kBeam;
+        std::vector<LatticeHyp> pruned;
+        pruned.reserve(effCap);
+        auto isDupHyp = [&](const LatticeHyp &cand) {
+            for (const auto &ex : pruned) {
+                if (!std::memcmp(ex.chars, cand.chars, (t + 1) * sizeof(unichar))) {
+                    if (ex.remWord == 0 && cand.remWord == 0) return true;
+                    if (ex.remWord == cand.remWord && ex.spanIdx == cand.spanIdx) return true;
+                }
+            }
+            return false;
+        };
+
+        size_t wordCommitted = 0, freeBoundary = 0;
+        const bool isLastStep = (t + 1 == length);
+        for (const auto &cand : nextCands) {
+            if (isLastStep && cand.remWord != 0) continue;
+            if (isDupHyp(cand)) continue;
+            if (pruned.size() + 2 >= effCap && !isLastStep) {
+                // Reserve diversity so active multi-char word commitments and free word boundaries never starve each other
+                if (cand.remWord == 0 && wordCommitted < 3) {
+                    bool hasMoreWords = false;
+                    for (const auto &rem : nextCands) if (rem.remWord > 0 && rem.score >= cand.score - 1.4f) { hasMoreWords = true; break; }
+                    if (hasMoreWords) continue;
+                }
+                if (cand.remWord > 0 && freeBoundary < 2) {
+                    bool hasMoreFree = false;
+                    for (const auto &rem : nextCands) if (rem.remWord == 0 && rem.score >= cand.score - 1.4f) { hasMoreFree = true; break; }
+                    if (hasMoreFree) continue;
+                }
+            }
+            pruned.push_back(cand);
+            if (cand.remWord > 0) ++wordCommitted;
+            else ++freeBoundary;
+            if (pruned.size() >= effCap) break;
+        }
+        if (pruned.empty()) return @[];
+        kept = std::move(pruned);
+    }
+
+    NSMutableArray<NSString *> *novels = [NSMutableArray arrayWithCapacity:4];
+    for (const auto &h : kept) {
+        if (h.remWord != 0) continue;
+        if (double(h.score) / double(length) < -6.8) break;
+        NSString *w = [NSString stringWithCharacters:h.chars length:length];
+        if (w.length == length && han(w) && ![existingPool containsObject:w] && ![novels containsObject:w]) {
+            [novels addObject:w];
+            if (novels.count >= 4) break;
+        }
+    }
+    return novels;
+}
+
 static int phoneticTwoCharEditCount(const qp_variant::Channel *channel, NSString *key, NSString *word) {
     if (!channel || !key || !word || word.length != 2) return 0;
     const std::string raw = key.UTF8String;
@@ -533,17 +1034,30 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
     auto candLexCost = [&](NSString *w, NSUInteger litRank) -> float {
         NSNumber *dc = costMap[w];
         if (dc) return (litRank == 0 && firstModalTail) ? std::min(dc.floatValue, float(viterbiCost)) : dc.floatValue;
-        if (litRank == 0 && firstModalTail) return float(viterbiCost);
-        return std::max(1060.f, float(viterbiCost)) + 35.f * float(litRank);
+        if (litRank == 0 && (firstModalTail || viterbiCost <= 800))
+            return firstModalTail ? float(viterbiCost) : std::max(1060.f, float(viterbiCost));
+        return std::max(1265.f, float(viterbiCost) + 195.f) + 35.f * float(litRank);
     };
 
     if (!first.corrected) {
         if (litChoices.count < 2 || litChoices.firstObject != first) return list;
+        if (!first.sentencePrefixLength) {
+            NSMutableDictionary<NSString *, NSNumber *> *qpsScores = [NSMutableDictionary dictionaryWithCapacity:8];
+            [engine twoCharShortExactScores:key into:qpsScores];
+            // When the leading 2-char word is already dialogue-calibrated in short.qps, preserve its exact rank;
+            // only invoke 8M neural tie-breaking when out[0] came solely from words.bin without short.qps backing!
+            if (qpsScores[first.text] != nil) return list;
+            BOOL anyQpsOther = NO;
+            for (NSUInteger j = 1; j < litChoices.count; ++j) {
+                if (qpsScores[litChoices[j].text] != nil) { anyQpsOther = YES; break; }
+            }
+            if (!anyQpsOther) return list;
+        }
         const float c0 = candLexCost(first.text, 0);
         float minOther = 1e9f;
         for (NSUInteger j = 1; j < litChoices.count; ++j)
             minOther = std::min(minOther, candLexCost(litChoices[j].text, j));
-        if (!first.sentencePrefixLength && c0 <= 620.f && minOther >= c0 + 165.f) return list;
+        if (!first.sentencePrefixLength && c0 <= 880.f && minOther >= c0 + 90.f) return list;
     }
 
     qp_native::Floats vComb, vCAvg, vEos;
@@ -569,10 +1083,12 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
         const size_t bsi = litOffset + bestLit;
         const float litScore = 0.50f * vCAvg[bsi] + 0.50f * vComb[bsi];
         const BOOL attestedLit = costMap[litChoices[bestLit].text] != nil;
+        const float litCost = candLexCost(litChoices[bestLit].text, bestLit);
+        const BOOL strongAttestedLit = attestedLit && litCost <= 1245.f;
         const int phonEdits = phoneticTwoCharEditCount(channel, key, first.text);
         if (phonEdits > 0) {
-            const float litMargin = (phonEdits >= 2) ? 1.85f : 0.35f;
-            const float litFloor = (phonEdits >= 2) ? -6.15f : -5.65f;
+            const float litMargin = (phonEdits >= 2) ? 1.85f : (strongAttestedLit ? 0.68f : 0.35f);
+            const float litFloor = (phonEdits >= 2) ? -6.15f : (strongAttestedLit ? -5.95f : -5.65f);
             if ((attestedLit && litScore >= litFloor && litScore >= corrScore - litMargin) ||
                 (litScore >= -5.00f && litScore >= corrScore + 0.05f)) {
                 Candidate *winner = litChoices[bestLit];
@@ -588,7 +1104,9 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
         NSArray<NSNumber *> *c1Arr = [model scores:@[[litWord substringToIndex:1]] context:@"" key:nil includeEos:NO];
         const float c1Sc = c1Arr.count ? c1Arr.firstObject.floatValue : -7.5f;
         const float c2GivenC1 = 2.0f * vCAvg[bsi] - c1Sc;
-        if ((attestedLit && litScore >= -6.95f && litScore >= corrScore - 3.30f) ||
+        if ((strongAttestedLit && litScore >= -7.35f && litScore >= corrScore - 3.90f) ||
+            (attestedLit && litScore >= -6.95f && litScore >= corrScore - 3.30f) ||
+            (c2GivenC1 >= -6.30f && litScore >= -5.95f && litScore >= corrScore - 2.35f) ||
             (c2GivenC1 >= -7.85f && litScore >= corrScore - 1.55f) ||
             (litScore >= -5.40f && litScore >= corrScore - 0.95f)) {
             Candidate *winner = litChoices[bestLit];
@@ -602,7 +1120,8 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
     }
 
     const float c0 = candLexCost(first.text, 0);
-    float minLead = (!first.sentencePrefixLength && c0 < 780.f) ? 0.24f : 0.18f;
+    float minLead = !first.sentencePrefixLength ? ((c0 < 920.f) ? 0.42f : 0.26f)
+                                                : ((viterbiCost <= 730) ? 0.34f : 0.18f);
     if (bestLit > 0 && [@"吗呢吧啊嘛啦呀哇哦噢呗耶么咯" containsString:[first.text substringFromIndex:1]] &&
         [litChoices[bestLit].text characterAtIndex:1] != [first.text characterAtIndex:1]) {
         minLead = std::max(minLead, 0.60f);
@@ -621,7 +1140,10 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
     return list;
 }
 
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
+#include "T9SyllablePrior.h"
+#include "T9MlpWeights.hpp"
+
 static BOOL isT9Key(NSString *key) {
     if (!key.length || key.length > MaxInput * 2) return NO;
     BOOL hasDigit = NO;
@@ -640,18 +1162,151 @@ static BOOL isT9Key(NSString *key) {
     return hasDigit;
 }
 
-static NSArray<Candidate *> *rerankT9(LocalRank *model, NSString *context,
-                                      NSString *key, NSArray<Candidate *> *list, BOOL *strong) {
+static float t9PinyinChainPriorScore(NSString *pinyin) {
+    if (!pinyin.length) return 0.0f;
+    float score = 0.0f;
+    int prevId = -1;
+    int count = 0;
+    for (NSString *part in [pinyin componentsSeparatedByString:@" "]) {
+        if (!part.length || part.length > 6) continue;
+        int sid = t9PriorIdForSyllable(part.UTF8String);
+        if (sid >= 0) {
+            score -= 0.35f * float(count == 0 ? kT9SylStartCost[sid] : kT9SylUniCost[sid]);
+            if (prevId >= 0) score += 1.6f * float(t9SyllableBigramBonus(prevId, sid));
+            prevId = sid;
+            ++count;
+        } else {
+            prevId = -1;
+        }
+    }
+    return count > 0 ? score / float(count) : 0.0f;
+}
+
+#ifdef QP_NATIVE_ONLY
+static inline bool t9PatMatchesChar(char pat, char letter) {
+    static const char kMap[26] = {
+        '2','2','2','3','3','3','4','4','4','5','5','5','6','6','6',
+        '7','7','7','7','8','8','8','9','9','9','9'
+    };
+    if (letter < 'a' || letter > 'z') return false;
+    return (pat >= 'a' && pat <= 'z') ? (pat == letter) : (kMap[letter - 'a'] == pat);
+}
+
+static void t9TopSyllableChains(NSString *key, NSMutableArray<NSString *> *outChains, int maxChains) {
+    if (!key.length || maxChains <= 0) return;
+    char seq[32];
+    int n = 0;
+    uint64_t breaks = 0;
+    for (NSUInteger i = 0; i < key.length; ++i) {
+        unichar ch = [key characterAtIndex:i];
+        if ((ch >= '2' && ch <= '9') || (ch >= 'a' && ch <= 'z')) {
+            if (n >= 28) return;
+            seq[n++] = (char)ch;
+        } else if (ch == '\'' && n > 0) {
+            breaks |= (1ULL << n);
+        } else {
+            return;
+        }
+    }
+    if (n < 4 || n > 28) return;
+    if (n < 64) breaks &= ~(1ULL << n);
+
+    static uint8_t sSylLen[T9PriorSyllCount];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (int s = 0; s < T9PriorSyllCount; ++s) sSylLen[s] = (uint8_t)strlen(kT9PriorSylls[s]);
+    });
+
+    constexpr int kBeam = 6, kMaxSyl = 10;
+    struct Node {
+        int cost;
+        uint8_t count;
+        int16_t sids[kMaxSyl];
+    };
+    Node dp[29][kBeam];
+    int dpCnt[29] = {0};
+    dp[0][0] = {0, 0, {}};
+    dpCnt[0] = 1;
+
+    for (int pos = 0; pos < n; ++pos) {
+        if (!dpCnt[pos]) continue;
+        for (int sid = 0; sid < T9PriorSyllCount; ++sid) {
+            const int slen = sSylLen[sid];
+            if (pos + slen > n) continue;
+            const char *py = kT9PriorSylls[sid];
+            if (slen == 1 && py[0] != 'a' && py[0] != 'e' && py[0] != 'o') continue;
+            bool ok = true;
+            for (int k = 0; k < slen; ++k) {
+                if (k > 0 && (breaks & (1ULL << (pos + k)))) { ok = false; break; }
+                if (!t9PatMatchesChar(seq[pos + k], py[k])) { ok = false; break; }
+            }
+            if (!ok) continue;
+            const int end = pos + slen;
+            if (end < n && (breaks & (1ULL << end)) == 0) {
+                // If an explicit break exists inside (pos, n], syllable boundaries need not match all breaks,
+                // EXCEPT every explicit break position MUST be a syllable boundary!
+            }
+            // Enforce that if an explicit break exists at `end`, that's valid; we already blocked breaks in (pos, end)!
+            const int uCost = int(pos == 0 ? kT9SylStartCost[sid] : kT9SylUniCost[sid]);
+            for (int bi = 0; bi < dpCnt[pos]; ++bi) {
+                const Node &cur = dp[pos][bi];
+                if (cur.count >= kMaxSyl) continue;
+                const int prevSid = cur.count > 0 ? cur.sids[cur.count - 1] : -1;
+                const int biBonus = prevSid >= 0 ? t9SyllableBigramBonus(prevSid, sid) : 0;
+                const int nextCost = cur.cost + uCost - 2 * biBonus + 24;
+                if (dpCnt[end] == kBeam && nextCost >= dp[end][kBeam - 1].cost) continue;
+                int slot = (dpCnt[end] < kBeam) ? dpCnt[end]++ : (kBeam - 1);
+                while (slot > 0 && dp[end][slot - 1].cost > nextCost) {
+                    dp[end][slot] = dp[end][slot - 1];
+                    --slot;
+                }
+                Node nxt = cur;
+                nxt.cost = nextCost;
+                nxt.sids[nxt.count++] = (int16_t)sid;
+                dp[end][slot] = nxt;
+            }
+        }
+    }
+
+    char buf[96];
+    for (int i = 0; i < dpCnt[n] && (int)outChains.count < maxChains; ++i) {
+        const Node &nd = dp[n][i];
+        if (nd.count < 2 || nd.count > kMaxSyl) continue;
+        int p = 0;
+        for (int k = 0; k < nd.count; ++k) {
+            if (k > 0) buf[p++] = ' ';
+            const char *s = kT9PriorSylls[nd.sids[k]];
+            int sl = sSylLen[nd.sids[k]];
+            memcpy(buf + p, s, (size_t)sl);
+            p += sl;
+        }
+        buf[p] = 0;
+        NSString *chain = [NSString stringWithUTF8String:buf];
+        if (chain.length && ![outChains containsObject:chain]) [outChains addObject:chain];
+    }
+}
+#endif
+
+static NSArray<Candidate *> *rerankT9(Engine *engine, LocalRank *model, NSString *context,
+                                      NSString *key, NSArray<Candidate *> *list, BOOL *strong
+#ifdef QP_NATIVE_ONLY
+                                      , const qp_variant::Channel *channel = nullptr
+#endif
+                                      ) {
     if (strong) *strong = NO;
-    if (list.count < 2) return list;
-    const BOOL topIsExact = !list.firstObject.composedInitials;
-    NSMutableArray<Candidate *> *pooled = [NSMutableArray arrayWithCapacity:14];
-    NSMutableArray<NSString *> *words = [NSMutableArray arrayWithCapacity:14];
-    NSUInteger budget = 112 - MIN(context.length, 64u) / 2;
-    for (Candidate *c in list) {
-        if (pooled.count >= 14) break;
-        if (c.consumed != key.length || !han(c.text) || c.text.length < 1 || c.text.length > 24) continue;
-        if (topIsExact && c.composedInitials) continue;
+    if (list.count < 1) return list;
+    const BOOL topIsExact = !list.firstObject.composedInitials && !list.firstObject.corrected;
+    constexpr NSUInteger kPoolCap = 26;
+    NSMutableArray<Candidate *> *pooled = [NSMutableArray arrayWithCapacity:kPoolCap];
+    NSMutableArray<NSString *> *words = [NSMutableArray arrayWithCapacity:kPoolCap];
+    NSMutableSet<NSString *> *seenText = [NSMutableSet setWithCapacity:32];
+    std::vector<bool> fromBigram;
+    fromBigram.reserve(kPoolCap);
+
+    NSUInteger budget = 188 - MIN(context.length, 64u) / 2;
+    auto tryAddCandidate = [&](Candidate *c, bool isBi) -> bool {
+        if (pooled.count >= kPoolCap || !c || !c.text.length || [seenText containsObject:c.text]) return false;
+        if (c.consumed != key.length || !han(c.text) || c.text.length < 1 || c.text.length > 24) return false;
         NSUInteger shared = 0;
         for (NSString *prior in words) {
             NSUInteger lim = MIN(c.text.length, prior.length);
@@ -660,53 +1315,271 @@ static NSArray<Candidate *> *rerankT9(LocalRank *model, NSString *context,
             shared = MAX(shared, i);
         }
         NSUInteger extra = (c.text.length > shared + 1) ? (c.text.length - 1 - shared) : 0;
-        if (pooled.count > 0 && extra > budget) continue;
+        if (pooled.count > 0 && extra > budget) return false;
         if (pooled.count > 0) budget -= extra;
         [pooled addObject:c];
         [words addObject:c.text];
+        [seenText addObject:c.text];
+        fromBigram.push_back(isBi);
+        return true;
+    };
+
+    // 1. Diversified exact full-syllable candidates across distinct T9 Pinyin readings (up to 15 slots)
+    NSMutableDictionary<NSString *, NSNumber *> *perPyCount = [NSMutableDictionary dictionaryWithCapacity:14];
+    for (Candidate *c in list) {
+        if (pooled.count >= 15) break;
+        if (c.composedInitials || c.corrected || c.consumed != key.length) continue;
+        NSString *pk = c.pinyin ?: @"";
+        int cnt = perPyCount[pk].intValue;
+        if (pooled.count > 0 && cnt >= 3) continue;
+        if (tryAddCandidate(c, false)) perPyCount[pk] = @(cnt + 1);
     }
+    for (Candidate *c in list) {
+        if (pooled.count >= 16) break;
+        if (c.composedInitials || c.corrected || c.consumed != key.length) continue;
+        tryAddCandidate(c, false);
+    }
+
+    // 2. Guaranteed quota for top abbreviated / prefix-completed candidates (up to 3 slots)
+    int abbrAdded = 0;
+    for (Candidate *c in list) {
+        if (abbrAdded >= 3 || pooled.count >= kPoolCap - 6) break;
+        if (!c.composedInitials || c.consumed != key.length) continue;
+        if (tryAddCandidate(c, false)) ++abbrAdded;
+    }
+
+    // 3. Guaranteed quota for top phonetic-confusable repair candidates (up to 3 slots)
+    int corrAdded = 0;
+    for (Candidate *c in list) {
+        if (corrAdded >= 3 || pooled.count >= kPoolCap - 3) break;
+        if (!c.corrected || c.consumed != key.length) continue;
+        if (tryAddCandidate(c, false)) ++corrAdded;
+    }
+
+#ifdef QP_NATIVE_ONLY
+    // 4. Two-layer T9 whole-sentence recall: combine distinct dictionary syllable readings + K-Best Syllable-Viterbi chains
+    // and decode pairs.qpl bigram-optimal cross-word Hanzi phrases!
+    if (engine && model && model.pairs && pooled.count >= 1 && pooled.count < kPoolCap) {
+        const unichar ctxLast = context.length ? [context characterAtIndex:context.length - 1] : 0;
+        const int baseLexRef = pooled[0].lexicalCost;
+        NSMutableOrderedSet<NSString *> *chainQueue = [NSMutableOrderedSet orderedSetWithCapacity:8];
+        NSMutableDictionary<NSString *, NSNumber *> *chainCostMap = [NSMutableDictionary dictionaryWithCapacity:8];
+        for (Candidate *c in list) {
+            if (chainQueue.count >= 3) break;
+            if (c.consumed != key.length || c.composedInitials || c.corrected || !c.pinyin.length) continue;
+            if (![chainQueue containsObject:c.pinyin]) {
+                [chainQueue addObject:c.pinyin];
+                chainCostMap[c.pinyin] = @(c.lexicalCost);
+            }
+        }
+        NSMutableArray<NSString *> *viterbiChains = [NSMutableArray arrayWithCapacity:4];
+        t9TopSyllableChains(key, viterbiChains, 4);
+        for (int vi = 0; vi < (int)viterbiChains.count && chainQueue.count < 6; ++vi) {
+            NSString *vc = viterbiChains[(NSUInteger)vi];
+            if (![chainQueue containsObject:vc]) {
+                [chainQueue addObject:vc];
+                chainCostMap[vc] = @(baseLexRef + 70 + vi * 30);
+            }
+        }
+        for (NSString *pyChain in chainQueue) {
+            if (pooled.count >= kPoolCap) break;
+            NSArray<NSString *> *syls = [pyChain componentsSeparatedByString:@" "];
+            const int m = (int)syls.count;
+            if (m < (context.length > 0 ? 2 : 3) || m > 10) continue;
+            qp_readings::Letters parts[10];
+            bool ok = true;
+            for (int si = 0; si < m; ++si) {
+                if (syls[(NSUInteger)si].length < 1 || !qp_readings::letters(engine, model, syls[(NSUInteger)si], parts[si])) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) continue;
+            const int refCost = chainCostMap[pyChain].intValue;
+            // T9 Word-Lattice + 8M Neural KV-Cached Synchronous Beam Search for 5..12-syllable T9 multi-word sentences!
+            if (channel && model.network && !model.network->joint && m >= 5 && m <= 12 && pooled.count < kPoolCap &&
+                [chainQueue indexOfObject:pyChain] < 2) {
+                NSString *joinedPy = [syls componentsJoinedByString:@""];
+                NSMutableOrderedSet<NSString *> *seenOrd = [NSMutableOrderedSet orderedSetWithSet:seenText];
+                uint64_t t9LongM = 0, t9CompM = 0;
+                NSArray<NSString *> *latNovels = runNeuralWordLatticeBeam(engine, model, context, joinedPy,
+                                                                          (NSUInteger)m, channel, seenOrd,
+                                                                          &t9LongM, &t9CompM, 6, nil);
+                int latAdded = 0;
+                for (NSString *lnw in latNovels) {
+                    if (latAdded >= 2 || pooled.count >= kPoolCap) break;
+                    if (![seenText containsObject:lnw] && qp_variant::acceptable(lnw)) {
+                        Candidate *lc = [Candidate new];
+                        lc.text = lnw;
+                        lc.pinyin = pyChain;
+                        lc.consumed = key.length;
+                        lc.lexicalCost = refCost + 35 + latAdded * 30;
+                        if (tryAddCandidate(lc, true)) ++latAdded;
+                    }
+                }
+            }
+            int added = 0;
+            qp_readings::prefixes(qp_readings::Transitions(model.pairs), parts, m, ctxLast, [&](const unichar *chars) {
+                if (added >= 2 || pooled.count >= kPoolCap) return;
+                NSString *bs = [NSString stringWithCharacters:chars length:(NSUInteger)m];
+                if (![seenText containsObject:bs] && qp_variant::acceptable(bs)) {
+                    Candidate *bc = [Candidate new];
+                    bc.text = bs;
+                    bc.pinyin = pyChain;
+                    bc.consumed = key.length;
+                    bc.lexicalCost = refCost + 55 + added * 35;
+                    if (tryAddCandidate(bc, true)) ++added;
+                }
+            });
+        }
+    }
+#endif
+
     if (pooled.count < 2) return list;
 
-    NSArray<NSNumber *> *scores = nil;
+    std::vector<float> comb(pooled.count, 0.f), charAvg(pooled.count, 0.f), eosSc(pooled.count, -2.2f);
 #ifdef QP_NATIVE_ONLY
-    const BOOL useEos = model.network && !model.network->joint && qp_native::v1EosBeta() > 0.0 &&
+    const bool useEos = model.network && !model.network->joint && qp_native::v1EosBeta() > 0.0 &&
                         (context.length > 0 || pooled[0].text.length >= 2);
-    scores = [model scores:words context:context key:nil includeEos:useEos];
+    if (!model.network || !model.network->scoresWithParts(words, context, useEos, comb, charAvg, eosSc))
+        return list;
 #else
-    scores = [model scores:words context:context];
-#endif
+    (void)engine;
+    NSArray<NSNumber *> *scores = [model scores:words context:context];
     if (scores.count != pooled.count) return list;
+    for (NSUInteger i = 0; i < pooled.count; ++i) {
+        comb[i] = charAvg[i] = scores[i].floatValue;
+    }
+#endif
 
     const double effLen = std::clamp<double>(pooled[0].text.length, 2.0, 10.0);
     const int baseCost = pooled[0].lexicalCost;
     const double lexWeight = context.length > 0 ? 0.0004 : 0.0085;
-    const BOOL protectShortTop = (!context.length && pooled[0].text.length <= 2 && !pooled[0].composedInitials);
+    const BOOL protectShortTop = (!context.length && pooled[0].text.length <= 2 &&
+                                  !pooled[0].composedInitials && !pooled[0].corrected);
+    const float top0SylPrior = t9PinyinChainPriorScore(pooled[0].pinyin);
+
+    NSUInteger keyDigits = 0;
+    for (NSUInteger ki = 0; ki < key.length; ++ki) {
+        unichar ch = [key characterAtIndex:ki];
+        if ((ch >= '2' && ch <= '9') || (ch >= 'a' && ch <= 'z')) ++keyDigits;
+    }
+
+    std::vector<float> biAvg(pooled.count, -7.5f), biWorst(pooled.count, -10.5f);
+    bool hasT9Pairs = false;
+#ifdef QP_NATIVE_ONLY
+    if (model && model.pairs) {
+        hasT9Pairs = true;
+        const unichar ctxLast = context.length ? [context characterAtIndex:context.length - 1] : 0;
+        qp_readings::Transitions trans(model.pairs);
+        for (NSUInteger i = 0; i < pooled.count; ++i)
+            trans.scoreWord(pooled[i].text, ctxLast, biAvg[i], biWorst[i]);
+    }
+#endif
 
     std::vector<std::pair<double, NSUInteger>> order;
     order.reserve(pooled.count);
     double top0Score = 0.0;
+#ifdef QP_T9_DUMP_FEATS
+    const bool noT9Mlp = getenv("QP_NO_T9_MLP") != nullptr;
+    const char *featOutPath = getenv("QP_T9_FEAT_OUT");
+    NSMutableArray *dumpCands = featOutPath ? [NSMutableArray arrayWithCapacity:pooled.count] : nil;
+    NSMutableArray *dumpBases = featOutPath ? [NSMutableArray arrayWithCapacity:pooled.count] : nil;
+    NSMutableArray *dumpFeats = featOutPath ? [NSMutableArray arrayWithCapacity:pooled.count] : nil;
+#endif
+
     for (NSUInteger i = 0; i < pooled.count; ++i) {
-        double lexExcess = std::max(0.0, (double)(pooled[i].lexicalCost - baseCost));
-        double abbrPen = (pooled[i].composedInitials && !pooled[0].composedInitials) ? 1.35 : 0.0;
-        double val = scores[i].doubleValue * effLen - lexExcess * lexWeight - abbrPen;
-        if (i == 0) {
-            if (protectShortTop) val += (baseCost <= 760 ? 0.90 : 0.48);
-            top0Score = val;
+        Candidate *ci = pooled[i];
+        // Note: Engine.m already embedded +420 (abbreviated) / +165 (corrected) into ci.lexicalCost,
+        // so avoid double-penalizing; only apply a modest structural prior when competing against a clean exact word.
+        double lexExcess = std::max(0.0, (double)(ci.lexicalCost - baseCost));
+        double abbrPen = (ci.composedInitials && topIsExact) ? (context.length > 0 ? 0.95 : 1.45) : 0.0;
+        double corrPen = (ci.corrected && topIsExact) ? (context.length > 0 ? 0.80 : 1.25) : 0.0;
+        double baseVal = double(comb[i]) * effLen - lexExcess * lexWeight - abbrPen - corrPen;
+        if (i == 0 && protectShortTop) {
+            baseVal += (baseCost <= 760 ? 0.90 : 0.48);
         }
-        order.push_back({val, i});
+
+        float bestOtherComb = -1e9f;
+        float bestOtherBiAvg = -1e9f;
+        for (NSUInteger j = 0; j < pooled.count; ++j) {
+            if (j != i) {
+                if (comb[j] > bestOtherComb) bestOtherComb = comb[j];
+                if (biAvg[j] > bestOtherBiAvg) bestOtherBiAvg = biAvg[j];
+            }
+        }
+        const float cLen = float(ci.text.length);
+        const float t0Len = float(pooled[0].text.length);
+        const float sylDelta = t9PinyinChainPriorScore(ci.pinyin) - top0SylPrior;
+        float f[qp_t9_mlp::kInDim];
+        f[0]  = std::clamp(comb[i] - comb[0], -6.0f, 6.0f);
+        f[1]  = std::clamp(charAvg[i] - charAvg[0], -6.0f, 6.0f);
+        f[2]  = std::clamp((eosSc[i] - eosSc[0]) * 0.5f, -4.0f, 4.0f);
+        f[3]  = std::clamp(comb[i] - bestOtherComb, -6.0f, 6.0f);
+        f[4]  = std::clamp((comb[i] + 4.5f) * 0.35f, -3.0f, 3.0f);
+        f[5]  = std::clamp((eosSc[i] + 3.0f) * 0.35f, -3.0f, 3.0f);
+        f[6]  = std::clamp(float(baseCost - ci.lexicalCost) / 400.0f, -3.0f, 3.0f);
+        f[7]  = std::clamp(float(ci.lexicalCost) / (250.0f * std::max(1.0f, cLen)), 0.0f, 4.0f);
+        f[8]  = (i == 0) ? 1.0f : 0.0f;
+        f[9]  = float(std::log1p(double(i)) / 2.5);
+        f[10] = context.length > 0 ? 1.0f : 0.0f;
+        f[11] = float(std::min<NSUInteger>(context.length, 16)) / 16.0f;
+        f[12] = std::min(cLen / 10.0f, 2.0f);
+        f[13] = std::clamp((cLen - t0Len) / 4.0f, -2.0f, 2.0f);
+        f[14] = std::clamp(float(keyDigits) / (4.0f * std::max(1.0f, cLen)), 0.2f, 2.0f);
+        f[15] = ci.composedInitials ? 1.0f : 0.0f;
+        f[16] = (topIsExact && ci.composedInitials) ? 1.0f : 0.0f;
+        f[17] = ci.corrected ? 1.0f : 0.0f;
+        f[18] = fromBigram[i] ? 1.0f : 0.0f;
+        f[19] = (ci.text.length == 2) ? 1.0f : 0.0f;
+        f[20] = (ci.text.length == 1) ? 1.0f : 0.0f;
+        f[21] = (ci.text.length >= 5) ? 1.0f : 0.0f;
+        f[22] = (protectShortTop && baseCost <= 760) ? 1.0f : 0.0f;
+        f[23] = std::clamp(sylDelta / 60.0f, -3.0f, 3.0f);
+        f[24] = hasT9Pairs ? std::clamp((biAvg[i] - bestOtherBiAvg) * 0.55f, -4.0f, 4.0f) : 0.0f;
+        f[25] = hasT9Pairs ? std::clamp((biWorst[i] - biWorst[0]) * 0.35f, -4.0f, 4.0f) : 0.0f;
+
+#ifdef QP_T9_DUMP_FEATS
+        if (dumpFeats) {
+            [dumpCands addObject:ci.text];
+            [dumpBases addObject:@(baseVal)];
+            NSMutableArray *fRow = [NSMutableArray arrayWithCapacity:qp_t9_mlp::kInDim];
+            for (int fi = 0; fi < qp_t9_mlp::kInDim; ++fi) [fRow addObject:@(f[fi])];
+            [dumpFeats addObject:fRow];
+        }
+        float res = (i == 0 || noT9Mlp) ? 0.0f : qp_t9_mlp::evalResidual(f);
+#else
+        float res = (i == 0) ? 0.0f : qp_t9_mlp::evalResidual(f);
+#endif
+        double totalVal = baseVal + double(res);
+        if (i == 0) top0Score = totalVal;
+        order.push_back({totalVal, i});
     }
+#ifdef QP_T9_DUMP_FEATS
+    if (featOutPath && dumpFeats.count > 0) {
+        NSDictionary *rec = @{@"key": key ?: @"", @"ctx": context ?: @"",
+                              @"cands": dumpCands, @"base": dumpBases, @"feats": dumpFeats};
+        NSData *jd = [NSJSONSerialization dataWithJSONObject:rec options:0 error:nil];
+        if (jd) {
+            FILE *fp = fopen(featOutPath, "ab");
+            if (fp) {
+                fwrite(jd.bytes, 1, jd.length, fp);
+                fputc('\n', fp);
+                fclose(fp);
+            }
+        }
+    }
+#endif
+
     std::stable_sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
         return a.first > b.first;
     });
-    if (order[0].second == 0 && order[1].second == 1) {
-        // Still apply full neural ordering to slots 1..K for the candidate bar & expanded panel.
-    }
     if (strong && context.length > 0 && order[0].second != 0 && (order[0].first - top0Score) >= 1.1) {
         *strong = YES;
     }
 
     NSMutableSet<Candidate *> *pooledSet = [NSMutableSet setWithArray:pooled];
-    NSMutableArray<Candidate *> *result = [NSMutableArray arrayWithCapacity:list.count];
+    NSMutableArray<Candidate *> *result = [NSMutableArray arrayWithCapacity:list.count + 4];
     for (const auto &entry : order) {
         [result addObject:pooled[entry.second]];
     }
@@ -720,17 +1593,25 @@ static NSArray<Candidate *> *rerankT9(LocalRank *model, NSString *context,
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
                                     NSString *key, NSArray<Candidate *> *list, BOOL *strongContext
 #ifdef QP_NATIVE_ONLY
-                                    , const qp_variant::Channel *channel = nullptr
+                                    , const qp_variant::Channel *channel = nullptr,
+                                    NSDictionary<NSString *, NSArray *> *learnedPhrases = nil
 #endif
                                     ) {
     if (list.firstObject.customWord || list.firstObject.modelName) return list;
 #ifdef QP_NATIVE_ONLY
     if (!context.length && model.network && model.network->modern &&
         list.firstObject.text.length == 2 && list.firstObject.consumed == key.length &&
-        (list.firstObject.corrected || list.firstObject.sentencePrefixLength > 0) &&
         !list.firstObject.personalName && !list.firstObject.composedInitials &&
         key.length >= 3 && key.length <= 12) {
-        return rankTwoCharUncontextualized(engine, model, key, list, channel);
+        NSArray<Candidate *> *res = rankTwoCharUncontextualized(engine, model, key, list, channel);
+        if (res.firstObject != list.firstObject && !res.firstObject.corrected) {
+            BOOL hasRep = NO;
+            for (NSUInteger ri = 1; ri < key.length; ++ri) {
+                if ([key characterAtIndex:ri] == [key characterAtIndex:ri - 1]) { hasRep = YES; break; }
+            }
+            if (!hasRep && strongContext) *strongContext = YES;
+        }
+        return res;
     }
 #endif
     // Use only the same recent, contiguous context as the local model.
@@ -759,16 +1640,27 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                 return placeCandidate(list,continuation,key.length,0);
         }
     }
-    if (!context.length && list.firstObject.personalName && list.firstObject.text.length>=3) return list;
+    if (!context.length && list.firstObject.personalName && list.firstObject.text.length>=3
+#ifdef QP_NATIVE_ONLY
+        && !learnedPhrases.count
+#endif
+        ) return list;
     // In context, compare a two-character compound as a whole. Ranking
     // only its second character locks in a possibly incorrect first one.
     if (list.firstObject.sentencePrefixLength && !(context.length && list.firstObject.text.length==2))
+#ifdef QP_NATIVE_ONLY
+        return rankSentences(engine,model,context,key,list,channel,learnedPhrases,strongContext);
+#else
         return rankSentences(engine,model,context,key,list);
+#endif
     if (!context.length && !list.firstObject.corrected && !list.firstObject.composedInitials &&
         (list.firstObject.text.length==3 || list.firstObject.text.length==4) &&
         [key rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"aeiouv"]].location!=NSNotFound) {
         BOOL hasHomophone=NO;
-        for (NSUInteger i=1; i<list.count; ++i) {
+#ifdef QP_NATIVE_ONLY
+        if (learnedPhrases.count > 0) hasHomophone = YES;
+#endif
+        for (NSUInteger i=1; i<list.count && !hasHomophone; ++i) {
             Candidate *c=list[i];
             if (!c.corrected && !c.personalName && !c.composedInitials && c.consumed==key.length &&
                 c.text.length==list.firstObject.text.length && (!c.sentencePrefixLength || c.shortFullWord)) {
@@ -785,11 +1677,31 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                     break;
                 }
             }
+#ifdef QP_NATIVE_ONLY
+            if (fullSyls) return rankSentences(engine,model,context,key,list,channel,learnedPhrases,strongContext);
+#else
             if (fullSyls) return rankSentences(engine,model,context,key,list);
+#endif
         }
     }
+#ifdef QP_NATIVE_ONLY
+    if (learnedPhrases.count > 0 && !list.firstObject.corrected && !list.firstObject.composedInitials &&
+        list.firstObject.text.length >= 3 && list.firstObject.text.length <= 16 &&
+        [key rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"aeiouv"]].location != NSNotFound) {
+        NSArray<NSString *> *syls = [engine syllables:key];
+        if (syls.count == list.firstObject.text.length) {
+            return rankSentences(engine, model, context, key, list, channel, learnedPhrases, strongContext);
+        }
+    }
+#endif
     NSString *first=list.firstObject.text;
     NSMutableOrderedSet<NSString *> *pool=[NSMutableOrderedSet orderedSetWithArray:complete(list,key.length,16,NO)];
+    const BOOL pureNoVowel = [key rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"aeiouv"]].location == NSNotFound;
+    if (pureNoVowel && key.length >= 3 && key.length <= 8 && first.length == key.length) {
+        for (NSString *pw in [engine pureInitialPhrasesForInput:key limit:8]) {
+            if (pool.count < 24) [pool addObject:pw];
+        }
+    }
     if (![pool.firstObject isEqual:first] || (pool.count<2 && (!context.length || first.length!=2))) return list;
     // Existing segmentation only offers alternatives at the last segment.
     // On short initials also try different words for the earlier segment.
@@ -821,7 +1733,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                 if (pool.count<32) [pool addObject:[l stringByAppendingString:r]];
         }
     }
-    if (!context.length && !sameHead) return list;
+    const BOOL pureInitContest = pureNoVowel && first.length == key.length && key.length >= 3 && key.length <= 8 &&
+                                 list.firstObject.composedInitials && pool.count >= 2;
+    if (!context.length && !sameHead && !pureInitContest) return list;
     ExtraReading extra;
     NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,list.firstObject,pool.array,extra);
     if (scores.count!=pool.count) return list;
@@ -839,7 +1753,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     if (!best) return extra.apply(list,key.length);
 
     double lead=scores[best].doubleValue-scores[0].doubleValue;
-    BOOL promote=context.length ? lead>=0.2 : (list.firstObject.composedInitials && lead>=0.6);
+    BOOL promote=context.length ? lead>=0.2 : (list.firstObject.composedInitials && lead>=(sameHead ? 0.55 : 0.72));
     NSUInteger target=promote ? 0 : 1;
     return extra.apply(placeCandidate(list,pool[best],key.length,target),key.length);
 }
@@ -982,14 +1896,14 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     if (_started) [self resetIdleTimer];
     else [self warmUp];
     BOOL t9 = NO;
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
     t9 = isT9Key(key);
 #endif
     BOOL ordinary = NO;
     BOOL variants = NO;
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
     if (t9) {
-        ordinary = items.count >= 2 && items.firstObject.consumed == key.length &&
+        ordinary = items.count >= 1 && items.firstObject.consumed == key.length &&
                    han(items.firstObject.text) && (context.length > 0 || key.length >= 3);
     } else
 #endif
@@ -997,12 +1911,25 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         ordinary=items.count>=2 && items.firstObject.consumed==key.length && han(items.firstObject.text);
         if (!items.firstObject.sentencePrefixLength) {
             BOOL twoCharCorrectedModern = NO;
+            BOOL twoCharHomophoneModern = NO;
             BOOL threeFourHomophoneModern = NO;
 #ifdef QP_NATIVE_ONLY
             twoCharCorrectedModern = !context.length && items.firstObject.corrected &&
                                      items.firstObject.text.length == 2 &&
                                      !items.firstObject.personalName && !items.firstObject.composedInitials &&
                                      key.length >= 3 && key.length <= 12;
+            if (!context.length && !items.firstObject.corrected && !items.firstObject.personalName &&
+                !items.firstObject.composedInitials && items.firstObject.text.length == 2 &&
+                key.length >= 3 && key.length <= 12) {
+                for (NSUInteger i = 1; i < items.count; ++i) {
+                    Candidate *c = items[i];
+                    if (!c.corrected && !c.personalName && !c.composedInitials && c.consumed == key.length &&
+                        c.text.length == 2 && (!c.sentencePrefixLength || c.shortFullWord)) {
+                        twoCharHomophoneModern = YES;
+                        break;
+                    }
+                }
+            }
             if (!context.length && !items.firstObject.corrected && !items.firstObject.personalName &&
                 !items.firstObject.composedInitials &&
                 (items.firstObject.text.length == 3 || items.firstObject.text.length == 4) &&
@@ -1017,32 +1944,27 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                 }
             }
 #endif
-            // With no context, only equal-length initial sequences (or a corrected 2-char / 3-4 char homophone check)
+            const BOOL hasLearnedSnapshot = state != nil && state.learnedPhrases.count > 0 &&
+                                            items.firstObject.text.length >= 3 && items.firstObject.text.length <= 16;
+            const BOOL threeCharPureInit = !context.length && key.length == 3 &&
+                                           items.firstObject.text.length == 3 &&
+                                           [key rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"aeiouv"]].location == NSNotFound;
+            // With no context, only equal-length initial sequences (or a corrected 2-char / 2-4 char homophone check)
             // reach the scorer below. A single uncontested direct word already has its lexical rank.
-            if (key.length>(context.length ? 32u : 24u) || (!context.length && !twoCharCorrectedModern && !threeFourHomophoneModern &&
+            if (key.length>(context.length ? 32u : (hasLearnedSnapshot ? 54u : 24u)) || (!context.length && !twoCharCorrectedModern &&
+                !twoCharHomophoneModern && !threeFourHomophoneModern && !hasLearnedSnapshot && !threeCharPureInit &&
                 (key.length<4 || key.length>8 || items.firstObject.text.length!=key.length ||
                  items.firstObject.personalName))) ordinary=NO;
         }
         BOOL interiorShortAscii = NO;
-        BOOL hasCorrected16 = NO;
 #ifdef QP_NATIVE_ONLY
         interiorShortAscii = items.firstObject.consumed==key.length && !items.firstObject.rawLetters &&
                              qp_variant::hasAccidentalInteriorAscii(items.firstObject.text);
-        if (items.firstObject.consumed != key.length ||
-            (items.firstObject.text.length > 10 && items.firstObject.text.length <= 16 && han(items.firstObject.text))) {
-            for (Candidate *c in items) {
-                if (c.corrected && !c.personalName && c.consumed == key.length &&
-                    c.text.length > 10 && c.text.length <= 16 && han(c.text)) {
-                    hasCorrected16 = YES;
-                    break;
-                }
-            }
-        }
 #endif
-        variants=self.supportsVariants && key.length>=3 && key.length<=(hasCorrected16 ? 48u : 42u) &&
+        variants=self.supportsVariants && key.length>=3 && key.length<=54u &&
             !items.firstObject.personalName && (items.firstObject.consumed!=key.length ||
             items.firstObject.rawLetters || interiorShortAscii ||
-            ((items.firstObject.text.length<=10 || hasCorrected16) && han(items.firstObject.text)));
+            (items.firstObject.text.length<=16 && han(items.firstObject.text)));
     }
     if (!self.ready || (!ordinary && !variants) || (!t9 && key.length>MaxInput) ||
         (!t9 && [key rangeOfCharacterFromSet:NSCharacterSet.lowercaseLetterCharacterSet.invertedSet].location!=NSNotFound))
@@ -1063,6 +1985,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     auto slot=std::make_shared<RankResultSlot>();
 #ifdef QP_NATIVE_ONLY
     BOOL allowEdits=!state || !state.disableCorrections;
+    NSDictionary<NSString *, NSArray *> *learnedSnapshot = state ? [state.learnedPhrases copy] : nil;
     void (^publish)(NSArray<Candidate *> *, BOOL) = nil;
     if (state) publish = state.lateRanking;
     const uint64_t ticket=state ? state->request.load() : 0;
@@ -1091,18 +2014,18 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         }
 #endif
 #ifdef QP_NATIVE_ONLY
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
         NSArray<Candidate *> *localResult = !run ? items
-            : (t9 ? rerankT9(self->_model,context,key,items,&localStrong)
-                  : rerank(self->_fragments,self->_model,context,key,items,&localStrong,self->_channel.get()));
+            : (t9 ? rerankT9(self->_fragments,self->_model,context,key,items,&localStrong,self->_channel.get())
+                  : rerank(self->_fragments,self->_model,context,key,items,&localStrong,self->_channel.get(),learnedSnapshot));
 #else
         NSArray<Candidate *> *localResult = !run ? items
-            : rerank(self->_fragments,self->_model,context,key,items,&localStrong,self->_channel.get());
+            : rerank(self->_fragments,self->_model,context,key,items,&localStrong,self->_channel.get(),learnedSnapshot);
 #endif
 #else
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
         NSArray<Candidate *> *localResult = !run ? items
-            : (t9 ? rerankT9(self->_model,context,key,items,&localStrong)
+            : (t9 ? rerankT9(self->_fragments,self->_model,context,key,items,&localStrong)
                   : rerank(self->_fragments,self->_model,context,key,items,&localStrong));
 #else
         NSArray<Candidate *> *localResult = !run ? items

@@ -5,10 +5,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import torch
-from safetensors import safe_open
 
 from .recipe8 import commands
-from .training import load_model
+from .training import load_model, open_safetensors
 from . import train8
 
 
@@ -23,7 +22,7 @@ class PublicModel(unittest.TestCase):
         train8.verify()
         with self.assertRaises(ValueError):
             train8.export(train8.FP32, train8.SMART, root=train8.SMART)
-        with safe_open(str(train8.FP32), framework="pt", device="cpu") as f:
+        with open_safetensors(str(train8.FP32), framework="pt", device="cpu") as f:
             self.assertEqual(set(f.keys()), set(dict(self.model.named_parameters())))
             self.assertEqual(set(f.metadata()), {"qingpin_8m_vocab_sha256"})
 
@@ -31,6 +30,15 @@ class PublicModel(unittest.TestCase):
         for left, winner in [("病毒发生了", "变异"), ("这段代码还没有", "编译")]:
             for candidates in [["变异", "编译"], ["编译", "变异"]]:
                 self.assertEqual(train8.predict(self.model, left, candidates)[0][0], winner)
+        # Verify positions 21-24 of a 24-character context actively influence 32-char ModernLM/ModernLMv2 scoring
+        shared_tail20 = "关于刚才讨论的那个技术问题我们还需要继续"
+        self.assertEqual(len(shared_tail20), 20)
+        ctx_a = "编译报错" + shared_tail20
+        ctx_b = "病毒感染" + shared_tail20
+        scores_a = dict(train8.predict(self.model, ctx_a, ["编译", "变异"]))
+        scores_b = dict(train8.predict(self.model, ctx_b, ["编译", "变异"]))
+        self.assertNotAlmostEqual(scores_a["编译"], scores_b["编译"], places=5)
+        self.assertNotAlmostEqual(scores_a["变异"], scores_b["变异"], places=5)
 
     def test_paired_report(self):
         report = json.loads(Path(__file__).with_name("results8.json").read_text())

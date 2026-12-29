@@ -168,12 +168,35 @@ static void pairTest() {
     assert([probe.left isEqual:@"点"] && [probe.seen isEqual:(@[ @"等",@"登" ])]);
 }
 
+static void dualCombinationTest() {
+    const unichar base[6] = {u'今', u'天', u'天', u'气', u'很', u'好'};
+    std::vector<qp_readings::AnchoredCand> anchored;
+    qp_readings::AnchoredCand a0{-2, 80, 0, u'明', {}};
+    qp_readings::AnchoredCand a2{-1, 85, 2, u'空', {}};
+    qp_readings::AnchoredCand a4{ 0, 90, 4, u'真', {}};
+    std::memcpy(a0.text, base, sizeof(base)); a0.text[0] = u'明';
+    std::memcpy(a2.text, base, sizeof(base)); a2.text[2] = u'空';
+    std::memcpy(a4.text, base, sizeof(base)); a4.text[4] = u'真';
+    anchored.push_back(a0);
+    anchored.push_back(a2);
+    anchored.push_back(a4);
+    NSMutableArray<NSString *> *added = [NSMutableArray array];
+    int count = qp_readings::emitAnchoredDualCombinations(anchored, base, 6, [&](const unichar *chars) {
+        [added addObject:[NSString stringWithCharacters:chars length:6]];
+    });
+    assert(count == 3 && added.count == 3);
+    assert([added[0] isEqual:@"明天空气很好"]);
+    assert([added[1] isEqual:@"明天天气真好"]);
+    assert([added[2] isEqual:@"今天空气真好"]);
+}
+
 int main(int argc,char **argv) {
     @autoreleasepool {
         decodeTest();
         prefixTest();
         if (argc>1) reuseTest(@(argv[1]));
         pairTest();
+        dualCombinationTest();
         puts("Native worker stall, exceptional cleanup and whole-word candidates OK");
     }
 }

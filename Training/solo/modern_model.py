@@ -26,7 +26,8 @@ import torch.nn.functional as F
 VOCAB = 12288
 MODERN_LAYERS = 8
 MODERN_SIZES = {
-    "8m": (256, 560, 8, 2),   # (dim, ff_dim, n_heads, n_kv_heads) -> 7,914,240 params, 8,079,392 bytes INT8
+    "8m": (256, 560, 8, 2),    # (dim, ff_dim, n_heads, n_kv_heads) -> 7,914,240 params, 8,079,392 bytes INT8
+    "16m": (384, 896, 12, 3),  # 15,942,144 params Full-Rank 16M Teacher
 }
 HEAD_DIM = 32
 MODERN_POS = 64
@@ -350,7 +351,6 @@ def export_qpcaus06(
     (out_dir / "model.json").write_text(json.dumps(meta, indent=2) + "\n")
     return qpc_path
 
-
 def load_qpcaus06(qpc_path: Path) -> ModernLM:
     """De-quantize a binary `QPCAUS06` `lm.qpc` file back into a CPU `ModernLM` instance."""
     raw = qpc_path.read_bytes()
@@ -395,3 +395,458 @@ def load_qpcaus06(qpc_path: Path) -> ModernLM:
     if off != len(raw):
         raise ValueError(f"Trailing bytes in QPCAUS06 file: {len(raw) - off}")
     return lm.eval()
+
+
+# ==================== QPCAUS09: Asymmetric INT8-Emb + INT4-Trunk + Value Residual ====================
+
+MIX4_QUANT = "int8-emb-int4-block64-fp16-matmul"
+INT8_V2_QUANT = "int8-v2-weights-fp16-matmul"
+
+
+class ModernV2Block(nn.Module):
+    """QPCAUS09 Transformer Block: GQA 4:1 + QK-RMSNorm + Half-Split RoPE + First-Layer Value Residual + Head Gate + SwiGLU."""
+
+    def __init__(self, dim: int, ff_dim: int, n_heads: int, n_kv_heads: int, layer_idx: int):
+        super().__init__()
+        if dim % n_heads != 0 or n_heads % n_kv_heads != 0:
+            raise ValueError(f"Incompatible head topology: dim={dim}, n_heads={n_heads}, n_kv_heads={n_kv_heads}")
+        self.dim = dim
+        self.ff_dim = ff_dim
+        self.n_heads = n_heads
+        self.n_kv_heads = n_kv_heads
+        self.head_dim = dim // n_heads
+        self.kv_dim = n_kv_heads * self.head_dim
+        self.layer_idx = layer_idx
+
+        self.attn_norm = RMSNorm(dim)
+        self.qkv = nn.Linear(dim, dim + 2 * self.kv_dim, bias=False)
+        self.q_norm = RMSNorm(self.head_dim)
+        self.k_norm = RMSNorm(self.head_dim)
+        # First-layer Value Residual parameter (layer 0 keeps alpha=0 fixed; layers >=1 learn sigmoid(v0_logit))
+        if layer_idx > 0:
+            self.v0_logit = nn.Parameter(torch.full((n_kv_heads,), -3.2))  # sigmoid(-3.2) ≈ 0.039 at warm-start
+        else:
+            self.register_buffer("v0_logit", torch.full((n_kv_heads,), -100.0), persistent=False)
+        self.head_gate = nn.Parameter(torch.ones(n_heads))
+        self.proj = nn.Linear(dim, dim, bias=False)
+
+        self.ffn_norm = RMSNorm(dim)
+        self.gate_up = nn.Linear(dim, 2 * ff_dim, bias=False)
+        self.down = nn.Linear(ff_dim, dim, bias=False)
+
+    def v0_alpha(self) -> torch.Tensor:
+        if self.layer_idx == 0:
+            return torch.zeros(self.n_kv_heads, device=self.head_gate.device, dtype=torch.float32)
+        return torch.sigmoid(self.v0_logit.float())
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        v0: torch.Tensor | None = None,
+        visible: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        bsz, seqlen, _ = x.shape
+        q, k, v = self.qkv(self.attn_norm(x)).split([self.dim, self.kv_dim, self.kv_dim], dim=-1)
+        q = self.q_norm(q.view(bsz, seqlen, self.n_heads, self.head_dim)).transpose(1, 2)
+        k = self.k_norm(k.view(bsz, seqlen, self.n_kv_heads, self.head_dim)).transpose(1, 2)
+        v = v.view(bsz, seqlen, self.n_kv_heads, self.head_dim).transpose(1, 2)
+
+        if self.layer_idx == 0:
+            v0_out = v
+        else:
+            assert v0 is not None
+            alpha = self.v0_alpha().view(1, self.n_kv_heads, 1, 1).to(v.dtype)
+            v = (1.0 - alpha) * v + alpha * v0
+            v0_out = v0
+
+        q = apply_half_rope(q, cos, sin)
+        k = apply_half_rope(k, cos, sin)
+
+        use_gqa = self.n_heads != self.n_kv_heads
+        if visible is None:
+            attn_out = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=use_gqa)
+        else:
+            attn_out = F.scaled_dot_product_attention(q, k, v, attn_mask=visible, enable_gqa=use_gqa)
+
+        attn_out = attn_out * self.head_gate.to(attn_out.dtype).view(1, self.n_heads, 1, 1)
+        x = x + self.proj(attn_out.transpose(1, 2).reshape(bsz, seqlen, self.dim))
+        gate, up = self.gate_up(self.ffn_norm(x)).split(self.ff_dim, dim=-1)
+        return x + self.down(F.silu(gate) * up), v0_out
+
+
+class ModernLMv2(nn.Module):
+    """Next-Gen `QPCAUS09` Causal Character LM:
+      - Full-rank `12,288 x 256` per-row INT8 shared character embedding (`3.19 MB`)
+      - Group-64 INT4 wide-SwiGLU GQA Transformer trunk (`ff_dim = 1024..1152`, `~8.4M` non-emb params!)
+      - First-layer Value Residual (`v0_logit`), Per-Head Output Gate (`head_gate`), and Direct Orthographic Skip (`emb_skip`)
+    """
+
+    def __init__(
+        self,
+        dim: int = 256,
+        ff_dim: int = 1152,
+        n_heads: int = 8,
+        n_kv_heads: int = 2,
+        n_layers: int = 8,
+        max_pos: int = MODERN_POS,
+        arch: str | None = None,
+    ):
+        super().__init__()
+        if arch is None:
+            arch = "qpcaus09" if (ff_dim % 64 == 0) else "qpcaus10"
+        if dim != 256 or arch not in ("qpcaus09", "qpcaus10"):
+            raise ValueError(f"Unsupported ModernLMv2 arch={arch}, dim={dim}")
+        align = 64 if arch == "qpcaus09" else 16
+        if ff_dim % align != 0:
+            raise ValueError(f"{arch} requires ff_dim%{align}==0, got ff_dim={ff_dim}")
+        self.arch = arch
+        self.size = "8m"
+        self.dim = dim
+        self.ff_dim = ff_dim
+        self.n_heads = n_heads
+        self.n_kv_heads = n_kv_heads
+        self.n_layers = n_layers
+        self.head_dim = dim // n_heads
+        self.max_pos = max_pos
+
+        self.emb = nn.Embedding(VOCAB, dim)
+        self.emb_skip = nn.Parameter(torch.zeros(dim))
+        self.layers = nn.ModuleList(
+            ModernV2Block(dim, ff_dim, n_heads, n_kv_heads, l_idx) for l_idx in range(n_layers)
+        )
+        self.out_norm = RMSNorm(dim)
+        self.bias = nn.Parameter(torch.zeros(VOCAB))
+
+        cos_buf, sin_buf = precompute_rope_cos_sin(max_pos, self.head_dim, ROPE_THETA)
+        self.register_buffer("rope_cos", cos_buf, persistent=False)
+        self.register_buffer("rope_sin", sin_buf, persistent=False)
+
+        for mod in self.modules():
+            if isinstance(mod, (nn.Linear, nn.Embedding)):
+                nn.init.normal_(mod.weight, std=0.02)
+        residual_std = 0.02 / math.sqrt(2.0 * max(1, n_layers))
+        for blk in self.layers:
+            nn.init.normal_(blk.proj.weight, std=residual_std)
+            nn.init.normal_(blk.down.weight, std=residual_std)
+
+    def _rope_slice(self, positions: torch.Tensor | None, seqlen: int, device: torch.device):
+        if positions is None:
+            pos_clamped = torch.arange(seqlen, device=device).clamp(max=self.max_pos - 1)
+            return self.rope_cos[pos_clamped][None, None, :, :], self.rope_sin[pos_clamped][None, None, :, :]
+        pos_clamped = positions.clamp(min=0, max=self.max_pos - 1).long()
+        if pos_clamped.ndim == 1:
+            return self.rope_cos[pos_clamped][None, None, :, :], self.rope_sin[pos_clamped][None, None, :, :]
+        return self.rope_cos[pos_clamped][:, None, :, :], self.rope_sin[pos_clamped][:, None, :, :]
+
+    def hidden(
+        self,
+        ids: torch.Tensor,
+        positions: torch.Tensor | None = None,
+        visible: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        x0 = self.emb(ids)
+        x = x0
+        cos, sin = self._rope_slice(positions, ids.shape[1], ids.device)
+        v0 = None
+        for layer in self.layers:
+            x, v0 = layer(x, cos, sin, v0, visible)
+        x = x + x0 * self.emb_skip.to(x.dtype)
+        return self.out_norm(x)
+
+    def forward(self, ids: torch.Tensor) -> torch.Tensor:
+        return F.linear(self.hidden(ids), self.emb.weight, self.bias)
+
+    def sparse_scores(self, seq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        h = self.hidden(seq[:, :-1])
+        tok = seq[:, 1:]
+        v = (h * self.emb(tok)).sum(-1) + self.bias[tok] - Z
+        return (v * mask).sum(-1) / mask.sum(-1).clamp(min=1)
+
+    score_candidates = FlexModernLM.score_candidates
+
+
+class MTPHead(nn.Module):
+    """Training-only Multi-Token Prediction (`t+2` lookahead) auxiliary module, stripped at `QPCAUS09` export."""
+
+    def __init__(self, dim: int = 256, ff_dim: int = 512):
+        super().__init__()
+        self.norm_h = RMSNorm(dim)
+        self.norm_e = RMSNorm(dim)
+        self.fuse = nn.Linear(2 * dim, dim, bias=False)
+        self.ffn_norm = RMSNorm(dim)
+        self.gate_up = nn.Linear(dim, 2 * ff_dim, bias=False)
+        self.down = nn.Linear(ff_dim, dim, bias=False)
+        self.out_norm = RMSNorm(dim)
+        self.ff_dim = ff_dim
+        nn.init.normal_(self.fuse.weight, std=0.02)
+        nn.init.normal_(self.gate_up.weight, std=0.02)
+        nn.init.normal_(self.down.weight, std=0.01)
+
+    def forward(self, h_t: torch.Tensor, next_emb: torch.Tensor) -> torch.Tensor:
+        z = self.fuse(torch.cat([self.norm_h(h_t), self.norm_e(next_emb)], dim=-1))
+        g, u = self.gate_up(self.ffn_norm(z)).split(self.ff_dim, dim=-1)
+        z = z + self.down(F.silu(g) * u)
+        return self.out_norm(z)
+
+
+def qpcaus09_byte_size(dim: int, ff_dim: int, n_layers: int) -> int:
+    if dim != 256 or ff_dim % 64 != 0:
+        raise ValueError("Unsupported QPCAUS09 geometry")
+    emb_bytes = VOCAB * 4 + VOCAB * dim
+    bias_skip_out = VOCAB * 4 + dim * 4 + dim * 4
+    def p4(out_f: int, in_f: int) -> int:
+        n = out_f * in_f
+        return (n // 64) * 2 + (n // 2)
+    per_layer = (
+        dim * 4                           # attn_norm
+        + p4(dim + 128, dim)              # qkv
+        + 64 * 4                          # q_norm + k_norm
+        + (2 + 8) * 4                     # v0_mix (2) + head_gate (8)
+        + p4(dim, dim)                    # proj
+        + dim * 4                         # ffn_norm
+        + p4(2 * ff_dim, dim)             # gate_up
+        + p4(dim, ff_dim)                 # down
+    )
+    return 32 + emb_bytes + bias_skip_out + n_layers * per_layer
+
+
+def simulate_qpcaus09_inplace(lm: ModernLMv2) -> ModernLMv2:
+    """Apply exact `QPCAUS09` per-token INT8 embedding + Group-64 INT4 FP16 trunk simulation in-place."""
+    if __package__:
+        from .int4 import quantize4
+    else:
+        from int4 import quantize4
+    with torch.no_grad():
+        w_e = lm.emb.weight.detach()
+        sc_e = (w_e.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-10)
+        lm.emb.weight.copy_((w_e / sc_e).round().clamp(-127, 127) * sc_e)
+        for blk in lm.layers:
+            for mod in (blk.qkv, blk.proj, blk.gate_up, blk.down):
+                sc4, vals4 = quantize4(mod.weight)
+                sim = torch.from_numpy((vals4.astype(np.float32) * sc4.astype(np.float32)[:, None])).reshape(mod.weight.shape)
+                mod.weight.copy_(sim.to(mod.weight.device).half().float())
+    return lm
+
+
+def export_qpcaus09(
+    lm_or_sd: ModernLMv2 | dict[str, torch.Tensor],
+    out_dir: Path,
+    vocab_path: Path,
+    digest_fn=sha256_file,
+    ff_dim: int = 1152,
+    n_layers: int = 8,
+) -> Path:
+    """Export byte-exact `QPCAUS09` native bundle (Full-Rank INT8 Emb + Group-64 INT4 Trunk + Value Residual)."""
+    if __package__:
+        from .int4 import quantize4, pack4
+    else:
+        from int4 import quantize4, pack4
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if isinstance(lm_or_sd, ModernLMv2):
+        ff_dim = lm_or_sd.ff_dim
+        n_layers = lm_or_sd.n_layers
+        lm_cpu = ModernLMv2(dim=256, ff_dim=ff_dim, n_heads=8, n_kv_heads=2, n_layers=n_layers)
+        lm_cpu.load_state_dict(lm_or_sd.state_dict(), strict=True)
+    else:
+        clean_sd = {
+            k.replace("_orig_mod.", ""): v
+            for k, v in lm_or_sd.items()
+            if not k.endswith(("rope_cos", "rope_sin", "v0_logit")) or "layers." in k
+        }
+        # Infer ff_dim and n_layers directly from state_dict if present
+        if "layers.0.down.weight" in clean_sd:
+            ff_dim = int(clean_sd["layers.0.down.weight"].shape[1])
+            n_layers = max(int(k.split(".")[1]) for k in clean_sd if k.startswith("layers.")) + 1
+        clean_sd.pop("layers.0.v0_logit", None)
+        lm_cpu = ModernLMv2(dim=256, ff_dim=ff_dim, n_heads=8, n_kv_heads=2, n_layers=n_layers)
+        lm_cpu.load_state_dict(clean_sd, strict=True)
+    lm_cpu.eval()
+
+    qpc_path = out_dir / "lm.qpc"
+
+    def write_floats(f, t: torch.Tensor):
+        arr = t.detach().cpu().float().numpy().astype("<f4", copy=False)
+        if not np.isfinite(arr).all():
+            raise ValueError("Non-finite float tensor in QPCAUS09 export")
+        f.write(arr.tobytes())
+
+    def write_int8_emb(f, weight: torch.Tensor):
+        w_np = weight.detach().cpu().float().numpy()
+        if not np.isfinite(w_np).all():
+            raise ValueError("Non-finite embedding in QPCAUS09 export")
+        scale = np.maximum(np.abs(w_np).max(axis=1) / 127.0, 1e-10).astype("<f4")
+        codes = (w_np / scale[:, None]).round().clip(-127, 127).astype(np.int8)
+        f.write(scale.tobytes())
+        f.write(np.ascontiguousarray(codes).tobytes())
+
+    def write_int4_mat(f, weight: torch.Tensor):
+        sc, vals = quantize4(weight)
+        payload = pack4(vals)
+        f.write(sc.tobytes())
+        f.write(payload.tobytes())
+
+    with qpc_path.open("wb") as f:
+        f.write(struct.pack("<8s6I", b"QPCAUS09", 256, ff_dim, n_layers, MODERN_POS, VOCAB, MODERN_MAX_CTX))
+        write_int8_emb(f, lm_cpu.emb.weight)
+        write_floats(f, lm_cpu.bias)
+        write_floats(f, lm_cpu.emb_skip)
+        for blk in lm_cpu.layers:
+            write_floats(f, blk.attn_norm.weight)
+            write_int4_mat(f, blk.qkv.weight)
+            write_floats(f, blk.q_norm.weight)
+            write_floats(f, blk.k_norm.weight)
+            write_floats(f, blk.v0_alpha())
+            write_floats(f, blk.head_gate)
+            write_int4_mat(f, blk.proj.weight)
+            write_floats(f, blk.ffn_norm.weight)
+            write_int4_mat(f, blk.gate_up.weight)
+            write_int4_mat(f, blk.down.weight)
+        write_floats(f, lm_cpu.out_norm.weight)
+
+    if vocab_path.resolve() != (out_dir / "vocab.json").resolve():
+        shutil.copyfile(vocab_path, out_dir / "vocab.json")
+    expected_bytes = qpcaus09_byte_size(256, ff_dim, n_layers)
+    actual_bytes = qpc_path.stat().st_size
+    if actual_bytes != expected_bytes:
+        raise AssertionError(f"Unexpected QPCAUS09 size: {actual_bytes} vs {expected_bytes}")
+
+    meta = {
+        "format": "qingpin-native-v1",
+        "arch": "qpcaus09-int8emb-int4swiglu-vres",
+        "size": "8m",
+        "parameters": sum(p.numel() for p in lm_cpu.parameters()),
+        "context_chars": MODERN_MAX_CTX,
+        "vocabulary": digest_fn(out_dir / "vocab.json"),
+        "graph": digest_fn(qpc_path),
+        "graph_bytes": actual_bytes,
+        "quantization": MIX4_QUANT,
+        "version": 1,
+    }
+    (out_dir / "model.json").write_text(json.dumps(meta, indent=2) + "\n")
+    return qpc_path
+
+
+def qpcaus10_byte_size(dim: int = 256, ff_dim: int = 560, n_layers: int = 8) -> int:
+    if dim != 256 or ff_dim % 16 != 0:
+        raise ValueError("Unsupported QPCAUS10 geometry")
+    emb_bytes = VOCAB * 4 + VOCAB * dim
+    bias_skip_out = VOCAB * 4 + dim * 4 + dim * 4
+    def p8(out_f: int, in_f: int) -> int:
+        return out_f * 4 + out_f * in_f
+    per_layer = (
+        dim * 4                           # attn_norm
+        + p8(dim + 128, dim)              # qkv
+        + 64 * 4                          # q_norm + k_norm
+        + (2 + 8) * 4                     # v0_mix (2) + head_gate (8)
+        + p8(dim, dim)                    # proj
+        + dim * 4                         # ffn_norm
+        + p8(2 * ff_dim, dim)             # gate_up
+        + p8(dim, ff_dim)                 # down
+    )
+    return 32 + emb_bytes + bias_skip_out + n_layers * per_layer
+
+
+def simulate_qpcaus10_inplace(lm: ModernLMv2) -> ModernLMv2:
+    """Apply exact `QPCAUS10` per-row INT8 embedding + FP16-scale INT8 trunk simulation in-place."""
+    with torch.no_grad():
+        w_e = lm.emb.weight.detach()
+        sc_e = (w_e.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-10)
+        lm.emb.weight.copy_((w_e / sc_e).round().clamp(-127, 127) * sc_e)
+        for blk in lm.layers:
+            for mod in (blk.qkv, blk.proj, blk.gate_up, blk.down):
+                w = mod.weight.detach()
+                sc = (w.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-10)
+                q = (w / sc).round().clamp(-127, 127)
+                mod.weight.copy_((q * sc.half().float()).half().float())
+    return lm
+
+
+def export_qpcaus10(
+    lm_or_sd: ModernLMv2 | dict[str, torch.Tensor],
+    out_dir: Path,
+    vocab_path: Path,
+    digest_fn=sha256_file,
+    ff_dim: int = 560,
+    n_layers: int = 8,
+) -> Path:
+    """Export byte-exact `QPCAUS10` native bundle (Full-INT8 ModernLMv2 + Value Residual + Head Gate + Emb Skip)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if isinstance(lm_or_sd, ModernLMv2):
+        ff_dim = lm_or_sd.ff_dim
+        n_layers = lm_or_sd.n_layers
+        lm_cpu = ModernLMv2(dim=256, ff_dim=ff_dim, n_heads=8, n_kv_heads=2, n_layers=n_layers, arch="qpcaus10")
+        lm_cpu.load_state_dict(lm_or_sd.state_dict(), strict=True)
+    else:
+        clean_sd = {
+            k.replace("_orig_mod.", ""): v
+            for k, v in lm_or_sd.items()
+            if not k.endswith(("rope_cos", "rope_sin", "v0_logit")) or "layers." in k
+        }
+        if "layers.0.down.weight" in clean_sd:
+            ff_dim = int(clean_sd["layers.0.down.weight"].shape[1])
+            n_layers = max(int(k.split(".")[1]) for k in clean_sd if k.startswith("layers.")) + 1
+        clean_sd.pop("layers.0.v0_logit", None)
+        lm_cpu = ModernLMv2(dim=256, ff_dim=ff_dim, n_heads=8, n_kv_heads=2, n_layers=n_layers, arch="qpcaus10")
+        lm_cpu.load_state_dict(clean_sd, strict=True)
+    lm_cpu.eval()
+
+    qpc_path = out_dir / "lm.qpc"
+
+    def write_floats(f, t: torch.Tensor):
+        arr = t.detach().cpu().float().numpy().astype("<f4", copy=False)
+        if not np.isfinite(arr).all():
+            raise ValueError("Non-finite float tensor in QPCAUS10 export")
+        f.write(arr.tobytes())
+
+    def write_int8_matrix(f, weight: torch.Tensor, transpose_codes: bool):
+        w_np = weight.detach().cpu().float().numpy()
+        if not np.isfinite(w_np).all():
+            raise ValueError("Non-finite INT8 matrix in QPCAUS10 export")
+        scale = np.maximum(np.abs(w_np).max(axis=1) / 127.0, 1e-10).astype("<f4")
+        codes = (w_np / scale[:, None]).round().clip(-127, 127).astype(np.int8)
+        payload = np.ascontiguousarray(codes.T if transpose_codes else codes)
+        f.write(scale.tobytes())
+        f.write(payload.tobytes())
+
+    with qpc_path.open("wb") as f:
+        f.write(struct.pack("<8s6I", b"QPCAUS10", 256, ff_dim, n_layers, MODERN_POS, VOCAB, MODERN_MAX_CTX))
+        write_int8_matrix(f, lm_cpu.emb.weight, transpose_codes=False)
+        write_floats(f, lm_cpu.bias)
+        write_floats(f, lm_cpu.emb_skip)
+        for blk in lm_cpu.layers:
+            write_floats(f, blk.attn_norm.weight)
+            write_int8_matrix(f, blk.qkv.weight, transpose_codes=True)
+            write_floats(f, blk.q_norm.weight)
+            write_floats(f, blk.k_norm.weight)
+            write_floats(f, blk.v0_alpha())
+            write_floats(f, blk.head_gate)
+            write_int8_matrix(f, blk.proj.weight, transpose_codes=True)
+            write_floats(f, blk.ffn_norm.weight)
+            write_int8_matrix(f, blk.gate_up.weight, transpose_codes=True)
+            write_int8_matrix(f, blk.down.weight, transpose_codes=True)
+        write_floats(f, lm_cpu.out_norm.weight)
+
+    if vocab_path.resolve() != (out_dir / "vocab.json").resolve():
+        shutil.copyfile(vocab_path, out_dir / "vocab.json")
+    expected_bytes = qpcaus10_byte_size(256, ff_dim, n_layers)
+    actual_bytes = qpc_path.stat().st_size
+    if actual_bytes != expected_bytes:
+        raise AssertionError(f"Unexpected QPCAUS10 size: {actual_bytes} vs {expected_bytes}")
+
+    meta = {
+        "format": "qingpin-native-v1",
+        "arch": "qpcaus10-int8-v2-vres-hgate-swiglu",
+        "size": "8m",
+        "parameters": sum(p.numel() for p in lm_cpu.parameters()),
+        "context_chars": MODERN_MAX_CTX,
+        "vocabulary": digest_fn(out_dir / "vocab.json"),
+        "graph": digest_fn(qpc_path),
+        "graph_bytes": actual_bytes,
+        "quantization": INT8_V2_QUANT,
+        "version": 1,
+    }
+    (out_dir / "model.json").write_text(json.dumps(meta, indent=2) + "\n")
+    return qpc_path

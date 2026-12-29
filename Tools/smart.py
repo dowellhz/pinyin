@@ -23,12 +23,14 @@ ARCHIVE_SHA = "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856"
 CACHE = Path("build/smart")
 DEFAULT = Path(__file__).resolve().parents[1] / "Resources/Smart"
 INT8 = "int8-weights-fp16-matmul"
-GRAPH_8M = "da7ee8c7511d633fcc68fb4f2016e1993f3f11b4640ffe060205ddc1f6092010"
-NAMES_8M = "7b91fce11dc7766541ddd693b356944a962399eefcadd945965e40f1ce542573"
+INT8_V2 = "int8-v2-weights-fp16-matmul"
+MIX4 = "int8-emb-int4-block64-fp16-matmul"
+GRAPH_8M = "dedab22c6469ad631819a8143fd6a2f3c20f7b78d0b61cf43af135b2e595b83d"
+NAMES_8M = "7580321296601c5ac11eefa63fafef1d4b52a6aa08165f2a23ac25b1dba5f5b6"
 VOCAB_8M = "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289"
 PAIRS_8M = "51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"
 SHORT_WORDS = "796f797bb09e0853712727ad0d4946c9ebd11b5cd97a895ada761c57f7ff0c2f"
-VARIANTS = "ace386e00ea766b1b4638a7c6a969c2877e21427fad3717e0bd85192fa7a9474"
+VARIANTS = "2fd040c01e35301a9f6bdefe716a7a2fe23697bc35d0d985aab0a1f21d1001fe"
 
 
 def fetch(relative, url, digest, offline=False):
@@ -48,16 +50,41 @@ def fetch(relative, url, digest, offline=False):
     return dest
 
 
-def native_size(width, quantization, context_chars=20):
+def native_size(width, quantization, context_chars=20, ff_dim=560, layers=8):
     if context_chars == 32:
-        if width != "8m" or quantization != "int8-weights-fp16-matmul":
-            raise ValueError("Unsupported ModernLM native configuration")
-        d, ff, layers, pos = 256, 560, 8, 64
-        matrices = 12288 * d + layers * (d * (d + 128) + d * d + 2 * ff * d + d * ff)
-        scales = 12288 + layers * ((d + 128) + d + 2 * ff + d)
-        norms_and_bias = 12288 + layers * (d + 64 + d) + d
-        header = struct.pack("<8s6I", b"QPCAUS06", d, ff, layers, pos, 12288, 32)
-        return header, len(header) + matrices + 4 * (scales + norms_and_bias)
+        if width == "8m" and quantization == INT8:
+            d, ff, layers, pos = 256, 560, 8, 64
+            matrices = 12288 * d + layers * (d * (d + 128) + d * d + 2 * ff * d + d * ff)
+            scales = 12288 + layers * ((d + 128) + d + 2 * ff + d)
+            norms_and_bias = 12288 + layers * (d + 64 + d) + d
+            header = struct.pack("<8s6I", b"QPCAUS06", d, ff, layers, pos, 12288, 32)
+            return header, len(header) + matrices + 4 * (scales + norms_and_bias)
+        if width == "8m" and quantization == MIX4:
+            if ff_dim < 256 or ff_dim > 2048 or (ff_dim % 64) != 0 or not (4 <= layers <= 12):
+                raise ValueError("Unsupported QPCAUS09 geometry")
+            d, pos = 256, 64
+            emb_bytes = 12288 * 4 + 12288 * d
+            bias_skip_out = 12288 * 4 + d * 4 + d * 4
+            def p4(out_f, in_f):
+                n = out_f * in_f
+                return (n // 64) * 2 + (n // 2)
+            per_layer = (d * 4 + p4(d + 128, d) + 64 * 4 + 10 * 4 +
+                         p4(d, d) + d * 4 + p4(2 * ff_dim, d) + p4(d, ff_dim))
+            header = struct.pack("<8s6I", b"QPCAUS09", d, ff_dim, layers, pos, 12288, 32)
+            return header, len(header) + emb_bytes + bias_skip_out + layers * per_layer
+        if width == "8m" and quantization == INT8_V2:
+            if ff_dim < 256 or ff_dim > 2048 or (ff_dim % 16) != 0 or not (4 <= layers <= 12):
+                raise ValueError("Unsupported QPCAUS10 geometry")
+            d, pos = 256, 64
+            emb_bytes = 12288 * 4 + 12288 * d
+            bias_skip_out = 12288 * 4 + d * 4 + d * 4
+            def p8(out_f, in_f):
+                return out_f * 4 + out_f * in_f
+            per_layer = (d * 4 + p8(d + 128, d) + 64 * 4 + 10 * 4 +
+                         p8(d, d) + d * 4 + p8(2 * ff_dim, d) + p8(d, ff_dim))
+            header = struct.pack("<8s6I", b"QPCAUS10", d, ff_dim, layers, pos, 12288, 32)
+            return header, len(header) + emb_bytes + bias_skip_out + layers * per_layer
+        raise ValueError("Unsupported ModernLM native configuration")
     d, ff = {"8m": (256, 1024), "16m": (384, 1664)}[width]
     matrices = 12288*d + 6*(4*d*d + 2*d*ff)
     channels = 12288 + 6*(5*d + ff)
@@ -84,11 +111,15 @@ def standalone_files(folder):
         raise ValueError("Unsupported QingPin model")
     graph = formats[meta["format"]]
     if graph == "lm.qpc":
-        header, size = native_size(meta["size"], meta.get("quantization"), meta.get("context_chars"))
         with (source / graph).open("rb") as f:
-            if (f.read(len(header)) != header or (source / graph).stat().st_size != size
-                    or meta.get("graph_bytes") != size):
-                raise ValueError("Native weight file does not match its configuration")
+            raw_hdr = f.read(32)
+        if len(raw_hdr) == 32 and meta.get("quantization") in (MIX4, INT8_V2) and meta.get("context_chars") == 32:
+            _, _, ff_hdr, l_hdr, _, _, _ = struct.unpack("<8s6I", raw_hdr)
+            header, size = native_size(meta["size"], meta.get("quantization"), 32, ff_dim=ff_hdr, layers=l_hdr)
+        else:
+            header, size = native_size(meta["size"], meta.get("quantization"), meta.get("context_chars"))
+        if raw_hdr[:len(header)] != header or (source / graph).stat().st_size != size or meta.get("graph_bytes") != size:
+            raise ValueError("Native weight file does not match its configuration")
     for name, digest in ((graph, "graph"), ("vocab.json", "vocabulary")):
         if hashlib.sha256((source / name).read_bytes()).hexdigest() != meta.get(digest):
             raise ValueError(f"SHA-256 mismatch for {name}")
@@ -101,7 +132,7 @@ def standalone_files(folder):
     paths = [source / name for name in (graph, "vocab.json", "model.json", "NOTICE", "LCCC-LICENSE")]
     spelling = source / "variants.qpv"
     if "variants" in meta or spelling.exists():
-        if (graph != "lm.qpc" or meta["size"] != "8m" or meta.get("quantization") != INT8
+        if (graph != "lm.qpc" or meta["size"] != "8m" or meta.get("quantization") not in (INT8, INT8_V2, MIX4)
                 or meta.get("variants_parameters") not in (0, 66752) or not spelling.is_file()
                 or not 0 < spelling.stat().st_size <= 1024 * 1024):
             raise ValueError("Missing or invalid spelling resource")
@@ -128,7 +159,7 @@ def default_files(folder):
     meta = json.loads((folder / "model.json").read_text())
     if (meta.get("size"), meta.get("parameters"), meta.get("context_chars"), meta.get("quantization"),
             meta.get("graph"), meta.get("vocabulary")) != (
-            "8m", 7914240, 32, INT8, GRAPH_8M, VOCAB_8M):
+            "8m", 7914574, 32, INT8_V2, GRAPH_8M, VOCAB_8M):
         raise ValueError("Expected the pinned QingPin 8M INT8 export")
     if (meta.get("variants"), meta.get("variants_parameters")) != (VARIANTS, 0) or "variants_source" in meta:
         raise ValueError("Expected the pinned QingPin reading index")

@@ -6,7 +6,7 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 @interface Candidate : NSObject
 @property(nonatomic, copy) NSString *text;
 @property(nonatomic) NSUInteger consumed;
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
 @property(nonatomic, copy) NSString *pinyin;
 @property(nonatomic) int lexicalCost;
 #endif
@@ -39,6 +39,13 @@ FOUNDATION_EXPORT NSArray<NSString *> *QPCompleteCandidates(Engine *engine, NSSt
                                                             NSArray<Candidate *> *items,
                                                             NSUInteger limit);
 
+typedef struct {
+    uint8_t startSyl;
+    uint8_t sylLen;
+    uint16_t cost;
+    unichar chars[6];
+} QPWordSpan;
+
 @interface Engine : NSObject
 @property(nonatomic) BOOL disableCorrections;
 @property(nonatomic) BOOL disableEnglish;
@@ -47,7 +54,7 @@ FOUNDATION_EXPORT NSArray<NSString *> *QPCompleteCandidates(Engine *engine, NSSt
 - (BOOL)loadVocabulary:(NSURL *)file error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger vocabularyCount;
 - (NSArray<Candidate *> *)lookup:(NSString *)input;
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
 - (NSArray<Candidate *> *)lookupT9:(NSString *)input;
 - (NSArray<NSString *> *)t9Syllables:(NSString *)input;
 - (NSString *)t9PinyinForWord:(NSString *)word raw:(NSString *)input;
@@ -56,13 +63,27 @@ FOUNDATION_EXPORT NSArray<NSString *> *QPCompleteCandidates(Engine *engine, NSSt
 - (int)fullPathCost:(const char *)key length:(int)length;
 // Populate exact 2-char whole-word lexical costs (combining words.bin & short.qps on the 100*ln scale) and return best fullPathCost.
 - (int)twoCharDirectCosts:(NSString *)input into:(NSMutableDictionary<NSString *, NSNumber *> *)outCosts;
+- (void)twoCharShortExactScores:(NSString *)input into:(NSMutableDictionary<NSString *, NSNumber *> *)outScores;
+- (int)wordSpansForInput:(NSString *)input
+                longMask:(uint64_t *)outLongMask
+                compMask:(uint64_t *)outCompMask
+               syllables:(NSArray<NSString *> * __autoreleasing *)outSyllables
+                   spans:(QPWordSpan *)outSpans
+                maxSpans:(int)maxSpans;
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input;
 // Costs are the decoder's excess cost over its best path, in hundredths
 // of a log unit. They are useful only within the same full spelling.
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input
                                  excessCosts:(NSMutableDictionary<NSString *,NSNumber *> *)costs;
+- (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input
+                                 excessCosts:(NSMutableDictionary<NSString *,NSNumber *> *)costs
+                                       pairs:(NSData *)pairsData;
+- (NSArray<NSString *> *)mixedPhraseCandidatesForParts:(NSArray<NSString *> *)parts
+                                           contextLast:(unichar)ctxLast
+                                                 pairs:(NSData *)pairsData;
 - (NSString *)placeForInput:(NSString *)input;
 - (NSString *)continuationForInput:(NSString *)input context:(NSString *)context;
+- (NSArray<NSString *> *)pureInitialPhrasesForInput:(NSString *)input limit:(NSUInteger)limit;
 - (NSArray<NSString *> *)syllables:(NSString *)input;
 // Each set bit marks a syllable belonging to a dictionary word of at least three characters.
 - (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)mask;

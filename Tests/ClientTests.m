@@ -3640,6 +3640,170 @@ static void checkController(Engine *engine) {
                     }
                 }
             }
+
+            // (xxi) Cross-target ownership verification under identical preedit text, offset, length, and NBSP separators:
+            //   Field A ("window-1", text "行尾") types "dandu" (preedit at {2, 6}), then the SAME proxy switches target ID
+            //   ("window-1" -> "window-2", "window-1" -> nil, nil -> "window-2", or "window-1" -> throwing ID) to Field B
+            //   (text "二窗", holding identical-offset/length "dan\u00A0du", "dan du", "dandu", "hao\u00A0ni", or empty ""):
+            //   Across BOTH post-blur and zero-blur switches, mid-RPC switches, and ALL 8 operations (Space, Mouse click,
+            //   Digit 1, Escape, Backspace, commitComposition:, deactivateServer:, Secure Event Input), Field B MUST NEVER
+            //   receive A's candidate or have its preedit cleared (`insertCalls == 0`, `setMarkedCalls == 0`).
+            {
+                NSArray<NSString *> *bMarks = @[@"dan\u00A0du", @"dan du", @"dandu", @"hao\u00A0ni", @""];
+                for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
+                    for (int idCase = 0; idCase < 4; ++idCase) {
+                        for (NSString *bMark in bMarks) {
+                            for (int blurMode = 0; blurMode < 3; ++blurMode) {
+                                // blurMode: 0 = zero-blur silent target switch, 1 = post-blur key/click reconcile,
+                                //           2 = mid-reconcile switch inside `onMarkedRangeQuery`
+                                for (int op = 0; op < 8; ++op) {
+                                    if (blurMode == 2 && bMark.length == 0) continue;
+                                    Document *tDoc = [Document new];
+                                    tDoc.text = @"行尾";
+                                    tDoc.clientIdentifier = (idCase == 2) ? nil : @"window-1";
+                                    NoHasMarkedTextClientProxy *tProxy = nil;
+                                    id<IMKTextInput> tClient = (id<IMKTextInput>)tDoc;
+                                    if (!hasMarkAPI) {
+                                        tProxy = [NoHasMarkedTextClientProxy new];
+                                        tProxy.target = tDoc;
+                                        tClient = (id<IMKTextInput>)tProxy;
+                                    }
+                                    LearnedWords *tLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                                    QingInputController *tCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                               ranker:(SmartRanker *)[StubRanker new]
+                                                                                                             learning:tLearn
+                                                                                                                modes:nil
+                                                                                                               client:tClient];
+                                    simulatedSecureInput = NO;
+                                    [tCtl activateServer:tClient];
+                                    for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
+                                        tDoc.turnMutations = 0;
+                                        assert([tCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:tClient]);
+                                    }
+                                    assert(tCtl.candidatesVisible && tCtl.candidateClickHandler != nil);
+                                    void (^savedClick)(NSInteger) = tCtl.candidateClickHandler;
+
+                                    if (blurMode == 1) {
+                                        if (op == 1) {
+                                            // Keep panel visible so click handler executes full interactive ownership verification
+                                            [tCtl setValue:@YES forKey:@"_deferredUnderNilFocus"];
+                                        } else {
+                                            [tCtl setSimulatedFocusedClient:nil];
+                                            assert(![tCtl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.03) client:tClient]);
+                                            [tCtl setSimulatedFocusedClient:tClient];
+                                        }
+                                    } else if (blurMode == 2) {
+                                        [tCtl setValue:@YES forKey:@"_deferredUnderNilFocus"];
+                                    }
+
+                                    __weak Document *weakTDoc = tDoc;
+                                    void (^applySwitchToB)(void) = ^{
+                                        Document *d = weakTDoc;
+                                        if (!d) return;
+                                        d.text = @"二窗";
+                                        d.marked = bMark;
+                                        if (idCase == 0 || idCase == 2) {
+                                            d.clientIdentifier = @"window-2";
+                                        } else if (idCase == 1) {
+                                            d.clientIdentifier = nil;
+                                        } else {
+                                            d.throwClientIdentifier = YES;
+                                        }
+                                    };
+                                    if (blurMode == 2) {
+                                        tDoc.onMarkedRangeQuery = applySwitchToB;
+                                    } else {
+                                        applySwitchToB();
+                                    }
+
+                                    NSUInteger setBefore = tDoc.setMarkedCalls;
+                                    NSUInteger insBefore = tDoc.insertCalls;
+                                    tDoc.turnMutations = 0;
+
+                                    if (op == 0) {
+                                        BOOL handled = [tCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.05) client:tClient];
+                                        if (idCase < 3 && (bMark.length > 0 || !hasMarkAPI)) assert(!handled);
+                                    } else if (op == 1) {
+                                        savedClick(0);
+                                    } else if (op == 2) {
+                                        [tCtl handleEvent:keyDownEvent(0, @"1", 0, gSimEventClock + 0.05) client:tClient];
+                                    } else if (op == 3) {
+                                        [tCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.05) client:tClient];
+                                    } else if (op == 4) {
+                                        [tCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.05) client:tClient];
+                                    } else if (op == 5) {
+                                        [tCtl commitComposition:tClient];
+                                    } else if (op == 6) {
+                                        [tCtl deactivateServer:tClient];
+                                    } else {
+                                        if (blurMode == 2) tDoc.onMarkedRangeQuery = nil, applySwitchToB();
+                                        simulatedSecureInput = YES;
+                                        assert(![tCtl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.05) client:tClient]);
+                                        simulatedSecureInput = NO;
+                                    }
+
+                                    assert([tDoc.text isEqual:@"二窗"]);
+                                    assert([tDoc.marked isEqual:bMark]);
+                                    assert(tDoc.insertCalls == insBefore && tDoc.setMarkedCalls == setBefore);
+                                    assert(![tLearn rank:@[] input:@"dandu"].count);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Unresolved-mark cross-target protection & context isolation when B holds identical-offset "dan\u00A0du":
+                {
+                    Document *uDoc = [Document new];
+                    uDoc.text = @"行尾";
+                    uDoc.clientIdentifier = @"window-1";
+                    NoHasMarkedTextClientProxy *uProxy = [NoHasMarkedTextClientProxy new];
+                    uProxy.target = uDoc;
+                    id<IMKTextInput> uClient = (id<IMKTextInput>)uProxy;
+                    QingInputController *uCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                               ranker:(SmartRanker *)[StubRanker new]
+                                                                                             learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                modes:nil
+                                                                                               client:uClient];
+                    [uCtl activateServer:uClient];
+                    for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                        uDoc.turnMutations = 0;
+                        assert([uCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:uClient]);
+                    }
+                    assert([uDoc.text isEqual:@"行尾你好"] && [uCtl.session.context isEqual:@"你好"]);
+
+                    // Silent switch to "window-2" at identical cursor offset 4 purges context!
+                    uDoc.text = @"二窗前缀";
+                    uDoc.clientIdentifier = @"window-2";
+                    [uCtl.session prepareContextIn:uClient];
+                    assert(!uCtl.session.context.length);
+
+                    // Now leave an unresolvedMark for "dandu" on "window-1", then switch to "window-2" with "dan\u00A0du":
+                    uDoc.text = @"行尾";
+                    uDoc.clientIdentifier = @"window-1";
+                    [uCtl activateServer:uClient];
+                    for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
+                        uDoc.turnMutations = 0;
+                        assert([uCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:uClient]);
+                    }
+                    [uCtl setSimulatedFocusedClient:nil];
+                    uDoc.throwNextMarkedRange = YES;
+                    [uCtl commitComposition:uClient];
+                    assert([uCtl.session hasUnresolvedMarkForClient:uClient]);
+
+                    uDoc.text = @"二窗";
+                    uDoc.marked = @"dan\u00A0du";
+                    uDoc.clientIdentifier = @"window-2";
+                    [uCtl setSimulatedFocusedClient:uClient];
+                    NSUInteger sBefore = uDoc.setMarkedCalls;
+                    NSUInteger iBefore = uDoc.insertCalls;
+                    assert(![uCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.04) client:uClient]);
+                    assert(![uCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.06) client:uClient]);
+                    assert(![uCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.08) client:uClient]);
+                    assert([uDoc.text isEqual:@"二窗"] && [uDoc.marked isEqual:@"dan\u00A0du"]);
+                    assert(uDoc.setMarkedCalls == sBefore && uDoc.insertCalls == iBefore);
+                }
+            }
         }
         docA.text = @"A:你好单独";
         docA.marked = @"";

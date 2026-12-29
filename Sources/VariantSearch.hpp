@@ -1,12 +1,13 @@
 #pragma once
 #include "VariantChannel.hpp"
+#include "T9SyllablePrior.h"
 
 // Supports both v1 deterministic syllable-constrained search and v2 Joint Model
 // direct full-vocabulary autoregressive neural beam search.
 namespace qp_variant {
 using Parts = std::vector<Key>;
 using Path = std::pair<double, Parts>;
-constexpr size_t beamWidth = 16, maxPos0Beam = 32, maxParts = 12;
+constexpr size_t beamWidth = 16, maxPos0Beam = 32, maxParts = 16;
 constexpr size_t jointBeamWidth = 5, jointMaxSteps = 8;
 
 inline bool acceptable(NSString *s) {
@@ -433,22 +434,37 @@ inline std::vector<Path> segments(const Key &key, const Readings &index, bool al
         auto &heads = paths[i];
         if (heads.empty()) continue;
         std::sort(heads.rbegin(), heads.rend());
-        if (heads.size() > 12) heads.resize(12);
+        if (heads.size() > 14) heads.resize(14);
+        std::vector<int> headSylIds(heads.size(), -1);
+        for (size_t hi = 0; hi < heads.size(); ++hi) {
+            const auto &pr = heads[hi].second;
+            if (!pr.empty() && !pr.back().empty() && pr.back()[0] != '*')
+                headSylIds[hi] = t9PriorIdForSyllable(pr.back().c_str());
+        }
         uint32_t code = 0;
         for (size_t j = i; j < std::min(i + 6, key.size()); j++) {
             code = (code << 5) | uint32_t(key[j] - 'a' + 1);
             const size_t len = j + 1 - i;
-            auto append = [&](const Key &label, double reward) {
-                for (const auto &[score, prev] : heads) {
+            auto append = [&](const Key &label, double reward, int curSid = -1) {
+                for (size_t hi = 0; hi < heads.size(); ++hi) {
+                    const auto &[score, prev] = heads[hi];
                     if (prev.size() >= maxParts) continue;
-                    auto &next = paths[j + 1].emplace_back(score + reward, prev);
+                    double stepRwd = reward;
+                    if (curSid >= 0) {
+                        const int uCost = prev.empty() ? int(kT9SylStartCost[curSid]) : int(kT9SylUniCost[curSid]);
+                        stepRwd += std::clamp(0.0040 * double(48 - uCost), -0.48, 0.20);
+                        if (headSylIds[hi] >= 0)
+                            stepRwd += 0.0065 * double(t9SyllableBigramBonus(headSylIds[hi], curSid));
+                    }
+                    auto &next = paths[j + 1].emplace_back(score + stepRwd, prev);
                     next.second.push_back(label);
                 }
             };
             if (len >= 2 && index.isLegalCode(code)) {
                 Key sub = key.substr(i, len);
+                const int sid = t9PriorIdForSyllable(sub.c_str());
                 const double rwd = isRareStandaloneSyllable(sub) ? -2.20 : (-1.0 + 0.05 * double(len));
-                append(sub, rwd);
+                append(sub, rwd, sid);
             }
             if (len == 1 && (key[i] == 'a' || key[i] == 'e' || key[i] == 'o')) {
                 // "*a"/"*e"/"*o" already contain exact "a"/"e"/"o" (啊/哦/饿) PLUS ai/an/ang/ao/ei/en/er/ou (爱/矮/二/欧)!
@@ -508,7 +524,7 @@ struct Search {
         while (n < steps.size() && n < parts.size() && steps[n].part == parts[n]) ++n;
         return n;
     }
-    bool run(const Parts &parts, const Readings &index, Model &net, NSString *ctx = @"") {
+    bool run(const Parts &parts, const Readings &index, Model &net, NSString *ctx = @"", size_t customBeam = 0) {
         NSString *normCtx = ctx ?: @"";
         if (![cachedCtx isEqualToString:normCtx]) {
             steps.clear();
@@ -587,11 +603,12 @@ struct Search {
                 if (std::isfinite(value)) hits.push_back({value, uint16_t(i), t});
             }
             if (hits.empty()) return false;
-            const size_t baseBeam = (net.d > 256) ? size_t(10) : (net.modern ? size_t(14) : size_t(12));
-            const size_t pos0Beam = (!parts[0].empty() && parts[0][0] == '*')
-                                        ? ((net.d > 256) ? size_t(24) : size_t(32))
-                                        : ((net.d > 256) ? size_t(16) : size_t(20));
-            const size_t effBeam = (pos == 0 && parts.size() >= 2 && net.modern) ? pos0Beam : baseBeam;
+            const size_t baseBeam = customBeam ? customBeam : ((net.d > 256) ? size_t(10) : (net.modern ? size_t(14) : size_t(12)));
+            const size_t pos0Beam = customBeam ? std::min<size_t>(maxPos0Beam, customBeam + 5)
+                                               : ((!parts[0].empty() && parts[0][0] == '*')
+                                                      ? ((net.d > 256) ? size_t(24) : size_t(32))
+                                                      : ((net.d > 256) ? size_t(16) : size_t(20)));
+            const size_t effBeam = (pos == 0 && parts.size() >= 2 && (net.modern || customBeam > 0)) ? pos0Beam : baseBeam;
             const size_t width = std::min(hits.size(), effBeam);
             std::partial_sort(hits.begin(), hits.begin() + width, hits.end(), [](const Hit &a, const Hit &b) {
                 if (a.score != b.score) return a.score > b.score;
@@ -626,14 +643,21 @@ struct Search {
 };
 
 struct SearchState {
-    Search primary, secondary;
+    std::array<Search, 3> slots;
+    Search &pickSlot(const Parts &parts, NSString *ctx, size_t fallbackIdx) {
+        size_t bestIdx = 0, bestShared = slots[0].shared(parts, ctx);
+        for (size_t s = 1; s < slots.size(); ++s) {
+            size_t sh = slots[s].shared(parts, ctx);
+            if (sh > bestShared) { bestShared = sh; bestIdx = s; }
+        }
+        if (bestShared > 0) return slots[bestIdx];
+        return slots[std::min(fallbackIdx, slots.size() - 1)];
+    }
     template<class Offer>
     void run(const std::vector<Path> &paths, const Readings &index, Model &net, Offer offer, NSString *ctx = @"") {
         if (paths.empty()) return;
-        if (primary.shared(paths[0].second, ctx) < secondary.shared(paths[0].second, ctx))
-            std::swap(primary, secondary);
         for (size_t i = 0; i < paths.size(); i++) {
-            auto &search = i ? secondary : primary;
+            auto &search = pickSlot(paths[i].second, ctx, i);
             if (!search.run(paths[i].second, index, net, ctx)) return;
             search.emit(paths[i], index, offer);
         }
@@ -641,10 +665,8 @@ struct SearchState {
     template<class OfferIdx>
     void runIndexed(const std::vector<Path> &paths, const Readings &index, Model &net, NSString *ctx, OfferIdx offer) {
         if (paths.empty()) return;
-        if (primary.shared(paths[0].second, ctx) < secondary.shared(paths[0].second, ctx))
-            std::swap(primary, secondary);
         for (size_t i = 0; i < paths.size(); i++) {
-            auto &search = i ? secondary : primary;
+            auto &search = pickSlot(paths[i].second, ctx, i);
             if (!search.run(paths[i].second, index, net, ctx)) return;
             search.emit(paths[i], index, [&](NSString *w, double avg, double cost) {
                 offer(w, avg, cost, i);

@@ -788,6 +788,14 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
             _rankGeneration=_ranker.generation;
         }
         _rankState.disableCorrections=_engine.disableCorrections;
+        if ([_rankState respondsToSelector:@selector(setLearnedPhrases:)]) {
+#if TARGET_OS_IOS
+            BOOL passLearned = (_learning && !_learning.paused && !_t9Mode);
+#else
+            BOOL passLearned = (_learning && !_learning.paused);
+#endif
+            _rankState.learnedPhrases = passLearned ? [_learning activePhraseEntries] : nil;
+        }
 #if TARGET_OS_IOS
         BOOL allowLate = (_ranker.supportsVariants || _t9Mode);
 #else

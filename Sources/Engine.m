@@ -162,13 +162,15 @@ static inline uint32_t lowerAt(const uint8_t *bytes, size_t fileLen, const uint3
     return lo;
 }
 
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
+#include "T9SyllablePrior.h"
 typedef struct {
     char py[8];
     char t9[8];
     uint8_t len;
     uint8_t initial;
     uint8_t slot;
+    int16_t priorId;
 } T9Sound;
 #endif
 
@@ -179,7 +181,7 @@ typedef struct {
     NSData *_file;
     NSData *_shortFile;
     ShortIndex _short;
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
     T9Sound _t9Sounds[512];
     int _t9SoundCount;
 #endif
@@ -230,7 +232,7 @@ typedef struct {
     _shortFile = [NSData dataWithContentsOfFile:[resources stringByAppendingPathComponent:@"short.qps"]
                                        options:NSDataReadingMappedAlways error:nil];
     _short = shortIndex(_shortFile.bytes, _shortFile.length);
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
     _t9SoundCount = 0;
     for (uint32_t si = 0; si < _short.soundCount && _t9SoundCount < 512; ++si) {
         uint32_t code = _short.sounds[si].key;
@@ -261,6 +263,17 @@ typedef struct {
         ts->py[slen] = 0;
         ts->t9[slen] = 0;
         ts->initial = (uint8_t)(ts->py[0] - 'a' + 1);
+        ts->priorId = (int16_t)t9PriorIdForSyllable(ts->py);
+    }
+    // Sort _t9Sounds longest-syllable-first so t9ShortWalkSeq explores fewer-syllable whole words (e.g. tang+ka) before 2+2+2 splits!
+    for (int i = 1; i < _t9SoundCount; ++i) {
+        T9Sound keyS = _t9Sounds[i];
+        int j = i - 1;
+        while (j >= 0 && _t9Sounds[j].len < keyS.len) {
+            _t9Sounds[j + 1] = _t9Sounds[j];
+            --j;
+        }
+        _t9Sounds[j + 1] = keyS;
     }
 #endif
     return self;
@@ -354,8 +367,12 @@ static int rankHomophones(NSMutableArray<Candidate *> *out, const ShortList *lis
         Candidate *match = out[i];
         if (![match.text isEqual:preferred]) continue;
         // An insertion can complete a split but must not defeat an
-        // existing direct word solely because the index covered it.
-        if (direct && match.shortFullWord) return j < list->count ? list->scores[j] : 0;
+        // existing direct word solely because the index covered it,
+        // unless the direct word is weak and unindexed while short.qps is strong.
+        if (direct && match.shortFullWord) {
+            if (j < list->count || cost < 960 || list->scores[0] < 146)
+                return j < list->count ? list->scores[j] : 0;
+        }
         [out removeObjectAtIndex:i];
         // The preferred word can also have been produced as two
         // single characters. Its first character is no longer fixed.
@@ -421,7 +438,8 @@ static inline BOOL hasAmbiguousSyllableSpan(const char *s, int len) {
             }
             if (alt.count && alt.scores[0] >= PairFloor) {
                 NSString *altTop = shortText(alt.items[0]);
-                if (altTop.length >= 2 && altTop.length < length &&
+                BOOL crossCutSameLen = (length == 2 && altTop.length == 2 && path->costs[n] >= 910 && alt.scores[0] >= 136);
+                if (altTop.length >= 2 && (altTop.length < length || crossCutSameLen) &&
                     (alt.scores[0] >= 128 || path->costs[n] >= (int)altTop.length * 290)) {
                     for (NSUInteger i = 1; i < out.count; ++i) {
                         if ([out[i].text isEqual:altTop] && out[i].consumed == (NSUInteger)n) {
@@ -593,7 +611,7 @@ static NSString *sentence(const Path *path, int end) {
                 for (int i = 0; i < found.count; ++i) {
                     NSString *sw = shortText(found.items[i]);
                     if (sw.length != 2) continue;
-                    int scCost = MAX(200, 1865 - (found.scores[i] * 100) / 16);
+                    int scCost = MAX(200, 1665 - (found.scores[i] * 100) / 16);
                     NSNumber *cur = outCosts[sw];
                     if (!cur || scCost < cur.intValue) outCosts[sw] = @(scCost);
                 }
@@ -601,6 +619,26 @@ static NSString *sentence(const Path *path, int end) {
         }
     }
     return path.costs[n];
+}
+
+- (void)twoCharShortExactScores:(NSString *)input into:(NSMutableDictionary<NSString *, NSNumber *> *)outScores {
+    if (!outScores || !_short.words) return;
+    char key[MaxInput + 1] = {0};
+    int rawEnd[MaxInput + 1] = {0};
+    uint64_t breaks = 0;
+    int n = parse(input, key, rawEnd, &breaks);
+    if (n < 2 || n > 14 || breaks) return;
+    Path path = {0};
+    [self decode:&path key:key length:n breaks:0];
+    if (!path.best[n]) return;
+    uint64_t cuts = boundaries(&path, n);
+    if (__builtin_popcountll(cuts) != 3) return;
+    ShortList found = {0};
+    shortWalk(&_short, &found, key, n, 0, (uint32_t)(cuts & ~1ULL), 0, 0, 0);
+    for (int i = 0; i < found.count; ++i) {
+        NSString *sw = shortText(found.items[i]);
+        if (sw.length == 2) outScores[sw] = @(found.scores[i]);
+    }
 }
 
 static uint64_t boundaries(const Path *path, int n) {
@@ -626,9 +664,10 @@ static int parse(NSString *input, char *key, int *rawEnd, uint64_t *breaks) {
 // Search alternative multi-word segmentations across the full syllable lattice
 // (including cross-boundary word splits like 游戏+安+活 -> 有+现货, 看到底+一半 -> 看到+第一版,
 // 喝水+背 -> 和+水杯). Normal lookup and abbreviation paths don't pay for this search.
-enum { BeamWidth=28, SentenceLimit=24 };
+enum { BeamWidth=40, SentenceLimit=24 };
 typedef struct {
     int cost;
+    int rawCost;
     uint8_t chars;
     char text[3*SentenceLimit];
 } Reading;
@@ -637,18 +676,62 @@ typedef struct {
     Reading top[BeamWidth];
 } Beam;
 
-static void offerBytes(Beam *dest, const Reading *prefix, const char *utf8, int wchars, int wordCost) {
+static inline uint16_t utf8CjkAt(const char *u8) {
+    const unsigned char *p = (const unsigned char *)u8;
+    return (uint16_t)(((p[0] & 0x0f) << 12) | ((p[1] & 0x3f) << 6) | (p[2] & 0x3f));
+}
+
+static int pairsByteCost(const void *bytes, NSUInteger byteLen, uint16_t prev, uint16_t next) {
+    enum { kPairsChars = 0xa000 - 0x4e00 };
+    const size_t minHeader = 8 + (size_t)(kPairsChars + 1) * 4 + (size_t)kPairsChars * 2;
+    if (!bytes || byteLen < minHeader) return 72;
+    int j = (int)next - 0x4e00, i = (int)prev - 0x4e00;
+    if (j < 0 || j >= kPairsChars) return 180;
+    const uint32_t *rows = (const uint32_t *)bytes + 2;
+    const uint8_t *start = (const uint8_t *)(rows + kPairsChars + 1);
+    const uint8_t *fallback = start + kPairsChars;
+    const uint8_t *edges = fallback + kPairsChars;
+    if (i < 0 || i >= kPairsChars) return start[j];
+    uint32_t lo = rows[i], hi = rows[i + 1];
+    const size_t maxEdges = (byteLen - minHeader) / 3;
+    if (hi > maxEdges) return fallback[j];
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        const uint8_t *edge = edges + 3 * mid;
+        int dest = edge[0] + 256 * edge[1];
+        if (dest < j) lo = mid + 1;
+        else if (dest > j) hi = mid;
+        else return edge[2];
+    }
+    return fallback[j];
+}
+
+static void offerBytes(Beam *dest, const Reading *prefix, const char *utf8, int wchars, int wordCost,
+                       const void *pairsBytes, NSUInteger pairsLen) {
     int nextChars = (int)prefix->chars + wchars;
     if (wchars <= 0 || nextChars > SentenceLimit) return;
+    int rawCost = prefix->rawCost + wordCost;
     int cost = prefix->cost + wordCost;
     if (prefix->chars && wchars == 1 &&
-        !memcmp(prefix->text + 3 * (prefix->chars - 1), utf8, 3))
+        !memcmp(prefix->text + 3 * (prefix->chars - 1), utf8, 3)) {
+        rawCost -= 120;
         cost -= 120;
+    } else if (pairsBytes && prefix->chars > 0) {
+        uint16_t prevCh = utf8CjkAt(prefix->text + 3 * (prefix->chars - 1));
+        uint16_t nextCh = utf8CjkAt(utf8);
+        int pCost = pairsByteCost(pairsBytes, pairsLen, prevCh, nextCh);
+        int delta = (pCost - 72) * 2;
+        if (delta < -95) delta = -95;
+        else if (delta > 115) delta = 115;
+        cost += delta;
+    }
     if (dest->count == BeamWidth && cost >= dest->top[BeamWidth - 1].cost) return;
-    Reading next = {.cost = cost, .chars = (uint8_t)nextChars};
+    Reading next = {.cost = cost, .rawCost = rawCost, .chars = (uint8_t)nextChars};
     memcpy(next.text, prefix->text, 3 * prefix->chars);
     memcpy(next.text + 3 * prefix->chars, utf8, 3 * wchars);
     int slot = 0;
+    int sameLead = 0;
+    const int leadBytes = (nextChars >= 5) ? 3 * (nextChars - 2) : 0;
     for (int i = 0; i < dest->count; i++) {
         if (dest->top[i].chars == next.chars &&
             !memcmp(dest->top[i].text, next.text, 3 * nextChars)) {
@@ -656,6 +739,10 @@ static void offerBytes(Beam *dest, const Reading *prefix, const char *utf8, int 
             memmove(dest->top + i, dest->top + i + 1, (dest->count - i - 1) * sizeof(Reading));
             --dest->count;
             break;
+        }
+        if (leadBytes > 0 && dest->top[i].chars == next.chars && cost >= dest->top[i].cost &&
+            !memcmp(dest->top[i].text, next.text, (size_t)leadBytes)) {
+            if (++sameLead >= 4 && dest->count >= 16) return;
         }
         if (cost >= dest->top[i].cost) slot = i + 1;
     }
@@ -665,16 +752,25 @@ static void offerBytes(Beam *dest, const Reading *prefix, const char *utf8, int 
     dest->count = last + 1;
 }
 
-static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars) {
-    offerBytes(dest, prefix, row->data + row->keySize, wchars, row->cost);
+static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars,
+                  const void *pairsBytes, NSUInteger pairsLen) {
+    offerBytes(dest, prefix, row->data + row->keySize, wchars, row->cost, pairsBytes, pairsLen);
 }
 
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input {
-    return [self sentenceAlternatives:input excessCosts:nil];
+    return [self sentenceAlternatives:input excessCosts:nil pairs:nil];
 }
 
 - (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input
                                  excessCosts:(NSMutableDictionary<NSString *,NSNumber *> *)costs {
+    return [self sentenceAlternatives:input excessCosts:costs pairs:nil];
+}
+
+- (NSArray<NSString *> *)sentenceAlternatives:(NSString *)input
+                                 excessCosts:(NSMutableDictionary<NSString *,NSNumber *> *)costs
+                                       pairs:(NSData *)pairsData {
+    const void *pairsBytes = pairsData.bytes;
+    NSUInteger pairsLen = pairsData.length;
     char key[MaxInput+1]={0};
     int rawEnd[MaxInput+1]={0};
     uint64_t breaks=0;
@@ -694,6 +790,10 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
         if (r && (r->data[0]=='~' || (r->keySize==1 && r->data[0]!='a' && r->data[0]!='e' && r->data[0]!='o')))
             hasAbbrev = YES;
     }
+    if (size < 5) {
+        pairsBytes = NULL;
+        pairsLen = 0;
+    }
 
     Beam beams[MaxInput+1]={0};
     beams[0].count=1;
@@ -706,13 +806,14 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
                 end - start >= 2 && end - start <= 22) {
                 uint32_t subEnds = (uint32_t)((cuts >> start) & ((1ULL << (end - start + 1)) - 1) & ~1ULL);
                 int subSylls = __builtin_popcount(subEnds);
-                int pLim = MIN(4, beams[start].count);
+                int pLim = MIN(size >= 5 ? 6 : 4, beams[start].count);
                 if (subSylls >= 2 && subSylls <= 4) {
                     ShortList sub = {0};
                     shortWalk(&_short, &sub, key + start, end - start, 0, subEnds, 0, 0, 0);
-                    int minScore = PairFloor + (subSylls - 2) * 10;
+                    int minScore = (size >= 5 ? PairFloor - 6 : PairFloor) + (subSylls - 2) * 10;
+                    int subCap = (size >= 5) ? 4 : 2;
                     int addedSub = 0;
-                    for (int si = 0; si < sub.count && addedSub < 2 && sub.scores[si] >= minScore; ++si) {
+                    for (int si = 0; si < sub.count && addedSub < subCap && sub.scores[si] >= minScore; ++si) {
                         int wlen = sub.items[si]->text[3] ? 4 : (sub.items[si]->text[2] ? 3 : 2);
                         if (wlen != subSylls) continue;
                         char u8[12];
@@ -728,7 +829,7 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
                         int adjScore = MAX(0, (int)sub.scores[si] - (wlen - 2) * 9);
                         int scCost = MAX(300, (2000 - 135 * (wlen - 1)) - (adjScore * 100) / 16);
                         for (int j = 0; j < pLim; ++j)
-                            offerBytes(&beams[end], &beams[start].top[j], u8, wlen, scCost);
+                            offerBytes(&beams[end], &beams[start].top[j], u8, wlen, scCost, pairsBytes, pairsLen);
                         ++addedSub;
                     }
                 }
@@ -756,17 +857,47 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
                         int adjScore = MAX(0, (int)alt.scores[si] - (wlen - 2) * 9);
                         int scCost = MAX(320, (2000 - 135 * (wlen - 1)) - (adjScore * 100) / 16);
                         for (int j = 0; j < pLim; ++j)
-                            offerBytes(&beams[end], &beams[start].top[j], u8, wlen, scCost);
+                            offerBytes(&beams[end], &beams[start].top[j], u8, wlen, scCost, pairsBytes, pairsLen);
                         ++addedAlt;
+                    }
+                }
+            } else if (!hasAbbrev && _short.words && size >= 5 && size <= 16 &&
+                       ((cuts & (1ULL << start)) || (cuts & (1ULL << end))) &&
+                       end - start >= 4 && end - start <= 10) {
+                int aStart = MAX(0, start - 1);
+                int aLen = MIN(n - aStart, end - aStart + 1);
+                if (hasAmbiguousSyllableSpan(key + aStart, aLen)) {
+                    ShortList alt = {0};
+                    shortWalkFull(&_short, &alt, key + start, end - start, 0, 0, 0, 0, 0, 0, 0);
+                    int pLim = MIN(4, beams[start].count);
+                    int addedOff = 0;
+                    for (int si = 0; si < alt.count && addedOff < 2; ++si) {
+                        int wlen = alt.items[si]->text[3] ? 4 : (alt.items[si]->text[2] ? 3 : 2);
+                        if (wlen != 2) continue;
+                        if (alt.scores[si] < PairFloor + 6) break;
+                        char u8[6];
+                        BOOL okCjk = YES;
+                        for (int ci = 0; ci < 2; ++ci) {
+                            uint16_t ch = alt.items[si]->text[ci];
+                            if (ch < 0x4e00 || ch > 0x9fff) { okCjk = NO; break; }
+                            u8[3 * ci]     = (char)(0xe0 | (ch >> 12));
+                            u8[3 * ci + 1] = (char)(0x80 | ((ch >> 6) & 63));
+                            u8[3 * ci + 2] = (char)(0x80 | (ch & 63));
+                        }
+                        if (!okCjk) continue;
+                        int scCost = MAX(320, 1865 - ((int)alt.scores[si] * 100) / 16);
+                        for (int j = 0; j < pLim; ++j)
+                            offerBytes(&beams[end], &beams[start].top[j], u8, 2, scCost, pairsBytes, pairsLen);
+                        ++addedOff;
                     }
                 }
             }
             Matches range=suffix.heads[end-start];
             if (range.start>=range.end) continue;
             int foundWords=0, foundChars=0;
-            int wordLim = end-start==2 && key[start]=='d' && key[start+1]=='u' ? 8 : 6;
-            int charLim = (size <= 4) ? 6 : 7;
-            uint32_t scanEnd = MIN(range.end, range.start + (size <= 4 ? 22 : 36));
+            int wordLim = (end-start==2 && key[start]=='d' && key[start+1]=='u') ? 8 : (size >= 5 ? 10 : 6);
+            int charLim = (size <= 4) ? 6 : 8;
+            uint32_t scanEnd = MIN(range.end, range.start + (size <= 4 ? 22 : 52));
             for (uint32_t i=range.start; i<scanEnd && (foundWords<wordLim || foundChars<charLim); i++) {
                 const Row *r=rowAt(_bytes, _fileLen, _offsets, i);
                 if (!r || !r->textSize || (r->textSize % 3) != 0) continue;
@@ -785,20 +916,21 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
                 else ++foundWords;
                 int pLim = (wchars == 1 && foundChars > 3) ? MIN(2, beams[start].count) : beams[start].count;
                 for (int j=0; j<pLim; j++)
-                    offer(&beams[end], &beams[start].top[j], r, wchars);
+                    offer(&beams[end], &beams[start].top[j], r, wchars, pairsBytes, pairsLen);
             }
         }
     }
     NSMutableArray *result=[NSMutableArray array];
-    for (int i=0; i<beams[n].count && result.count<16; ++i) {
+    NSUInteger outCap = (size >= 5) ? 24 : 16;
+    for (int i=0; i<beams[n].count && result.count<outCap; ++i) {
         int csize = (int)beams[n].top[i].chars;
-        if (csize != size && !(!hasAbbrev && size >= 5 && csize == size - 1 && beams[n].top[i].cost <= path.costs[n] + 220))
+        if (csize != size && !(!hasAbbrev && size >= 5 && csize == size - 1 && beams[n].top[i].rawCost <= path.costs[n] + 220))
             continue;
         NSString *text=[[NSString alloc] initWithBytes:beams[n].top[i].text length:3*csize encoding:NSUTF8StringEncoding];
         if (text.length==(NSUInteger)csize) {
             [result addObject:text];
             if (costs) {
-                int excess = MAX(0, beams[n].top[i].cost - path.costs[n]);
+                int excess = MAX(0, beams[n].top[i].rawCost - path.costs[n]);
                 if (csize != size) {
                     costs[text] = @(excess);
                 } else {
@@ -824,6 +956,161 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
         }
     }
     return result;
+}
+
+enum { kMixBeam = 12 };
+typedef struct {
+    int cost;
+    uint8_t hasPhrase;
+    unichar text[16];
+} MixNode;
+
+static void offerMixNode(MixNode dp[][kMixBeam], int *dpCnt, int endPos, const MixNode *prev,
+                         const unichar *seg, int segLen, int segCost, uint8_t isPhrase,
+                         unichar ctxLast, const void *pairsBytes, NSUInteger pairsLen) {
+    unichar prevLast = (endPos - segLen > 0) ? prev->text[endPos - segLen - 1] : ctxLast;
+    int bCost = pairsBytes ? pairsByteCost(pairsBytes, pairsLen, prevLast, seg[0]) : 72;
+    int nextCost = prev->cost + segCost + (bCost - 68) * 3;
+    int cnt = dpCnt[endPos];
+    if (cnt == kMixBeam && nextCost >= dp[endPos][kMixBeam - 1].cost) return;
+    MixNode nxt = *prev;
+    nxt.cost = nextCost;
+    nxt.hasPhrase = (uint8_t)(prev->hasPhrase | isPhrase);
+    for (int k = 0; k < segLen; ++k) nxt.text[endPos - segLen + k] = seg[k];
+    int slot = 0;
+    for (int i = 0; i < cnt; ++i) {
+        if (!memcmp(dp[endPos][i].text, nxt.text, (size_t)endPos * sizeof(unichar))) {
+            if (nextCost >= dp[endPos][i].cost) return;
+            memmove(&dp[endPos][i], &dp[endPos][i + 1], (size_t)(cnt - i - 1) * sizeof(MixNode));
+            --cnt;
+            break;
+        }
+        if (nextCost >= dp[endPos][i].cost) slot = i + 1;
+    }
+    int last = MIN(cnt, kMixBeam - 1);
+    if (slot < last) memmove(&dp[endPos][slot + 1], &dp[endPos][slot], (size_t)(last - slot) * sizeof(MixNode));
+    dp[endPos][slot] = nxt;
+    dpCnt[endPos] = last + 1;
+}
+
+- (NSArray<NSString *> *)mixedPhraseCandidatesForParts:(NSArray<NSString *> *)parts
+                                           contextLast:(unichar)ctxLast
+                                                 pairs:(NSData *)pairsData {
+    const int m = (int)parts.count;
+    if (!_short.words || m < 4 || m > 14) return @[];
+    const void *pairsBytes = pairsData.bytes;
+    NSUInteger pairsLen = pairsData.length;
+
+    uint32_t initCodes[16] = {0};
+    uint32_t fullSlots[16] = {0};
+    uint16_t singleChars[16][8];
+    int singleCounts[16] = {0};
+
+    for (int i = 0; i < m; ++i) {
+        const char *s = parts[(NSUInteger)i].UTF8String;
+        if (!s || !s[0]) return @[];
+        if (s[0] == '*') {
+            char c0 = s[1];
+            if (c0 < 'a' || c0 > 'z') return @[];
+            initCodes[i] = (uint32_t)(c0 - 'a' + 1);
+            fullSlots[i] = 0;
+            BOOL isDigraph = (s[2] == 'h' && !s[3] && (c0 == 'z' || c0 == 'c' || c0 == 's'));
+            uint32_t lo = isDigraph ? _digraphBounds[c0 - 'a']['h' - 'a'] : _alphaBounds[c0 - 'a'];
+            uint32_t hi = isDigraph ? _digraphBounds[c0 - 'a']['h' - 'a' + 1] : _alphaBounds[c0 - 'a' + 1];
+            // Collect top frequent 1-char entries matching initial / digraph
+            uint32_t scanLim = MIN(hi, lo + 240);
+            for (uint32_t idx = lo; idx < scanLim && singleCounts[i] < 8; ++idx) {
+                const Row *r = rowAt(_bytes, _fileLen, _offsets, idx);
+                if (!r || r->textSize != 3 || r->breaks || r->data[0] != c0) continue;
+                if (isDigraph && (r->keySize < 2 || r->data[1] != 'h')) continue;
+                uint16_t ch = utf8CjkAt(r->data + r->keySize);
+                if (ch < 0x4e00 || ch > 0x9fff) continue;
+                BOOL dup = NO;
+                for (int k = 0; k < singleCounts[i]; ++k) if (singleChars[i][k] == ch) { dup = YES; break; }
+                if (!dup) singleChars[i][singleCounts[i]++] = ch;
+            }
+        } else {
+            size_t slen = strlen(s);
+            if (slen < 1 || slen > 6) return @[];
+            if (s[0] < 'a' || s[0] > 'z') return @[];
+            initCodes[i] = (uint32_t)(s[0] - 'a' + 1);
+            uint32_t code = 0;
+            for (size_t k = 0; k < slen; ++k) {
+                if (s[k] < 'a' || s[k] > 'z') return @[];
+                code = (code << 5) | (uint32_t)(s[k] - 'a' + 1);
+            }
+            const ShortKey *sk = shortFind(_short.sounds, _short.soundCount, code);
+            if (!sk || !sk->value || sk->value > 63) return @[];
+            fullSlots[i] = sk->value;
+            for (Candidate *c in [self characters:parts[(NSUInteger)i]]) {
+                if (c.text.length != 1) continue;
+                unichar uch = [c.text characterAtIndex:0];
+                if (uch >= 0x4e00 && uch <= 0x9fff) {
+                    singleChars[i][singleCounts[i]++] = uch;
+                    if (singleCounts[i] >= 8) break;
+                }
+            }
+        }
+    }
+
+    MixNode dp[17][kMixBeam];
+    int dpCnt[17] = {0};
+    memset(&dp[0][0], 0, sizeof(MixNode));
+    dpCnt[0] = 1;
+
+    for (int start = 0; start < m; ++start) {
+        if (!dpCnt[start]) continue;
+        const int pLim = MIN(6, dpCnt[start]);
+        // 1. Multi-character (2..4) short.qps phrase transitions
+        for (int len = 2; len <= 4 && start + len <= m; ++len) {
+            uint32_t inits = 0, mask = 0, slots = 0;
+            for (int k = 0; k < len; ++k) {
+                inits = (inits << 5) | initCodes[start + k];
+                if (fullSlots[start + k]) {
+                    mask |= (63u << (k * 6));
+                    slots |= (fullSlots[start + k] << (k * 6));
+                }
+            }
+            ShortList slist = {0};
+            shortMatches(&_short, &slist, inits, len, mask, slots);
+            int slim = MIN(4, slist.count);
+            for (int wi = 0; wi < slim; ++wi) {
+                if (slist.scores[wi] < PairFloor) break;
+                unichar wbuf[4];
+                BOOL ok = YES;
+                for (int k = 0; k < len; ++k) {
+                    uint16_t ch = slist.items[wi]->text[k];
+                    if (ch < 0x4e00 || ch > 0x9fff) { ok = NO; break; }
+                    wbuf[k] = ch;
+                }
+                if (!ok || (len < 4 && slist.items[wi]->text[len] != 0)) continue;
+                int pCost = MAX(220, (1880 - 125 * (len - 2)) - ((int)slist.scores[wi] * 100) / 16);
+                for (int j = 0; j < pLim; ++j) {
+                    offerMixNode(dp, dpCnt, start + len, &dp[start][j], wbuf, len, pCost, 1,
+                                 ctxLast, pairsBytes, pairsLen);
+                }
+            }
+        }
+        // 2. Single-character bridge transitions (up to 6 top chars)
+        int cLim = MIN(6, singleCounts[start]);
+        int bLim = MIN(4, dpCnt[start]);
+        for (int ci = 0; ci < cLim; ++ci) {
+            unichar ch = singleChars[start][ci];
+            int cCost = 430 + ci * 22;
+            for (int j = 0; j < bLim; ++j) {
+                offerMixNode(dp, dpCnt, start + 1, &dp[start][j], &ch, 1, cCost, 0,
+                             ctxLast, pairsBytes, pairsLen);
+            }
+        }
+    }
+
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:4];
+    for (int i = 0; i < dpCnt[m] && out.count < 4; ++i) {
+        if (!dp[m][i].hasPhrase) continue;
+        NSString *s = [NSString stringWithCharacters:dp[m][i].text length:(NSUInteger)m];
+        if (s.length == (NSUInteger)m && ![out containsObject:s]) [out addObject:s];
+    }
+    return out;
 }
 
 - (NSArray<NSString *> *)syllables:(NSString *)input {
@@ -852,10 +1139,12 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
     uint64_t cuts = boundaries(&path, n);
     uint64_t longStarts=0, compStarts=0;
     if (longMask || compMask) {
+        int totalSylls = __builtin_popcountll(cuts) - 1;
         for (int end=n; end; end=path.prev[end]) {
             uint64_t inside=path.best[end]->breaks;
             if (__builtin_popcountll(inside)>=2) {
-                longStarts|=(inside|1ULL)<<path.prev[end];
+                if (totalSylls < 6 || __builtin_popcountll(inside) >= 3 || path.best[end]->cost <= 920)
+                    longStarts|=(inside|1ULL)<<path.prev[end];
                 compStarts|=(inside|1ULL)<<path.prev[end];
             } else if (inside && path.best[end]->cost<=640) {
                 compStarts|=(inside|1ULL)<<path.prev[end];
@@ -872,6 +1161,160 @@ static void offer(Beam *dest, const Reading *prefix, const Row *row, int wchars)
         from = i;
     }
     return parts;
+}
+
+static void upsertWordSpan(QPWordSpan *spans, int *count, int maxSpans,
+                           uint8_t startSyl, uint8_t sylLen, uint16_t cost, const unichar *chars) {
+    for (int i = 0; i < *count; ++i) {
+        if (spans[i].startSyl == startSyl && spans[i].sylLen == sylLen &&
+            !memcmp(spans[i].chars, chars, (size_t)sylLen * sizeof(unichar))) {
+            if (cost < spans[i].cost) spans[i].cost = cost;
+            return;
+        }
+    }
+    if (*count >= maxSpans) return;
+    QPWordSpan *dst = &spans[(*count)++];
+    dst->startSyl = startSyl;
+    dst->sylLen = sylLen;
+    dst->cost = cost;
+    memset(dst->chars, 0, sizeof(dst->chars));
+    memcpy(dst->chars, chars, (size_t)sylLen * sizeof(unichar));
+}
+
+- (int)wordSpansForInput:(NSString *)input
+                longMask:(uint64_t *)outLongMask
+                compMask:(uint64_t *)outCompMask
+               syllables:(NSArray<NSString *> * __autoreleasing *)outSyllables
+                   spans:(QPWordSpan *)outSpans
+                maxSpans:(int)maxSpans {
+    if (outLongMask) *outLongMask = 0;
+    if (outCompMask) *outCompMask = 0;
+    if (outSyllables) *outSyllables = @[];
+    char key[MaxInput + 1] = {0};
+    int rawEnd[MaxInput + 1] = {0};
+    uint64_t breaks = 0;
+    int n = parse(input, key, rawEnd, &breaks);
+    if (!n || breaks) return 0;
+    Path path = {0};
+    [self decode:&path key:key length:n breaks:0];
+    if (!path.best[n]) return 0;
+    uint64_t cuts = boundaries(&path, n);
+    int totalSylls = __builtin_popcountll(cuts) - 1;
+    if (totalSylls < 5 || totalSylls > 16) return 0;
+
+    uint64_t longStarts = 0, compStarts = 0;
+    for (int end = n; end; end = path.prev[end]) {
+        uint64_t inside = path.best[end]->breaks;
+        if (__builtin_popcountll(inside) >= 2) {
+            if (totalSylls < 6 || __builtin_popcountll(inside) >= 3 || path.best[end]->cost <= 920)
+                longStarts |= (inside | 1ULL) << path.prev[end];
+            compStarts |= (inside | 1ULL) << path.prev[end];
+        } else if (inside && path.best[end]->cost <= 640) {
+            compStarts |= (inside | 1ULL) << path.prev[end];
+        }
+    }
+
+    int sylPos[17] = {0};
+    int sCnt = 0;
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:(NSUInteger)totalSylls];
+    for (int i = 1, from = 0; i <= n && sCnt < 16; ++i) {
+        if (!(cuts & (1ULL << i))) continue;
+        if (outLongMask && (longStarts & (1ULL << from))) *outLongMask |= 1ULL << sCnt;
+        if (outCompMask && (compStarts & (1ULL << from))) *outCompMask |= 1ULL << sCnt;
+        NSString *sy = [[NSString alloc] initWithBytes:key + from length:(NSUInteger)(i - from) encoding:NSUTF8StringEncoding];
+        if (!sy.length) return 0;
+        [parts addObject:sy];
+        sylPos[++sCnt] = i;
+        from = i;
+    }
+    if (sCnt != totalSylls) return 0;
+    if (outSyllables) *outSyllables = parts;
+    if (!outSpans || maxSpans <= 0) return 0;
+
+    int spanCount = 0;
+    for (int s = 0; s + 2 <= sCnt && spanCount < maxSpans; ++s) {
+        int start = sylPos[s];
+        Path suffix = {0};
+        [self extend:&suffix from:0 key:key + start length:n - start breaks:0 abbreviated:NO];
+        int maxE = MIN(sCnt, s + 6);
+        for (int e = s + 2; e <= maxE && spanCount < maxSpans; ++e) {
+            int end = sylPos[e];
+            int wLen = e - s;
+            int spanBytes = end - start;
+            if (spanBytes < 2) continue;
+
+            // 1. Multi-character words from words.bin
+            Matches range = suffix.heads[spanBytes];
+            if (range.start < range.end) {
+                int addedW = 0;
+                uint32_t lim = MIN(range.end, range.start + 28);
+                for (uint32_t idx = range.start; idx < lim && addedW < 5; ++idx) {
+                    const Row *r = rowAt(_bytes, _fileLen, _offsets, idx);
+                    if (!r || r->textSize != 3 * wLen || r->cost > 1180) continue;
+                    if (__builtin_popcountll(r->breaks) != wLen - 1) continue;
+                    unichar wChars[6];
+                    BOOL okCjk = YES;
+                    const char *u8 = r->data + r->keySize;
+                    for (int k = 0; k < wLen; ++k) {
+                        const unsigned char *p = (const unsigned char *)(u8 + 3 * k);
+                        if (p[0] < 0xe4 || p[0] > 0xe9) { okCjk = NO; break; }
+                        wChars[k] = utf8CjkAt(u8 + 3 * k);
+                    }
+                    if (!okCjk) continue;
+                    upsertWordSpan(outSpans, &spanCount, maxSpans, (uint8_t)s, (uint8_t)wLen, r->cost, wChars);
+                    ++addedW;
+                }
+            }
+
+            // 2. Supplemental 2..4-char phrases from short.qps (exact cuts + cross-cut ambiguous spans like fangan -> 方案)
+            if (_short.words && wLen >= 2 && wLen <= 4 && spanBytes <= 22) {
+                uint32_t subEnds = (uint32_t)((cuts >> start) & ((1ULL << (spanBytes + 1)) - 1) & ~1ULL);
+                ShortList sub = {0};
+                shortWalk(&_short, &sub, key + start, spanBytes, 0, subEnds, 0, 0, 0);
+                int minSc = (PairFloor - 6) + (wLen - 2) * 10;
+                int addedS = 0;
+                for (int si = 0; si < sub.count && addedS < 4 && sub.scores[si] >= minSc; ++si) {
+                    int swLen = sub.items[si]->text[3] ? 4 : (sub.items[si]->text[2] ? 3 : 2);
+                    if (swLen != wLen) continue;
+                    unichar wChars[6];
+                    BOOL okCjk = YES;
+                    for (int k = 0; k < wLen; ++k) {
+                        uint16_t ch = sub.items[si]->text[k];
+                        if (ch < 0x4e00 || ch > 0x9fff) { okCjk = NO; break; }
+                        wChars[k] = ch;
+                    }
+                    if (!okCjk) continue;
+                    int adjScore = MAX(0, (int)sub.scores[si] - (wLen - 2) * 9);
+                    int scCost = MAX(280, (2000 - 135 * (wLen - 1)) - (adjScore * 100) / 16);
+                    upsertWordSpan(outSpans, &spanCount, maxSpans, (uint8_t)s, (uint8_t)wLen, (uint16_t)MIN(scCost, 1200), wChars);
+                    ++addedS;
+                }
+                if (wLen <= 3 && spanBytes >= 4 && spanBytes <= 15 && hasAmbiguousSyllableSpan(key + start, spanBytes)) {
+                    ShortList alt = {0};
+                    shortWalkFull(&_short, &alt, key + start, spanBytes, 0, 0, subEnds, 0, 0, 0, 0);
+                    int addedA = 0;
+                    for (int si = 0; si < alt.count && addedA < 2; ++si) {
+                        int swLen = alt.items[si]->text[3] ? 4 : (alt.items[si]->text[2] ? 3 : 2);
+                        if (swLen != wLen) continue;
+                        if (alt.scores[si] < PairFloor + 6 + (wLen - 2) * 10) break;
+                        unichar wChars[6];
+                        BOOL okCjk = YES;
+                        for (int k = 0; k < wLen; ++k) {
+                            uint16_t ch = alt.items[si]->text[k];
+                            if (ch < 0x4e00 || ch > 0x9fff) { okCjk = NO; break; }
+                            wChars[k] = ch;
+                        }
+                        if (!okCjk) continue;
+                        int adjScore = MAX(0, (int)alt.scores[si] - (wLen - 2) * 9);
+                        int scCost = MAX(300, (2000 - 135 * (wLen - 1)) - (adjScore * 100) / 16);
+                        upsertWordSpan(outSpans, &spanCount, maxSpans, (uint8_t)s, (uint8_t)wLen, (uint16_t)MIN(scCost, 1200), wChars);
+                        ++addedA;
+                    }
+                }
+            }
+        }
+    }
+    return spanCount;
 }
 
 - (NSArray<Candidate *> *)characters:(NSString *)syllable {
@@ -1287,6 +1730,25 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
     return places.start<places.end ? word([self row:places.start]) : nil;
 }
 
+- (NSArray<NSString *> *)pureInitialPhrasesForInput:(NSString *)input limit:(NSUInteger)limit {
+    if (!limit) return @[];
+    char key[MaxInput+1]={0};
+    int rawEnd[MaxInput+1]={0};
+    uint64_t breaks=0;
+    int n=parse(input,key,rawEnd,&breaks);
+    if (n<3 || n>8 || breaks || strpbrk(key,"aeiouv")) return @[];
+    Matches m=[self tagged:key length:n marker:'@' limit:(int)MIN(limit, 16u)];
+    if (m.start>=m.end) return @[];
+    NSMutableArray<NSString *> *res=[NSMutableArray arrayWithCapacity:(NSUInteger)(m.end-m.start)];
+    for (uint32_t i=m.start; i<m.end && res.count<limit; ++i) {
+        const Row *r=[self row:i];
+        if (!r || r->textSize!=3*n) continue;
+        NSString *w=word(r);
+        if (w.length==(NSUInteger)n && ![res containsObject:w]) [res addObject:w];
+    }
+    return res;
+}
+
 - (void)addNames:(NSMutableArray<Candidate *> *)out key:(const char *)key
           length:(int)n path:(const Path *)path {
     if (n<4 || n>24 || !path->prev[n]) return;
@@ -1478,6 +1940,37 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
             [self typingCorrection:out key:key length:n path:&path full:full literal:literal];
         if (tryPair) [self shortAlternatives:out key:key length:n path:&path full:full literal:literal];
     }
+    if (!full && !breaks && n>=3 && n<=8 && !strpbrk(key,"aeiouv")) {
+        Matches pureInit=[self tagged:key length:n marker:'@' limit:6];
+        if (pureInit.start<pureInit.end) {
+            // Keep out[0] incumbent intact; insert '@' complete conversational phrases on page 1 (slots 1..4)
+            // so SmartRanker / VariantRanker 8M LM promotes them only when neural fluency clearly wins!
+            NSUInteger insPos = out.count > 0 ? 1 : 0;
+            while (insPos < out.count && insPos < 3 &&
+                   out[insPos].consumed == (NSUInteger)rawEnd[n] && !out[insPos].composedInitials && !out[insPos].corrected) {
+                ++insPos;
+            }
+            int pAdded = 0;
+            for (uint32_t idx = pureInit.start; idx < pureInit.end && pAdded < 4; ++idx) {
+                const Row *r = [self row:idx];
+                if (!r || r->textSize != 3 * n) continue;
+                NSString *pw = word(r);
+                if (pw.length != (NSUInteger)n) continue;
+                BOOL exists = NO;
+                for (Candidate *ec in out) {
+                    if (ec.consumed == (NSUInteger)rawEnd[n] && [ec.text isEqualToString:pw]) { exists = YES; break; }
+                }
+                if (exists) continue;
+                Candidate *pc = [Candidate new];
+                pc.text = pw;
+                pc.consumed = (NSUInteger)rawEnd[n];
+                pc.composedInitials = (out.count > 0 && out.firstObject.composedInitials);
+                [out insertObject:pc atIndex:MIN(insPos, out.count)];
+                ++insPos;
+                ++pAdded;
+            }
+        }
+    }
     if (full && !breaks) [self addNames:out key:key length:n path:&path];
     if (!_disableEnglish && n>=2) {
         [self.english augment:out input:input fullPinyin:full decode:^NSString *(NSString *keyPart) {
@@ -1512,8 +2005,8 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
     return out;
 }
 
-#if TARGET_OS_IOS
-#pragma mark - T9 9-Key Pinyin Lattice Decoder (iOS Only)
+#if TARGET_OS_IOS || defined(QP_ENABLE_T9)
+#pragma mark - T9 9-Key Pinyin Lattice Decoder (iOS & T9 Bench)
 
 static inline char t9DigitForLetter(char ch) {
     static const char kMap[26] = {
@@ -1595,10 +2088,11 @@ static int formatRowPinyin(const Row *r, int matchLen, char *out, int cap) {
     return pos;
 }
 
-enum { T9BeamCap = 28, T9MaxHan = 40, T9MaxPy = 160 };
+enum { T9BeamCap = 42, T9MaxHan = 40, T9MaxPy = 160 };
 
 typedef struct {
     int cost;
+    int16_t lastSylId;
     uint8_t chars;
     uint8_t pyLen;
     uint8_t abbreviated;
@@ -1611,6 +2105,35 @@ typedef struct {
     T9BeamItem top[T9BeamCap];
 } T9BeamSlot;
 
+static int t9SegmentPriorBonus(const char *pySeg, int pySegLen, int prevLastId, int *outLastId) {
+    *outLastId = prevLastId;
+    if (!pySeg || pySegLen <= 0) return 0;
+    int cur = prevLastId;
+    int bonus = 0;
+    int i = 0;
+    while (i < pySegLen) {
+        while (i < pySegLen && pySeg[i] == ' ') ++i;
+        int s = i;
+        while (i < pySegLen && pySeg[i] != ' ') ++i;
+        int slen = i - s;
+        if (slen <= 0 || slen > 6) continue;
+        char buf[8];
+        memcpy(buf, pySeg + s, (size_t)slen);
+        buf[slen] = 0;
+        int sid = t9PriorIdForSyllable(buf);
+        if (sid >= 0) {
+            if (cur >= 0) {
+                bonus += t9SyllableBigramBonus(cur, sid);
+            }
+            cur = sid;
+        } else {
+            cur = -1;
+        }
+    }
+    *outLastId = cur;
+    return bonus;
+}
+
 static void t9OfferBeam(T9BeamSlot *dest, const T9BeamItem *prefix,
                         const char *utf8, int wchars,
                         const char *pySeg, int pySegLen,
@@ -1619,12 +2142,19 @@ static void t9OfferBeam(T9BeamSlot *dest, const T9BeamItem *prefix,
     int sep = (prefix->pyLen > 0 && pySegLen > 0) ? 1 : 0;
     int nextPyLen = (int)prefix->pyLen + sep + pySegLen;
     if (wchars <= 0 || nextChars > T9MaxHan || nextPyLen >= T9MaxPy) return;
+    int prevLast = prefix->chars > 0 ? (int)prefix->lastSylId : -1;
+    int nextLast = -1;
+    int sylBonus = isAbbr ? 0 : t9SegmentPriorBonus(pySeg, pySegLen, prevLast, &nextLast);
     int stepPenalty = prefix->chars > 0 ? (wchars == 1 ? 85 : 45) : 0;
+    if (prefix->chars > 0 && sylBonus > 0) {
+        stepPenalty = MAX(10, stepPenalty - MIN(68, sylBonus * 3 / 2));
+    }
     int cost = prefix->cost + edgeCost + stepPenalty;
     if (dest->count == T9BeamCap && cost >= dest->top[T9BeamCap - 1].cost) return;
 
     T9BeamItem next;
     next.cost = cost;
+    next.lastSylId = (int16_t)nextLast;
     next.chars = (uint8_t)nextChars;
     next.pyLen = (uint8_t)nextPyLen;
     next.abbreviated = (uint8_t)(prefix->abbreviated | isAbbr);
@@ -1636,6 +2166,7 @@ static void t9OfferBeam(T9BeamSlot *dest, const T9BeamItem *prefix,
     next.py[nextPyLen] = 0;
 
     int slot = 0;
+    int samePy = 0;
     for (int i = 0; i < dest->count; ++i) {
         if (dest->top[i].chars == next.chars &&
             !memcmp(dest->top[i].text, next.text, (size_t)(3 * nextChars))) {
@@ -1643,6 +2174,10 @@ static void t9OfferBeam(T9BeamSlot *dest, const T9BeamItem *prefix,
             memmove(dest->top + i, dest->top + i + 1, (size_t)(dest->count - i - 1) * sizeof(T9BeamItem));
             --dest->count;
             break;
+        }
+        if (!next.abbreviated && dest->top[i].pyLen == next.pyLen && cost >= dest->top[i].cost &&
+            !memcmp(dest->top[i].py, next.py, next.pyLen)) {
+            if (++samePy >= 4 && dest->count >= 14) return;
         }
         if (cost >= dest->top[i].cost) slot = i + 1;
     }
@@ -1652,6 +2187,16 @@ static void t9OfferBeam(T9BeamSlot *dest, const T9BeamItem *prefix,
     }
     dest->top[slot] = next;
     dest->count = last + 1;
+}
+
+static void t9PushPhoneticEdit(char edits[][MaxInput + 2], int *editLens, int *editCount, const char *ebuf, int elen) {
+    if (elen < 4 || elen > 24 || *editCount >= 22) return;
+    for (int k = 0; k < *editCount; ++k) {
+        if (editLens[k] == elen && !memcmp(edits[k], ebuf, (size_t)elen)) return;
+    }
+    memcpy(edits[*editCount], ebuf, (size_t)elen);
+    edits[*editCount][elen] = 0;
+    editLens[(*editCount)++] = elen;
 }
 
 static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
@@ -1686,11 +2231,12 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
                              lo:(uint32_t)lo
                              hi:(uint32_t)hi
                         spanReq:(uint64_t)spanReq {
-    if (lo >= hi || !beams[start].count || len < 1 || len > 8) return;
+    if (lo >= hi || !beams[start].count || len < 1 || len > 18) return;
     int pLim = MIN(3, beams[start].count);
-    int bestCost1 = INT_MAX, bestCost2 = INT_MAX;
-    const Row *best1 = NULL, *best2 = NULL;
-    uint32_t scanLim = MIN(hi, lo + 128);
+    int bestCost1 = INT_MAX, bestCostMulti = INT_MAX;
+    const Row *best1 = NULL, *bestMulti = NULL;
+    int bestMultiChars = 0;
+    uint32_t scanLim = MIN(hi, lo + 160);
     for (uint32_t idx = lo; idx < scanLim; ++idx) {
         const Row *r = rowAt(_bytes, _fileLen, _offsets, idx);
         int wchars = 0;
@@ -1699,26 +2245,33 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
         uint64_t prefixMask = (len < 64) ? (((1ULL << len) - 1) & ~1ULL) : ~1ULL;
         if ((r->breaks & prefixMask & spanReq) != (spanReq & prefixMask)) continue;
         int prefixSylls = 1 + __builtin_popcountll(r->breaks & prefixMask);
-        if (wchars == 1 && prefixSylls == 1) {
+        if (wchars == 1 && prefixSylls == 1 && len <= 6) {
             if (r->cost < bestCost1) { bestCost1 = r->cost; best1 = r; }
-        } else if (wchars == 2 && prefixSylls == 2 && r->keySize <= len + 4) {
-            if (r->cost < bestCost2) { bestCost2 = r->cost; best2 = r; }
+        } else if (wchars >= 2 && wchars <= 4 && prefixSylls == wchars && r->keySize <= len + 4) {
+            int effCost = (int)r->cost + 35 * ((int)r->keySize - len);
+            if (effCost < bestCostMulti) {
+                bestCostMulti = effCost;
+                bestMulti = r;
+                bestMultiChars = wchars;
+            }
         }
     }
-    char pyBuf[32];
+    char pyBuf[64];
     if (best1) {
         int pyLen = formatRowPinyin(best1, len, pyBuf, (int)sizeof(pyBuf));
-        int pen = (start == 0 && len == 1) ? 140 : 420;
+        int pen = (start == 0 && len == 1) ? 140 : 260;
         for (int j = 0; j < pLim; ++j) {
             t9OfferBeam(&beams[start + len], &beams[start].top[j],
                         best1->data + best1->keySize, 1, pyBuf, pyLen, best1->cost + pen, 1);
         }
     }
-    if (best2) {
-        int pyLen = formatRowPinyin(best2, len, pyBuf, (int)sizeof(pyBuf));
+    if (bestMulti) {
+        int pyLen = formatRowPinyin(bestMulti, len, pyBuf, (int)sizeof(pyBuf));
+        int missing = MAX(1, (int)bestMulti->keySize - len);
+        int pen = 110 + 35 * missing;
         for (int j = 0; j < pLim; ++j) {
             t9OfferBeam(&beams[start + len], &beams[start].top[j],
-                        best2->data + best2->keySize, 2, pyBuf, pyLen, best2->cost + 440, 1);
+                        bestMulti->data + bestMulti->keySize, bestMultiChars, pyBuf, pyLen, bestMulti->cost + pen, 1);
         }
     }
 }
@@ -1782,6 +2335,25 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
         for (int j = 0; j < beamParents; ++j) {
             t9OfferBeam(&beams[end], &beams[start].top[j],
                         r->data + r->keySize, wchars, pyBuf, pyLen, r->cost, 0);
+        }
+        // Supplement multi-word T9 sentence DP beams with calibrated 2-char words from short.qps
+        if ((start > 0 || end < n) && wordsTaken == 1 && _short.words && wchars == 2 &&
+            (end - start) >= 2 && (end - start) <= 12 && r->breaks < (1ULL << (end - start))) {
+            ShortList slist = {0};
+            shortWalk(&_short, &slist, r->data, end - start, 0,
+                      (uint32_t)(r->breaks | (1ULL << (end - start))), 0, 0, 0);
+            int slim = MIN(2, slist.count);
+            for (int wi = 0; wi < slim; ++wi) {
+                if (slist.scores[wi] < PairFloor) break;
+                NSString *sw = shortText(slist.items[wi]);
+                const char *su8 = sw.UTF8String;
+                if (!su8 || sw.length != 2) continue;
+                int scost = MAX(180, 1865 - (slist.scores[wi] * 100) / 16);
+                for (int j = 0; j < MIN(3, pLim); ++j) {
+                    t9OfferBeam(&beams[end], &beams[start].top[j],
+                                su8, 2, pyBuf, pyLen, scost, 0);
+                }
+            }
         }
         if (wordsTaken >= 6 && charsTaken >= 5 && (start > 0 || end < n || directTaken >= 24)) break;
     }
@@ -1918,7 +2490,7 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
                       directFull:directFull
                       directSeen:directSeen
                         prefixes:prefixes];
-        } else if (end == n && exactEnd < subHi && (offset + 1) <= 8) {
+        } else if (end == n && exactEnd < subHi && (offset + 1) <= 18) {
             [self t9OfferPrefixCompletion:beams
                                     start:start
                                       len:offset + 1
@@ -2162,6 +2734,144 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
     }
 }
 
+- (void)t9InjectShortSpansAt:(int)start
+                         seq:(const char *)seq
+                    totalLen:(int)n
+                      breaks:(uint64_t)breaks
+                 matchCounts:(const int *)mCounts
+                    matchIds:(const int (*)[28])mIds
+                       beams:(T9BeamSlot *)beams {
+    (void)seq;
+    if (!_short.words || !beams[start].count || start >= n - 2) return;
+    const int c1 = MIN(10, mCounts[start]);
+    if (c1 <= 0) return;
+    const int pLim = MIN(4, beams[start].count);
+    char pyPair[16];
+    for (int i1 = 0; i1 < c1; ++i1) {
+        const T9Sound *s1 = &_t9Sounds[mIds[start][i1]];
+        const int mid = start + s1->len;
+        if (mid >= n) continue;
+        const int c2 = MIN(10, mCounts[mid]);
+        const int u1 = (s1->priorId >= 0) ? (int)(start == 0 ? kT9SylStartCost[s1->priorId] : kT9SylUniCost[s1->priorId]) : 85;
+        for (int i2 = 0; i2 < c2; ++i2) {
+            const T9Sound *s2 = &_t9Sounds[mIds[mid][i2]];
+            const int end = mid + s2->len;
+            if (end > n || (start == 0 && end == n)) continue;
+            if (end < n && (breaks & (1ULL << mid)) == 0 && s1->len == 1 && s2->len == 1) continue;
+            const int u2 = (s2->priorId >= 0) ? (int)kT9SylUniCost[s2->priorId] : 85;
+            const int bi = (s1->priorId >= 0 && s2->priorId >= 0) ? t9SyllableBigramBonus(s1->priorId, s2->priorId) : 0;
+            if (u1 + u2 - 2 * bi > 116) continue;
+            uint32_t pairInit = (s1->initial << 5) | s2->initial;
+            uint32_t pairMask = 63u | (63u << 6);
+            uint32_t pairSlots = (uint32_t)s1->slot | ((uint32_t)s2->slot << 6);
+            ShortList slist = {0};
+            shortMatches(&_short, &slist, pairInit, 2, pairMask, pairSlots);
+            if (!slist.count || slist.scores[0] < PairFloor + 2) continue;
+            memcpy(pyPair, s1->py, (size_t)s1->len);
+            pyPair[s1->len] = ' ';
+            memcpy(pyPair + s1->len + 1, s2->py, (size_t)s2->len);
+            int pyLen = s1->len + 1 + s2->len;
+            pyPair[pyLen] = 0;
+            int slim = MIN(2, slist.count);
+            for (int wi = 0; wi < slim; ++wi) {
+                if (slist.scores[wi] < PairFloor + 2) break;
+                char u8[6];
+                uint16_t ch0 = slist.items[wi]->text[0], ch1 = slist.items[wi]->text[1];
+                if (ch0 < 0x4e00 || ch0 > 0x9fff || ch1 < 0x4e00 || ch1 > 0x9fff || slist.items[wi]->text[2] != 0)
+                    continue;
+                u8[0] = (char)(0xe0 | (ch0 >> 12)); u8[1] = (char)(0x80 | ((ch0 >> 6) & 63)); u8[2] = (char)(0x80 | (ch0 & 63));
+                u8[3] = (char)(0xe0 | (ch1 >> 12)); u8[4] = (char)(0x80 | ((ch1 >> 6) & 63)); u8[5] = (char)(0x80 | (ch1 & 63));
+                int scost = MAX(185, 1865 - ((int)slist.scores[wi] * 100) / 16);
+                for (int j = 0; j < pLim; ++j) {
+                    t9OfferBeam(&beams[end], &beams[start].top[j], u8, 2, pyPair, pyLen, scost, 0);
+                }
+            }
+            // Also inject high-frequency 3-syllable short.qps phrases (e.g. 没问题, 不知道, 为什么, 小程序) inside multi-word T9 sentences!
+            if (end < n && i1 < 6 && i2 < 6 && u1 + u2 - 2 * bi <= 92) {
+                const int c3 = MIN(5, mCounts[end]);
+                char pyTri[24];
+                for (int i3 = 0; i3 < c3; ++i3) {
+                    const T9Sound *s3 = &_t9Sounds[mIds[end][i3]];
+                    const int end3 = end + s3->len;
+                    if (end3 > n || (start == 0 && end3 == n)) continue;
+                    const int u3 = (s3->priorId >= 0) ? (int)kT9SylUniCost[s3->priorId] : 85;
+                    const int bi23 = (s2->priorId >= 0 && s3->priorId >= 0) ? t9SyllableBigramBonus(s2->priorId, s3->priorId) : 0;
+                    if (u1 + u2 + u3 - 2 * (bi + bi23) > 152) continue;
+                    uint32_t triInit = (pairInit << 5) | s3->initial;
+                    uint32_t triMask = pairMask | (63u << 12);
+                    uint32_t triSlots = pairSlots | ((uint32_t)s3->slot << 12);
+                    ShortList tlist = {0};
+                    shortMatches(&_short, &tlist, triInit, 3, triMask, triSlots);
+                    if (!tlist.count || tlist.scores[0] < PairFloor + 12) continue;
+                    uint16_t ch0 = tlist.items[0]->text[0], ch1 = tlist.items[0]->text[1], ch2 = tlist.items[0]->text[2];
+                    if (ch0 < 0x4e00 || ch0 > 0x9fff || ch1 < 0x4e00 || ch1 > 0x9fff ||
+                        ch2 < 0x4e00 || ch2 > 0x9fff || tlist.items[0]->text[3] != 0)
+                        continue;
+                    memcpy(pyTri, pyPair, (size_t)pyLen);
+                    pyTri[pyLen] = ' ';
+                    memcpy(pyTri + pyLen + 1, s3->py, (size_t)s3->len);
+                    int pyLen3 = pyLen + 1 + s3->len;
+                    pyTri[pyLen3] = 0;
+                    char u8t[9];
+                    u8t[0] = (char)(0xe0 | (ch0 >> 12)); u8t[1] = (char)(0x80 | ((ch0 >> 6) & 63)); u8t[2] = (char)(0x80 | (ch0 & 63));
+                    u8t[3] = (char)(0xe0 | (ch1 >> 12)); u8t[4] = (char)(0x80 | ((ch1 >> 6) & 63)); u8t[5] = (char)(0x80 | (ch1 & 63));
+                    u8t[6] = (char)(0xe0 | (ch2 >> 12)); u8t[7] = (char)(0x80 | ((ch2 >> 6) & 63)); u8t[8] = (char)(0x80 | (ch2 & 63));
+                    int adjSc3 = MAX(0, (int)tlist.scores[0] - 9);
+                    int scost3 = MAX(220, 1730 - (adjSc3 * 100) / 16);
+                    for (int j = 0; j < pLim; ++j) {
+                        t9OfferBeam(&beams[end3], &beams[start].top[j], u8t, 3, pyTri, pyLen3, scost3, 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static const char *t9AdjacentDigits(char d) {
+    switch (d) {
+        case '2': return "35";
+        case '3': return "26";
+        case '4': return "57";
+        case '5': return "2468";
+        case '6': return "359";
+        case '7': return "48";
+        case '8': return "579";
+        case '9': return "68";
+        default:  return "";
+    }
+}
+
+- (int)t9MinSyllableChainCost:(const char *)s length:(int)len {
+    if (len < 2 || len > 24 || _t9SoundCount <= 0) return INT_MAX;
+    int dpCost[25];
+    int16_t dpPrevId[25];
+    dpCost[0] = 0;
+    dpPrevId[0] = -1;
+    for (int i = 1; i <= len; ++i) { dpCost[i] = INT_MAX; dpPrevId[i] = -1; }
+    for (int p = 0; p < len; ++p) {
+        if (dpCost[p] == INT_MAX) continue;
+        for (int si = 0; si < _t9SoundCount; ++si) {
+            const T9Sound *ts = &_t9Sounds[si];
+            int slen = ts->len;
+            if (p + slen > len) continue;
+            if (slen == 1 && ts->py[0] != 'a' && ts->py[0] != 'e' && ts->py[0] != 'o') continue;
+            BOOL ok = YES;
+            for (int k = 0; k < slen; ++k) {
+                if (s[p + k] != ts->t9[k]) { ok = NO; break; }
+            }
+            if (!ok) continue;
+            int u = (ts->priorId >= 0) ? (int)(p == 0 ? kT9SylStartCost[ts->priorId] : kT9SylUniCost[ts->priorId]) : 92;
+            int bi = (p > 0 && dpPrevId[p] >= 0 && ts->priorId >= 0) ? t9SyllableBigramBonus(dpPrevId[p], ts->priorId) : 0;
+            int nc = dpCost[p] + MAX(8, u - 2 * bi);
+            if (nc < dpCost[p + slen]) {
+                dpCost[p + slen] = nc;
+                dpPrevId[p + slen] = ts->priorId;
+            }
+        }
+    }
+    return dpCost[len];
+}
+
 - (NSArray<Candidate *> *)lookupT9:(NSString *)input {
     char seq[MaxInput + 1] = {0};
     int rawEnd[MaxInput + 1] = {0};
@@ -2207,8 +2917,45 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
                       rawEnd:rawEnd beams:beams directFull:directFull directSeen:directSeen budget:&budget];
     }
 
+    int spanMatchCounts[MaxInput + 1] = {0};
+    int spanMatchIds[MaxInput + 1][28];
+    const BOOL useSpanShort = (_short.words && _t9SoundCount > 0 && n >= 5 && n <= 28);
+    if (useSpanShort) {
+        for (int p = 0; p < n; ++p) {
+            int costs[28];
+            int cnt = 0;
+            for (int si = 0; si < _t9SoundCount; ++si) {
+                const T9Sound *ts = &_t9Sounds[si];
+                int slen = ts->len;
+                if (p + slen > n) continue;
+                if (slen == 1 && ts->py[0] != 'a' && ts->py[0] != 'e' && ts->py[0] != 'o') continue;
+                BOOL ok = YES;
+                for (int k = 0; k < slen; ++k) {
+                    if (k > 0 && (breaks & (1ULL << (p + k)))) { ok = NO; break; }
+                    if (!t9PatternMatches(seq[p + k], ts->py[k])) { ok = NO; break; }
+                }
+                if (!ok) continue;
+                int c = (ts->priorId >= 0) ? (int)(p == 0 ? kT9SylStartCost[ts->priorId] : kT9SylUniCost[ts->priorId]) : 95;
+                if (cnt == 28 && c >= costs[27]) continue;
+                int ins = (cnt < 28) ? cnt++ : 27;
+                while (ins > 0 && costs[ins - 1] > c) {
+                    costs[ins] = costs[ins - 1];
+                    spanMatchIds[p][ins] = spanMatchIds[p][ins - 1];
+                    --ins;
+                }
+                costs[ins] = c;
+                spanMatchIds[p][ins] = si;
+            }
+            spanMatchCounts[p] = cnt;
+        }
+    }
+
     for (int start = 0; start < n; ++start) {
         if (!beams[start].count) continue;
+        if (useSpanShort) {
+            [self t9InjectShortSpansAt:start seq:seq totalLen:n breaks:breaks
+                           matchCounts:spanMatchCounts matchIds:spanMatchIds beams:beams];
+        }
         [self t9WalkFullFrom:start offset:0 firstCh:0 lo:0 hi:_count required:0
                          seq:seq totalLen:n breaks:breaks rawEnd:rawEnd
                        beams:beams directFull:directFull directSeen:directSeen prefixes:prefixes];
@@ -2234,7 +2981,7 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
         const T9BeamItem *b = &beams[n].top[i];
         // When an exact full-pinyin reading covers the input, penalize abbreviated/prefix completions
         // so speculative longer completions (e.g. '标准化' on 6-digit 'bianyi') never displace exact words.
-        int adjCost = b->cost + ((hasExactFull && b->abbreviated) ? 420 : 0);
+        int adjCost = b->cost + ((hasExactFull && b->abbreviated) ? 260 : 0);
         NSString *text = [[NSString alloc] initWithBytes:b->text length:(NSUInteger)(3 * b->chars) encoding:NSUTF8StringEncoding];
         NSString *py = [[NSString alloc] initWithBytes:b->py length:b->pyLen encoding:NSUTF8StringEncoding];
         if (text.length == (NSUInteger)b->chars) {
@@ -2242,8 +2989,151 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
         }
     }
     for (Candidate *dc in directFull) {
-        int adjCost = dc.lexicalCost + ((hasExactFull && dc.composedInitials) ? 420 : 0);
-        t9UpsertCandidate(fullPool, seen, dc.text, dc.pinyin, dc.consumed, adjCost, dc.composedInitials);
+        int adjCost = dc.lexicalCost + ((hasExactFull && dc.composedInitials) ? 260 : 0);
+        Candidate *ins = t9UpsertCandidate(fullPool, seen, dc.text, dc.pinyin, dc.consumed, adjCost, dc.composedInitials);
+        if (ins && dc.corrected) ins.corrected = YES;
+    }
+
+    // Classic T9 phonetic confusable recall (z/c/s <-> zh/ch/sh, an/en/in/ian/uan <-> ang/eng/ing/iang/uang = +-'4'; n <-> l = '6' <-> '5')
+    // + Touchscreen 3x3 adjacent 9-key fat-finger tolerance when no clean full-syllable parse exists or path cost is fragmented!
+    if (!_disableCorrections && _short.words && _t9SoundCount > 0 && n >= 4 && n <= 24) {
+        char edits[24][MaxInput + 2];
+        int editLens[24];
+        uint8_t editIsAdj[24] = {0};
+        int editCount = 0;
+        if (!breaks && n <= 15) {
+            // 1. Delete '4' ('h'/'g') after '9'(z)/'2'(c)/'7'(s) or '26'/'36'/'46' (-n + g)
+            for (int i = 1; i < n && editCount < 5; ++i) {
+                if (seq[i] != '4') continue;
+                BOOL retro = (seq[i - 1] == '9' || seq[i - 1] == '2' || seq[i - 1] == '7');
+                BOOL nasal = (i >= 2 && seq[i - 1] == '6' && (seq[i - 2] == '2' || seq[i - 2] == '3' || seq[i - 2] == '4'));
+                if (!retro && !nasal) continue;
+                char tmp[MaxInput + 2];
+                memcpy(tmp, seq, (size_t)i);
+                memcpy(tmp + i, seq + i + 1, (size_t)(n - i - 1));
+                t9PushPhoneticEdit(edits, editLens, &editCount, tmp, n - 1);
+            }
+            // 2. Insert '4' ('h'/'g') after '9'/'2'/'7' or after '26'/'36'/'46'
+            for (int i = 0; i < n && editCount < 10; ++i) {
+                BOOL retro = (seq[i] == '9' || seq[i] == '2' || seq[i] == '7') && (i + 1 >= n || seq[i + 1] != '4');
+                BOOL nasal = (i >= 1 && seq[i] == '6' && (seq[i - 1] == '2' || seq[i - 1] == '3' || seq[i - 1] == '4')) &&
+                             (i + 1 >= n || seq[i + 1] != '4');
+                if (!retro && !nasal) continue;
+                char tmp[MaxInput + 2];
+                memcpy(tmp, seq, (size_t)(i + 1));
+                tmp[i + 1] = '4';
+                memcpy(tmp + i + 2, seq + i + 1, (size_t)(n - i - 1));
+                t9PushPhoneticEdit(edits, editLens, &editCount, tmp, n + 1);
+            }
+        }
+        // 3. Initial n('6') <-> l('5') before vowel digit (also active on unlocked digit tail after syllable lock!)
+        for (int i = 0; i + 1 < n && editCount < 14; ++i) {
+            if (seq[i] != '6' && seq[i] != '5') continue;
+            char nx = seq[i + 1];
+            if (nx != '2' && nx != '3' && nx != '4' && nx != '6' && nx != '8') continue;
+            char tmp[MaxInput + 2];
+            memcpy(tmp, seq, (size_t)n);
+            tmp[i] = (seq[i] == '6') ? '5' : '6';
+            t9PushPhoneticEdit(edits, editLens, &editCount, tmp, n);
+        }
+        // 4. Physical 3x3 adjacent 9-key grid fat-finger substitution (ranked by T9SyllablePrior chain cost!)
+        const int origBestCost = beams[n].count ? beams[n].top[0].cost : INT_MAX;
+        const int origChainCost = (!breaks && n <= 24) ? [self t9MinSyllableChainCost:seq length:n] : INT_MAX;
+        const BOOL weakOrigT9 = (!hasExactFull || origBestCost >= n * 195);
+        if (!breaks && n >= 4 && n <= 24 && (weakOrigT9 || origChainCost >= n * 16)) {
+            typedef struct { int chainCost; char s[MaxInput + 2]; } AdjSeed;
+            AdjSeed adjSeeds[64];
+            int adjCnt = 0;
+            for (int i = 0; i < n; ++i) {
+                if (seq[i] < '2' || seq[i] > '9') continue;
+                for (const char *ap = t9AdjacentDigits(seq[i]); *ap && adjCnt < 64; ++ap) {
+                    char tmp[MaxInput + 2];
+                    memcpy(tmp, seq, (size_t)n);
+                    tmp[i] = *ap;
+                    tmp[n] = 0;
+                    int cc = [self t9MinSyllableChainCost:tmp length:n];
+                    if (cc == INT_MAX) continue;
+                    if (!weakOrigT9 && origChainCost != INT_MAX && cc + 24 > origChainCost) continue;
+                    adjSeeds[adjCnt].chainCost = cc;
+                    memcpy(adjSeeds[adjCnt].s, tmp, (size_t)(n + 1));
+                    ++adjCnt;
+                }
+            }
+            for (int a = 1; a < adjCnt; ++a) {
+                AdjSeed cur = adjSeeds[a];
+                int b = a - 1;
+                while (b >= 0 && adjSeeds[b].chainCost > cur.chainCost) {
+                    adjSeeds[b + 1] = adjSeeds[b];
+                    --b;
+                }
+                adjSeeds[b + 1] = cur;
+            }
+            int adjTaken = 0;
+            const int adjCap = weakOrigT9 ? 6 : 3;
+            for (int a = 0; a < adjCnt && adjTaken < adjCap && editCount < 22; ++a) {
+                int before = editCount;
+                t9PushPhoneticEdit(edits, editLens, &editCount, adjSeeds[a].s, n);
+                if (editCount > before) {
+                    editIsAdj[before] = 1;
+                    ++adjTaken;
+                }
+            }
+        }
+        for (int ei = 0; ei < editCount && fullPool.count < 64; ++ei) {
+            int elen = editLens[ei];
+            uint64_t eBreaks = (elen == n) ? breaks : 0;
+            int eRawEnd[MaxInput + 2] = {0};
+            for (int k = 1; k <= elen; ++k) eRawEnd[k] = rawEnd[n];
+            T9BeamSlot *eBeams = (T9BeamSlot *)calloc((size_t)(elen + 1), sizeof(T9BeamSlot));
+            if (!eBeams) continue;
+            eBeams[0].count = 1;
+            NSMutableArray<Candidate *> *eDirect = [NSMutableArray arrayWithCapacity:8];
+            NSMutableDictionary<NSString *, Candidate *> *eSeen = [NSMutableDictionary dictionaryWithCapacity:8];
+            char pyAcc[T9MaxPy] = {0};
+            int eBudget = 180;
+            if (elen <= 16) {
+                [self t9ShortWalkSeq:edits[ei] totalLen:elen pos:0 depth:0 breaks:eBreaks
+                            initials:0 mask:0 slots:0 wildcards:0 pyAcc:pyAcc pyPos:0
+                              rawEnd:eRawEnd beams:eBeams directFull:eDirect directSeen:eSeen budget:&eBudget];
+            }
+            NSMutableArray<NSMutableArray<Candidate *> *> *ePrefs = [NSMutableArray arrayWithCapacity:(NSUInteger)(elen + 1)];
+            for (int pk = 0; pk <= elen; ++pk) [ePrefs addObject:[NSMutableArray array]];
+            const BOOL allowMultiWordEdit = (!hasExactFull || origBestCost >= elen * 185);
+            const int walkStarts = (allowMultiWordEdit && elen >= 6) ? elen : 1;
+            for (int st = 0; st < walkStarts; ++st) {
+                if (!eBeams[st].count) continue;
+                [self t9WalkFullFrom:st offset:0 firstCh:0 lo:0 hi:_count required:0
+                                 seq:edits[ei] totalLen:elen breaks:eBreaks rawEnd:eRawEnd
+                               beams:eBeams directFull:eDirect directSeen:eSeen prefixes:ePrefs];
+            }
+            const int editPen = editIsAdj[ei] ? (hasExactFull ? 250 : 65) : (hasExactFull ? 165 : 45);
+            int added = 0;
+            for (Candidate *ec in eDirect) {
+                if (ec.composedInitials || ec.text.length < 2 || seen[ec.text]) continue;
+                Candidate *ins = t9UpsertCandidate(fullPool, seen, ec.text, ec.pinyin, (NSUInteger)rawEnd[n],
+                                                   ec.lexicalCost + editPen, NO);
+                if (ins) {
+                    ins.corrected = YES;
+                    if (++added >= 2) break;
+                }
+            }
+            if (allowMultiWordEdit && added < 2) {
+                for (int bi = 0; bi < eBeams[elen].count && added < 2; ++bi) {
+                    const T9BeamItem *eb = &eBeams[elen].top[bi];
+                    if (eb->abbreviated || eb->chars < 2) continue;
+                    NSString *etext = [[NSString alloc] initWithBytes:eb->text length:(NSUInteger)(3 * eb->chars) encoding:NSUTF8StringEncoding];
+                    NSString *epy = [[NSString alloc] initWithBytes:eb->py length:eb->pyLen encoding:NSUTF8StringEncoding];
+                    if (!etext.length || seen[etext]) continue;
+                    Candidate *ins = t9UpsertCandidate(fullPool, seen, etext, epy, (NSUInteger)rawEnd[n],
+                                                       eb->cost + editPen, NO);
+                    if (ins) {
+                        ins.corrected = YES;
+                        ++added;
+                    }
+                }
+            }
+            free(eBeams);
+        }
     }
 
     [fullPool sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(Candidate *a, Candidate *b) {
@@ -2253,9 +3143,30 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
     }];
 
     NSMutableArray<Candidate *> *out = [NSMutableArray arrayWithCapacity:64];
+    NSMutableSet<NSString *> *outTexts = [NSMutableSet setWithCapacity:48];
     for (Candidate *fc in fullPool) {
         [out addObject:fc];
-        if (out.count >= 36) break;
+        [outTexts addObject:fc.text];
+        if (out.count >= 40) break;
+    }
+    // Guarantee top abbreviated/prefix-completed and phonetic-repaired candidates survive into SmartRanker's input list!
+    int abbrKept = 0, corrKept = 0;
+    for (Candidate *fc in fullPool) {
+        if ([outTexts containsObject:fc.text]) {
+            if (fc.composedInitials) ++abbrKept;
+            if (fc.corrected) ++corrKept;
+            continue;
+        }
+        if (fc.composedInitials && abbrKept < 4) {
+            [out addObject:fc];
+            [outTexts addObject:fc.text];
+            ++abbrKept;
+        } else if (fc.corrected && corrKept < 4) {
+            [out addObject:fc];
+            [outTexts addObject:fc.text];
+            ++corrKept;
+        }
+        if (abbrKept >= 4 && corrKept >= 4) break;
     }
 
     // Append longer-first partial prefixes so stepwise selection works seamlessly on any T9 input.
@@ -2316,7 +3227,10 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
             uint32_t idx = [self firstIndex:ts->py length:len];
             const Row *r = (idx < _count) ? rowAt(_bytes, _fileLen, _offsets, idx) : NULL;
             int cost = (r && r->keySize == len && !memcmp(r->data, ts->py, (size_t)len)) ? (int)r->cost : 1200;
-            // Prefer longer leading syllables when they start an actual multi-char compound matching seq.
+            if (ts->priorId >= 0) {
+                cost += (int)kT9SylStartCost[ts->priorId] * 3 / 2;
+            }
+            // Prefer longer leading syllables when they start an actual multi-char compound or strong syllable bigram matching seq.
             if (n > len) {
                 int probeLen = MIN(n, len + 4);
                 uint32_t lo = idx;
@@ -2332,7 +3246,28 @@ static Candidate *t9UpsertCandidate(NSMutableArray<Candidate *> *list,
                         if (tailMatch) { cost = MIN(cost, (int)pr->cost - 180); hasCompound = YES; break; }
                     }
                 }
-                if (!hasCompound) cost += 120;
+                int bestBiBonus = 0;
+                if (ts->priorId >= 0) {
+                    int rem = n - len;
+                    for (int s2 = 0; s2 < _t9SoundCount; ++s2) {
+                        const T9Sound *ts2 = &_t9Sounds[s2];
+                        if (ts2->priorId < 0) continue;
+                        int checkLen = MIN((int)ts2->len, rem);
+                        if (checkLen < 1) continue;
+                        BOOL m2 = YES;
+                        for (int k = 0; k < checkLen; ++k) {
+                            if (!t9PatternMatches(seq[len + k], ts2->py[k])) { m2 = NO; break; }
+                        }
+                        if (!m2) continue;
+                        int bon = t9SyllableBigramBonus(ts->priorId, ts2->priorId);
+                        if (checkLen < (int)ts2->len) bon = bon * checkLen / (int)ts2->len;
+                        if (bon > bestBiBonus) bestBiBonus = bon;
+                    }
+                }
+                if (bestBiBonus > 0) {
+                    cost -= bestBiBonus * 3;
+                }
+                if (!hasCompound && bestBiBonus < 12) cost += 120;
             }
             NSString *syl = [NSString stringWithUTF8String:ts->py];
             NSNumber *prev = bestCosts[syl];

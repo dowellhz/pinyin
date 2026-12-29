@@ -11,7 +11,10 @@ import numpy as np
 import torch
 
 from .model import LM, LAYERS, POS, SIZES, VOCAB, MAX_CTX
-from .modern_model import MODERN_LAYERS, MODERN_MAX_CTX, MODERN_POS, MODERN_SIZES, simulate_modern_int8_inplace
+from .modern_model import (
+    INT8_V2_QUANT, MIX4_QUANT, MODERN_LAYERS, MODERN_MAX_CTX, MODERN_POS, MODERN_SIZES,
+    simulate_modern_int8_inplace, simulate_qpcaus09_inplace, simulate_qpcaus10_inplace,
+)
 from .training import digest, load_model, checkpoint
 from .int4 import quantize4, pack4
 
@@ -37,6 +40,82 @@ def scale_map(lm,ckpt,bits):
 
 
 def packed(lm,out,bits=8,grid=None):
+    if getattr(lm, "arch", "") == "qpcaus10":
+        if bits != 8 or grid:
+            raise ValueError("ModernLMv2 QPCAUS10 uses symmetric 8-bit export")
+        out.write(struct.pack("<8s6I", b"QPCAUS10", lm.dim, lm.ff_dim, lm.n_layers, MODERN_POS, VOCAB, MODERN_MAX_CTX))
+
+        def floats_v10(t):
+            x = t.detach().cpu().float().numpy().astype("<f4", copy=False)
+            if not np.isfinite(x).all():
+                raise ValueError("Nonfinite weights")
+            out.write(x.tobytes())
+
+        def matrix_v10(weight, transpose_codes):
+            scale, values = quantize(weight)
+            if not np.isfinite(scale).all() or np.any(scale <= 0):
+                raise ValueError("Invalid scales")
+            payload = np.ascontiguousarray(values.T if transpose_codes else values)
+            out.write(scale.tobytes())
+            out.write(payload.tobytes())
+
+        matrix_v10(lm.emb.weight, transpose_codes=False)
+        floats_v10(lm.bias)
+        floats_v10(lm.emb_skip)
+        for blk in lm.layers:
+            floats_v10(blk.attn_norm.weight)
+            matrix_v10(blk.qkv.weight, transpose_codes=True)
+            floats_v10(blk.q_norm.weight)
+            floats_v10(blk.k_norm.weight)
+            floats_v10(blk.v0_alpha())
+            floats_v10(blk.head_gate)
+            matrix_v10(blk.proj.weight, transpose_codes=True)
+            floats_v10(blk.ffn_norm.weight)
+            matrix_v10(blk.gate_up.weight, transpose_codes=True)
+            matrix_v10(blk.down.weight, transpose_codes=True)
+        floats_v10(lm.out_norm.weight)
+        return
+
+    if getattr(lm, "arch", "") == "qpcaus09":
+        if grid:
+            raise ValueError("ModernLMv2 QPCAUS09 uses embedded group-64 INT4 scales")
+        out.write(struct.pack("<8s6I", b"QPCAUS09", lm.dim, lm.ff_dim, lm.n_layers, MODERN_POS, VOCAB, MODERN_MAX_CTX))
+
+        def floats_v9(t):
+            x = t.detach().cpu().float().numpy().astype("<f4", copy=False)
+            if not np.isfinite(x).all():
+                raise ValueError("Nonfinite weights")
+            out.write(x.tobytes())
+
+        def emb8_v9(weight):
+            scale, values = quantize(weight)
+            if not np.isfinite(scale).all() or np.any(scale <= 0):
+                raise ValueError("Invalid scales")
+            out.write(scale.tobytes())
+            out.write(np.ascontiguousarray(values).tobytes())
+
+        def mat4_v9(weight):
+            scale, values = quantize4(weight)
+            out.write(scale.tobytes())
+            out.write(pack4(values).tobytes())
+
+        emb8_v9(lm.emb.weight)
+        floats_v9(lm.bias)
+        floats_v9(lm.emb_skip)
+        for blk in lm.layers:
+            floats_v9(blk.attn_norm.weight)
+            mat4_v9(blk.qkv.weight)
+            floats_v9(blk.q_norm.weight)
+            floats_v9(blk.k_norm.weight)
+            floats_v9(blk.v0_alpha())
+            floats_v9(blk.head_gate)
+            mat4_v9(blk.proj.weight)
+            floats_v9(blk.ffn_norm.weight)
+            mat4_v9(blk.gate_up.weight)
+            mat4_v9(blk.down.weight)
+        floats_v9(lm.out_norm.weight)
+        return
+
     if getattr(lm, "arch", "") == "qpcaus06":
         if bits != 8 or grid:
             raise ValueError("ModernLM QPCAUS06 uses symmetric 8-bit export")
@@ -111,6 +190,12 @@ def packed(lm,out,bits=8,grid=None):
 
 def simulate(lm,bits=8,grid=None):
     """Apply identical weight rounding in Torch for parity tests."""
+    if getattr(lm, "arch", "") == "qpcaus10":
+        if bits != 8:
+            raise ValueError("ModernLMv2 QPCAUS10 uses 8-bit simulation")
+        return simulate_qpcaus10_inplace(lm)
+    if getattr(lm, "arch", "") == "qpcaus09":
+        return simulate_qpcaus09_inplace(lm)
     if getattr(lm, "arch", "") == "qpcaus06":
         if bits != 8:
             raise ValueError("ModernLM QPCAUS06 uses 8-bit simulation")
@@ -143,10 +228,12 @@ def export(ckpt,out,root=ROOT,bits=8):
     if not credit.is_file():
         credit = root.parent/"data-v2/LCCC-LICENSE"
     shutil.copyfile(credit, out/"LCCC-LICENSE")
-    ctx_chars = MODERN_MAX_CTX if getattr(lm, "arch", "") == "qpcaus06" else MAX_CTX
+    arch_name = getattr(lm, "arch", "")
+    ctx_chars = MODERN_MAX_CTX if arch_name in ("qpcaus06", "qpcaus09", "qpcaus10") else MAX_CTX
+    q_tag = MIX4_QUANT if arch_name == "qpcaus09" else (INT8_V2_QUANT if arch_name == "qpcaus10" else QUANT[bits])
     meta=dict(format="qingpin-native-v1",size=lm.size,parameters=sum(p.numel() for p in lm.parameters()),
               context_chars=ctx_chars,vocabulary=digest(root/"vocab.json"),graph=digest(graph),
-              graph_bytes=graph.stat().st_size,quantization=QUANT[bits],source=digest(ckpt),version=1)
+              graph_bytes=graph.stat().st_size,quantization=q_tag,source=digest(ckpt),version=1)
     (out/"model.json").write_text(json.dumps(meta,indent=2)+"\n")
     print(out,meta["graph_bytes"],meta["graph"])
 

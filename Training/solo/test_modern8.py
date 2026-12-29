@@ -10,18 +10,32 @@ import torch
 
 from .modern_model import (
     ModernLM,
+    ModernLMv2,
+    MTPHead,
     FlexModernLM,
     BOS,
     EOS,
     VOCAB,
     export_qpcaus06,
+    export_qpcaus09,
+    export_qpcaus10,
     load_qpcaus06,
+    qpcaus09_byte_size,
+    qpcaus10_byte_size,
     simulate_modern_int8_inplace,
+    simulate_qpcaus09_inplace,
+    simulate_qpcaus10_inplace,
 )
 from .pretrain_modern8 import self_normalized_ce_loss, stitch_multi_clause_batch, average_state_dicts
 from .fit_modern8 import hybrid_contrastive_rank_loss, build_ortho_pairs_from_clause
 from .preference_qat8 import SteInt8QuantContext, ratings_to_soft_targets, preference_group_loss, rt_score
-from .variant_mlp8 import ResidualVariantMLP, export_variant_mlp_hpp, fit_residual_mlp
+from .variant_mlp8 import (
+    DualRegimeVariantMLP,
+    ResidualVariantMLP,
+    export_dual_regime_mlp_hpp,
+    export_variant_mlp_hpp,
+    fit_residual_mlp,
+)
 from .scaling_dhl8 import SCALING_CONFIGS, fit_scaling_law
 
 
@@ -58,6 +72,45 @@ class TestModern8Pipeline(unittest.TestCase):
             sc = reloaded.score_candidates("病毒发生了", ["变异", "编译"], self.vocab_ids, include_eos=True)
             self.assertEqual(len(sc), 2)
             self.assertTrue(all(isinstance(v, float) for v in sc))
+
+    def test_modernv2_parameter_count_and_qpcaus09_export(self):
+        torch.manual_seed(43)
+        lm = ModernLMv2(dim=256, ff_dim=896, n_heads=8, n_kv_heads=2, n_layers=8).eval()
+        self.assertEqual(sum(p.numel() for p in lm.parameters()), 9_978_958)
+        mtp = MTPHead(dim=256, ff_dim=512).eval()
+        seq = torch.tensor([[BOS, self.vocab_ids["今"], self.vocab_ids["天"], EOS]], dtype=torch.long)
+        h = lm.hidden(seq[:, :-1])
+        logits = lm(seq[:, :-1])
+        self.assertEqual(tuple(logits.shape), (1, 3, VOCAB))
+        h_next = mtp(h[:, :-1], lm.emb(seq[:, 1:-1]))
+        self.assertEqual(tuple(h_next.shape), (1, 2, 256))
+
+        sim = ModernLMv2(dim=256, ff_dim=896, n_heads=8, n_kv_heads=2, n_layers=8).eval()
+        sim.load_state_dict(lm.state_dict())
+        simulate_qpcaus09_inplace(sim)
+        self.assertTrue(torch.isfinite(sim(seq[:, :-1])).all())
+
+        with TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "Smart09"
+            qpc_path = export_qpcaus09(lm, out_dir, self.vocab_path)
+            self.assertEqual(qpc_path.stat().st_size, qpcaus09_byte_size(256, 896, 8))
+            self.assertEqual(qpc_path.stat().st_size, 6_885_728)
+            meta = json.loads((out_dir / "model.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["arch"], "qpcaus09-int8emb-int4swiglu-vres")
+            self.assertEqual(meta["quantization"], "int8-emb-int4-block64-fp16-matmul")
+            self.assertEqual(meta["parameters"], 9_978_958)
+
+            lm10 = ModernLMv2(dim=256, ff_dim=560, n_heads=8, n_kv_heads=2, n_layers=8, arch="qpcaus10").eval()
+            self.assertEqual(sum(p.numel() for p in lm10.parameters()), 7_914_574)
+            simulate_qpcaus10_inplace(lm10)
+            self.assertTrue(torch.isfinite(lm10(seq[:, :-1])).all())
+            out10 = Path(tmp) / "Smart10"
+            qpc10 = export_qpcaus10(lm10, out10, self.vocab_path)
+            self.assertEqual(qpc10.stat().st_size, qpcaus10_byte_size(256, 560, 8))
+            self.assertEqual(qpc10.stat().st_size, 8_080_736)
+            meta10 = json.loads((out10 / "model.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta10["quantization"], "int8-v2-weights-fp16-matmul")
+            self.assertEqual(meta10["parameters"], 7_914_574)
 
     def test_flex_architectures_and_scaling_configs(self):
         self.assertEqual(len(SCALING_CONFIGS), 12)
@@ -125,6 +178,25 @@ class TestModern8Pipeline(unittest.TestCase):
             txt = hpp.read_text(encoding="utf-8")
             self.assertIn("constexpr int kInDim = 28;", txt)
             self.assertIn("constexpr int kHidDim = 20;", txt)
+
+        feats38 = torch.randn(16, 5, 38)
+        feats38[:, :, 27] = 0.0
+        mlp2 = fit_residual_mlp(feats38, bases, valid, gold, epochs=4, hid_dim=28, hid2_dim=16)
+        with TemporaryDirectory() as tmp:
+            hpp2 = export_variant_mlp_hpp(mlp2, 0.08, Path(tmp) / "VariantMlpWeights2.hpp")
+            txt2 = hpp2.read_text(encoding="utf-8")
+            self.assertIn("constexpr int kInDim = 38;", txt2)
+            self.assertIn("constexpr int kHidDim = 28;", txt2)
+            self.assertIn("constexpr int kHid2Dim = 16;", txt2)
+
+        dual = DualRegimeVariantMLP()
+        out_dual = dual(feats38[:, 1:, :], parse_guard=0.06)
+        self.assertEqual(tuple(out_dual.shape), (16, 4))
+        with TemporaryDirectory() as tmp:
+            hpp_dual = export_dual_regime_mlp_hpp(dual, 0.06, Path(tmp) / "VariantMlpDual.hpp")
+            txt_dual = hpp_dual.read_text(encoding="utf-8")
+            self.assertIn("constexpr int kCohHid1 = 20;", txt_dual)
+            self.assertIn("out *= gate;", txt_dual)
 
     def test_scaling_law_solver(self):
         synthetic_runs = []
