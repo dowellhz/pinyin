@@ -19,19 +19,14 @@ typedef struct {
     BOOL orphanHostMark;
     BOOL foreignHostMark;
     BOOL unverifiedHostMark;
-    NSRange foreignMarkRange;
 } QPMarkReconcileResult;
 
 // The client owns its document. Only touch the current marked range.
 @interface Session (Client)
 - (BOOL)clearIfSecure:(BOOL)secure inClient:(id<IMKTextInput>)client;
-- (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client
-                                       foreignClientID:(NSString **)outForeignClientID;
-- (QPMarkReconcileResult)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client
-                                         foreignClientID:(NSString **)outForeignClientID;
-- (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client
-                                             lastRange:(NSRange *)ioRange
-                                  lastClientIdentifier:(NSString **)ioClientID;
+- (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client;
+- (QPMarkReconcileResult)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client;
+- (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;

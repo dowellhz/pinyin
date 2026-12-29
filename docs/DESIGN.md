@@ -8,7 +8,7 @@
 
 [Fcitx5 macOS 前端](https://github.com/fcitx/fcitx5-macos/blob/master/macosfrontend/macosfrontend.swift) 处理了终端、编辑器和 SwiftUI 文本框的差异。其代码注释记录了缺少预编辑文本时退格被处理两次、方向键被吞等问题。它还包含从 UTF-8 光标位置转换到 macOS 文本位置的逻辑。
 
-字在的 [控制器](../Sources/main.m) 和 [按键状态](../Sources/Session.m) 分离。每个客户端有独立的输入串、候选列表和选择位置。所有会话共用只读词库和一个不抢焦点的 [候选窗](../Sources/Panel.m)。用户输入时保留真实的拼音预编辑串，失焦时保留原文。需要在文本编辑、浏览器、终端和多屏窗口分别验证。
+字在的 [控制器](../Sources/Controller.m) 和 [按键状态](../Sources/Session.m) 分离。每个客户端有独立的输入串、候选列表和选择位置。所有会话共用只读词库和一个不抢焦点的 [候选窗](../Sources/Panel.m)。用户输入时保留真实的拼音预编辑串，失焦时保留原文。需要在文本编辑、浏览器、终端和多屏窗口分别验证。
 
 ---
 

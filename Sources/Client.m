@@ -37,20 +37,6 @@ static NSRange queryRawSelection(id<IMKTextInput> client) {
     @catch (NSException *exception) { return kEmptyRange; }
 }
 
-static BOOL queryRawClientUniqueIdentifier(id<IMKTextInput> client, NSString **outID) {
-    if (outID) *outID = nil;
-    if (!client || ![(id)client respondsToSelector:@selector(uniqueClientIdentifierString)]) return YES;
-    @try {
-        NSString *cid = [(id)client uniqueClientIdentifierString];
-        if (outID && [cid isKindOfClass:NSString.class] && cid.length > 0) {
-            *outID = [cid copy];
-        }
-        return YES;
-    } @catch (NSException *exception) {
-        return NO;
-    }
-}
-
 static BOOL retractClientMark(id<IMKTextInput> client) {
     if (!client) return NO;
     @try {
@@ -155,38 +141,50 @@ static BOOL qpRPCReadSelection(QPRPCGuard *g, NSRange *outSel) {
     return !qpRPCAborted(g);
 }
 
-static BOOL qpRPCReadClientID(QPRPCGuard *g, NSString **outID, BOOL *outOK) {
-    BOOL ok = queryRawClientUniqueIdentifier(g->client, outID);
-    if (outOK) *outOK = ok;
-    return !qpRPCAborted(g);
-}
-
-typedef NS_ENUM(NSUInteger, QPEmptyMarkVerifyOutcome) {
-    QPEmptyMarkVerifyAborted = 0,
-    QPEmptyMarkVerifyUnknown,
-    QPEmptyMarkVerifyBecameNonEmpty,
-    QPEmptyMarkVerifyHasMarkedTextTrue,
-    QPEmptyMarkVerifyConfirmedEmpty
+typedef NS_ENUM(NSUInteger, QPHostMarkEvidence) {
+    QPHostMarkEvidenceAborted = 0,
+    QPHostMarkEvidencePresentRange,         // Non-empty markedRange {loc, len} observed
+    QPHostMarkEvidencePresentFlagOnly,      // Range empty/unavailable, but hasMarkedText == YES
+    QPHostMarkEvidenceConfirmedEmpty,       // Range returned empty twice AND hasMarkedText supported & returned NO
+    QPHostMarkEvidenceUnavailableConfirmedEmpty, // Range returned {NSNotFound, NSNotFound} AND hasMarkedText == NO
+    QPHostMarkEvidenceEmptyUnverified,      // Range returned empty, hasMarkedText unsupported
+    QPHostMarkEvidenceQueryFailed           // markedRange or hasMarkedText threw, or range unavailable without hasMarkedText
 };
 
-// Re-queries markedRange once to filter out a single transient empty return on focus resume,
-// then cross-checks hasMarkedText when supported by the client or proxy.
-static QPEmptyMarkVerifyOutcome qpVerifyDoubleEmptyMark(QPRPCGuard *g, NSRange *outReloadedRange) {
+// Single source of truth for probing a client's active mark state without reading document text.
+// Filters a single transient empty markedRange via one re-query when retryTransientEmpty is YES,
+// and requires secondary confirmation (`-hasMarkedText` == NO) before classifying an empty range as ConfirmedEmpty.
+static QPHostMarkEvidence qpProbeHostMark(QPRPCGuard *g, BOOL retryTransientEmpty, NSRange *outRange) {
+    if (outRange) *outRange = kEmptyRange;
     NSRange mr = kEmptyRange;
     BOOL threw = NO;
-    if (!qpRPCReadMarkedRange(g, &mr, &threw)) return QPEmptyMarkVerifyAborted;
-    if (threw || isUnavailableMarkedRange(mr)) return QPEmptyMarkVerifyUnknown;
-    if (!isEmptyMarkedRange(mr)) {
-        if (outReloadedRange) *outReloadedRange = mr;
-        return QPEmptyMarkVerifyBecameNonEmpty;
+    if (!qpRPCReadMarkedRange(g, &mr, &threw)) return QPHostMarkEvidenceAborted;
+    if (threw) return QPHostMarkEvidenceQueryFailed;
+
+    if (isUnavailableMarkedRange(mr)) {
+        BOOL supported = NO, hasMark = NO, hasMarkThrew = NO;
+        if (!qpRPCReadHasMarkedText(g, &supported, &hasMark, &hasMarkThrew)) return QPHostMarkEvidenceAborted;
+        if (!supported || hasMarkThrew) return QPHostMarkEvidenceQueryFailed;
+        return hasMark ? QPHostMarkEvidencePresentFlagOnly : QPHostMarkEvidenceUnavailableConfirmedEmpty;
     }
-    BOOL supported = NO, hasMark = NO, hasMarkThrew = NO;
-    if (!qpRPCReadHasMarkedText(g, &supported, &hasMark, &hasMarkThrew)) return QPEmptyMarkVerifyAborted;
-    if (supported) {
-        if (hasMarkThrew) return QPEmptyMarkVerifyUnknown;
-        if (hasMark) return QPEmptyMarkVerifyHasMarkedTextTrue;
+
+    if (isEmptyMarkedRange(mr)) {
+        if (!retryTransientEmpty) return QPHostMarkEvidenceEmptyUnverified;
+        if (!qpRPCReadMarkedRange(g, &mr, &threw)) return QPHostMarkEvidenceAborted;
+        if (threw || isUnavailableMarkedRange(mr)) return QPHostMarkEvidenceQueryFailed;
+        if (!isEmptyMarkedRange(mr)) {
+            if (outRange) *outRange = mr;
+            return QPHostMarkEvidencePresentRange;
+        }
+        BOOL supported = NO, hasMark = NO, hasMarkThrew = NO;
+        if (!qpRPCReadHasMarkedText(g, &supported, &hasMark, &hasMarkThrew)) return QPHostMarkEvidenceAborted;
+        if (!supported) return QPHostMarkEvidenceEmptyUnverified;
+        if (hasMarkThrew) return QPHostMarkEvidenceQueryFailed;
+        return hasMark ? QPHostMarkEvidencePresentFlagOnly : QPHostMarkEvidenceConfirmedEmpty;
     }
-    return QPEmptyMarkVerifyConfirmedEmpty;
+
+    if (outRange) *outRange = mr;
+    return QPHostMarkEvidencePresentRange;
 }
 
 typedef struct {
@@ -205,23 +203,18 @@ typedef struct {
     BOOL shiftedOwnMark;
     BOOL foreignHostMark;
     BOOL unverifiedHostMark;
-    NSRange foreignRange;
 } QPMarkInspection;
 
 // Inspects ONLY the client's active markedRange (never surrounding document text) to classify
 // a deferred or unresolved mark into Intact, Gone, Unknown, or Aborted.
-static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g,
-                                                 const QPMarkExpectation *exp,
-                                                 NSString **outForeignClientID) {
+static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpectation *exp) {
     QPMarkInspection res = {
         .state = QPMarkReconcileUnknown,
         .resolvedLoc = NSNotFound,
         .shiftedOwnMark = NO,
         .foreignHostMark = NO,
         .unverifiedHostMark = NO,
-        .foreignRange = kEmptyRange,
     };
-    if (outForeignClientID) *outForeignClientID = nil;
     if (!g->client) {
         res.state = QPMarkReconcileAborted;
         return res;
@@ -230,51 +223,36 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g,
     if (!exp->hadMarkOnClient || !expectedLen) return res;
 
     NSRange nowMarked = kEmptyRange;
-    BOOL threw = NO;
-    if (!qpRPCReadMarkedRange(g, &nowMarked, &threw)) {
+    QPHostMarkEvidence ev = qpProbeHostMark(g, exp->rangeSupported, &nowMarked);
+    if (ev == QPHostMarkEvidenceAborted) {
         res.state = QPMarkReconcileAborted;
         return res;
     }
-    if (threw || isUnavailableMarkedRange(nowMarked)) return res;
-
-    if (isEmptyMarkedRange(nowMarked)) {
-        if (!exp->rangeSupported) return res;
-        QPEmptyMarkVerifyOutcome emptyCheck = qpVerifyDoubleEmptyMark(g, &nowMarked);
-        if (emptyCheck == QPEmptyMarkVerifyAborted) {
-            res.state = QPMarkReconcileAborted;
-            return res;
-        }
-        if (emptyCheck == QPEmptyMarkVerifyUnknown || emptyCheck == QPEmptyMarkVerifyHasMarkedTextTrue) {
-            return res;
-        }
-        if (emptyCheck == QPEmptyMarkVerifyConfirmedEmpty) {
-            if (exp->allowCaretOutsideAsGone && exp->expectedLoc != NSNotFound) {
-                NSRange sel = kEmptyRange;
-                if (!qpRPCReadSelection(g, &sel)) {
-                    res.state = QPMarkReconcileAborted;
-                    return res;
-                }
-                if (sel.location != NSNotFound &&
-                    (sel.location < exp->expectedLoc || NSMaxRange(sel) > exp->expectedLoc + expectedLen)) {
-                    res.state = QPMarkReconcileGone;
-                    return res;
-                }
+    if (ev == QPHostMarkEvidenceQueryFailed ||
+        ev == QPHostMarkEvidencePresentFlagOnly ||
+        ev == QPHostMarkEvidenceUnavailableConfirmedEmpty) {
+        return res;
+    }
+    if (ev == QPHostMarkEvidenceConfirmedEmpty || ev == QPHostMarkEvidenceEmptyUnverified) {
+        if (exp->rangeSupported && exp->allowCaretOutsideAsGone && exp->expectedLoc != NSNotFound) {
+            NSRange sel = kEmptyRange;
+            if (!qpRPCReadSelection(g, &sel)) {
+                res.state = QPMarkReconcileAborted;
+                return res;
             }
-            // Two synchronous queries inside the same event turn cannot prove the host cancelled
-            // an active composition when the caret has not moved outside the expected span.
-            return res;
+            if (sel.location != NSNotFound &&
+                (sel.location < exp->expectedLoc || NSMaxRange(sel) > exp->expectedLoc + expectedLen)) {
+                res.state = QPMarkReconcileGone;
+                return res;
+            }
         }
+        // Within a single event turn, do not discard our own active composition unless the caret
+        // moved outside the expected span.
+        return res;
     }
 
     if (nowMarked.length != expectedLen) {
-        NSString *fClientID = nil;
-        if (!qpRPCReadClientID(g, &fClientID, NULL)) {
-            res.state = QPMarkReconcileAborted;
-            return res;
-        }
         res.foreignHostMark = YES;
-        res.foreignRange = nowMarked;
-        if (outForeignClientID) *outForeignClientID = fClientID;
         res.state = QPMarkReconcileGone;
         return res;
     }
@@ -300,15 +278,8 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g,
         return res;
     }
     if (![sub.string isEqualToString:exp->expectedText]) {
-        NSString *fClientID = nil;
-        if (!qpRPCReadClientID(g, &fClientID, NULL)) {
-            res.state = QPMarkReconcileAborted;
-            return res;
-        }
         // Active markedText belongs to another edit target under the same proxy: never retract or overwrite it.
         res.foreignHostMark = YES;
-        res.foreignRange = nowMarked;
-        if (outForeignClientID) *outForeignClientID = fClientID;
         res.state = QPMarkReconcileGone;
         return res;
     }
@@ -491,16 +462,13 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     return YES;
 }
 
-- (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client
-                                       foreignClientID:(NSString **)outForeignClientID {
+- (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client {
     QPMarkReconcileResult report = {
         .state = QPMarkReconcileAborted,
         .orphanHostMark = NO,
         .foreignHostMark = NO,
         .unverifiedHostMark = NO,
-        .foreignMarkRange = kEmptyRange,
     };
-    if (outForeignClientID) *outForeignClientID = nil;
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
         return report;
     }
@@ -521,10 +489,9 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     };
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
     QPMarkInspection ins;
-    NSString *foreignClientID = nil;
     self.deliveringClient = YES;
     @try {
-        ins = inspectHostMarkInSession(&guard, &exp, &foreignClientID);
+        ins = inspectHostMarkInSession(&guard, &exp);
         if (ins.state == QPMarkReconcileAborted) {
             qpCleanAbortedRPC(&guard, exp.hadMarkOnClient, YES, YES);
             return report;
@@ -535,9 +502,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
 
     report.state = ins.state;
     report.foreignHostMark = ins.foreignHostMark;
-    report.foreignMarkRange = ins.foreignRange;
     report.unverifiedHostMark = ins.unverifiedHostMark;
-    if (outForeignClientID) *outForeignClientID = foreignClientID;
 
     if (ins.state == QPMarkReconcileIntact) {
         self.markedClientRangeSupported = YES;
@@ -554,16 +519,13 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     return report;
 }
 
-- (QPMarkReconcileResult)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client
-                                         foreignClientID:(NSString **)outForeignClientID {
+- (QPMarkReconcileResult)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client {
     QPMarkReconcileResult report = {
         .state = QPMarkReconcileAborted,
         .orphanHostMark = NO,
         .foreignHostMark = NO,
         .unverifiedHostMark = NO,
-        .foreignMarkRange = kEmptyRange,
     };
-    if (outForeignClientID) *outForeignClientID = nil;
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
         return report;
     }
@@ -589,10 +551,9 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     };
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
     QPMarkInspection ins;
-    NSString *foreignClientID = nil;
     self.deliveringClient = YES;
     @try {
-        ins = inspectHostMarkInSession(&guard, &exp, &foreignClientID);
+        ins = inspectHostMarkInSession(&guard, &exp);
         if (ins.state == QPMarkReconcileAborted) {
             [self clearUnresolvedMark];
             qpCleanAbortedRPC(&guard, YES, NO, YES);
@@ -609,74 +570,32 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     report.state = ins.state;
     report.orphanHostMark = ins.shiftedOwnMark;
     report.foreignHostMark = ins.foreignHostMark;
-    report.foreignMarkRange = ins.foreignRange;
     report.unverifiedHostMark = ins.unverifiedHostMark;
-    if (outForeignClientID) *outForeignClientID = foreignClientID;
     return report;
 }
 
-- (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client
-                                             lastRange:(NSRange *)ioRange
-                                  lastClientIdentifier:(NSString **)ioClientID {
+- (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client {
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
         return QPMarkReconcileAborted;
     }
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
     self.deliveringClient = YES;
     @try {
-        NSString *nowClientID = nil;
-        BOOL idOK = YES;
-        if (!qpRPCReadClientID(&guard, &nowClientID, &idOK)) {
-            qpCleanAbortedRPC(&guard, NO, YES, YES);
-            return QPMarkReconcileAborted;
-        }
-        BOOL switchedTarget = (idOK && nowClientID.length > 0 && ioClientID && (*ioClientID).length > 0 &&
-                               ![nowClientID isEqualToString:*ioClientID]);
-
-        NSRange mr = kEmptyRange;
-        BOOL threw = NO;
-        if (!qpRPCReadMarkedRange(&guard, &mr, &threw)) {
-            qpCleanAbortedRPC(&guard, NO, YES, YES);
-            return QPMarkReconcileAborted;
-        }
-        if (threw || !idOK) return QPMarkReconcileUnknown;
-
-        if (isUnavailableMarkedRange(mr)) {
-            if (!switchedTarget) return QPMarkReconcileUnknown;
-            BOOL supported = NO, hasMark = NO, hasMarkThrew = NO;
-            if (!qpRPCReadHasMarkedText(&guard, &supported, &hasMark, &hasMarkThrew)) {
+        QPHostMarkEvidence ev = qpProbeHostMark(&guard, YES, NULL);
+        switch (ev) {
+            case QPHostMarkEvidenceAborted:
                 qpCleanAbortedRPC(&guard, NO, YES, YES);
                 return QPMarkReconcileAborted;
-            }
-            if (supported) {
-                if (hasMarkThrew) return QPMarkReconcileUnknown;
-                if (hasMark) {
-                    *ioClientID = nowClientID;
-                    return QPMarkReconcileIntact;
-                }
-            }
-            return QPMarkReconcileGone;
-        }
-
-        if (isEmptyMarkedRange(mr)) {
-            QPEmptyMarkVerifyOutcome emptyCheck = qpVerifyDoubleEmptyMark(&guard, &mr);
-            if (emptyCheck == QPEmptyMarkVerifyAborted) {
-                qpCleanAbortedRPC(&guard, NO, YES, YES);
-                return QPMarkReconcileAborted;
-            }
-            if (emptyCheck == QPEmptyMarkVerifyUnknown) return QPMarkReconcileUnknown;
-            if (emptyCheck == QPEmptyMarkVerifyHasMarkedTextTrue) {
-                if (switchedTarget) *ioClientID = nowClientID;
+            case QPHostMarkEvidencePresentRange:
+            case QPHostMarkEvidencePresentFlagOnly:
                 return QPMarkReconcileIntact;
-            }
-            if (emptyCheck == QPEmptyMarkVerifyConfirmedEmpty) return QPMarkReconcileGone;
+            case QPHostMarkEvidenceConfirmedEmpty:
+            case QPHostMarkEvidenceUnavailableConfirmedEmpty:
+                return QPMarkReconcileGone;
+            case QPHostMarkEvidenceEmptyUnverified:
+            case QPHostMarkEvidenceQueryFailed:
+                return QPMarkReconcileUnknown;
         }
-
-        if (ioRange) *ioRange = mr;
-        if (ioClientID && nowClientID.length > 0) {
-            *ioClientID = nowClientID;
-        }
-        return QPMarkReconcileIntact;
     } @finally {
         self.deliveringClient = NO;
     }
@@ -934,7 +853,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
         if (secure) {
             if (ownsMark) [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:kEmptyRange];
         } else if (verifyMark && !isTerminal) {
-            QPMarkInspection ins = inspectHostMarkInSession(&guard, &exp, NULL);
+            QPMarkInspection ins = inspectHostMarkInSession(&guard, &exp);
             if (ins.state == QPMarkReconcileAborted) {
                 if (guard.turnedSecure && !qpRPCSessionChanged(&guard)) {
                     [self clearUnresolvedMark];

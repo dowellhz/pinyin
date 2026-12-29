@@ -72,10 +72,15 @@ static double footprintMiB(void) {
 @property(nonatomic) BOOL failAfterMutatingSetMarked;
 @property(nonatomic) BOOL includeMarkedInContextBefore;
 @property(nonatomic) BOOL failNextContextBefore;
+@property(nonatomic) BOOL failNextContextAfter;
 @property(nonatomic) BOOL switchDocOnNextContextBefore;
 @property(nonatomic) BOOL switchToSecureOnNextContextBefore;
 @property(nonatomic, copy) NSString *overrideContextBeforeOnce;
 @property(nonatomic) BOOL failNextHasText;
+@property(nonatomic) BOOL failNextInsert;
+@property(nonatomic) BOOL switchDocOnNextDeleteBackward;
+@property(nonatomic, copy) void (^onUnmarkText)(void);
+@property(nonatomic, copy) void (^onInsertText)(void);
 @property(nonatomic) BOOL switchDocOnNextSetMarked;
 @property(nonatomic) BOOL switchToSecureOnNextSetMarked;
 @property(nonatomic) BOOL silentSwitchDocOnNextSetMarked;
@@ -175,6 +180,10 @@ static double footprintMiB(void) {
 
 - (NSString *)documentContextAfterInput {
     _contextReadCount++;
+    if (_failNextContextAfter) {
+        _failNextContextAfter = NO;
+        [NSException raise:@"SimulatedProxyError" format:@"documentContextAfterInput failed"];
+    }
     NSUInteger pos = (_markedRange.location != NSNotFound) ? NSMaxRange(_markedRange) : _cursor;
     NSString *full = pos < _storage.length ? [_storage substringFromIndex:pos] : @"";
     if (_maxContextWindow > 0 && full.length > _maxContextWindow) {
@@ -266,6 +275,11 @@ static double footprintMiB(void) {
         [_storage setString:@"新框"];
         _cursor = _storage.length;
     }
+    if (_onUnmarkText) {
+        void (^hook)(void) = _onUnmarkText;
+        _onUnmarkText = nil;
+        hook();
+    }
     if (_failNextUnmark) {
         _failNextUnmark = NO;
         [NSException raise:@"SimulatedProxyError" format:@"unmarkText threw after commit"];
@@ -274,6 +288,10 @@ static double footprintMiB(void) {
 
 - (void)insertText:(NSString *)text {
     if (!text.length) return;
+    if (_failNextInsert) {
+        _failNextInsert = NO;
+        [NSException raise:@"SimulatedProxyError" format:@"insertText failed"];
+    }
     // Strict W3C / WKWebView ProseMirror invariant: insertText must NEVER fire while an IME composition is unclosed!
     assert(_markedRange.location == NSNotFound);
     if (_markedRange.location != NSNotFound) {
@@ -283,6 +301,11 @@ static double footprintMiB(void) {
     } else {
         [_storage insertString:text atIndex:_cursor];
         _cursor += text.length;
+    }
+    if (_onInsertText) {
+        void (^hook)(void) = _onInsertText;
+        _onInsertText = nil;
+        hook();
     }
 }
 
@@ -299,6 +322,13 @@ static double footprintMiB(void) {
     if (_cursor > 0) {
         [_storage deleteCharactersInRange:NSMakeRange(_cursor - 1, 1)];
         _cursor -= 1;
+    }
+    if (_switchDocOnNextDeleteBackward) {
+        _switchDocOnNextDeleteBackward = NO;
+        _documentIdentifier = [NSUUID UUID];
+        [_storage setString:@"B:abc"];
+        _cursor = _storage.length;
+        _markedRange = NSMakeRange(NSNotFound, 0);
     }
 }
 
@@ -1754,10 +1784,9 @@ int main(int argc, char *argv[]) {
                                 assert([b titleForState:UIControlStateNormal].length == 0);
                             }
                         } else if (switchCase == 4) {
-                            // Thrown secureTextEntry MUST NOT have been cached as normal non-secure input!
+                            // Live uncached secureTextEntry query: fails closed when throwing, recovers immediately once readable!
                             assert(proxy.contextReadCount == 0);
-                            assert([[vc valueForKey:@"_hasCachedSecureProxy"] boolValue] == NO);
-                            assert([vc isSecureProxy] == YES && [[vc valueForKey:@"_hasCachedSecureProxy"] boolValue] == YES);
+                            assert([vc isSecureProxy] == YES);
                         }
                         if (!proxy.documentIdentifier) proxy.documentIdentifier = [NSUUID UUID];
                         proxy.secureTextEntry = NO;
@@ -1893,6 +1922,192 @@ int main(int argc, char *argv[]) {
                         [vc textDidChange:nil];
                     }
                 }
+
+                // (b3-firstkey) Audit First-Key Context-Read Faults, Mid-Read Switch & Secure Transition:
+                // Exercise both 9-Key and 26-Key on the VERY FIRST key (`!_hasMarkedText`):
+                //   0 = `documentContextBeforeInput` throws (`failNextContextBefore`)
+                //   1 = `documentContextAfterInput` throws (`failNextContextAfter`)
+                //   2 = proxy switches to B ("B:") during `documentContextBeforeInput` (`switchDocOnNextContextBefore`)
+                //   3 = proxy turns secure during `documentContextBeforeInput` (`switchToSecureOnNextContextBefore`)
+                //   4 = `hasText` throws right after first `setMarkedText:` (`failNextHasText`)
+                for (int layoutIdx = 0; layoutIdx < 2; ++layoutIdx) {
+                    BOOL wantT9 = (layoutIdx == 0);
+                    if (grid.t9Layout != wantT9) tapUIButton(bar, @"cand_layout");
+                    NSString *firstKeyID = wantT9 ? @"key_t9_6" : @"key_n";
+                    NSString *secondKeyID = wantT9 ? @"key_t9_4" : @"key_i";
+                    for (int fkCase = 0; fkCase < 5; ++fkCase) {
+                        [[QPSharedConfig openLearnedStore] erase];
+                        [t9Sess clear];
+                        [t9Sess purgeIdleState];
+                        [proxy reset];
+                        proxy.secureTextEntry = NO;
+                        proxy.documentIdentifier = [NSUUID UUID];
+                        [proxy.storage setString:@"A:"];
+                        proxy.cursor = 2;
+                        [vc textDidChange:nil];
+                        proxy.setMarkedCallCount = 0;
+
+                        if (fkCase == 0) proxy.failNextContextBefore = YES;
+                        else if (fkCase == 1) proxy.failNextContextAfter = YES;
+                        else if (fkCase == 2) proxy.switchDocOnNextContextBefore = YES;
+                        else if (fkCase == 3) proxy.switchToSecureOnNextContextBefore = YES;
+                        else if (fkCase == 4) proxy.failNextHasText = YES;
+
+                        tapGridKey(grid, firstKeyID);
+                        if (fkCase <= 1) {
+                            // Context read threw: zero crash, zero setMarkedText call, next key recovers cleanly!
+                            assert(proxy.setMarkedCallCount == 0 && t9Sess.raw.length == 0);
+                            assert([proxy.storage isEqualToString:@"A:"] && proxy.markedRange.location == NSNotFound);
+                            tapGridKey(grid, firstKeyID);
+                            tapGridKey(grid, secondKeyID);
+                            tapGridKey(grid, @"key_space");
+                            assert([proxy.storage hasPrefix:@"A:"] && proxy.storage.length > 2 && proxy.markedRange.location == NSNotFound);
+                        } else if (fkCase == 2) {
+                            // Switched to B during context read: ZERO writes to B, next key composes in B!
+                            assert(proxy.setMarkedCallCount == 0 && t9Sess.raw.length == 0);
+                            assert([proxy.storage isEqualToString:@"B:"] && proxy.markedRange.location == NSNotFound);
+                            tapGridKey(grid, firstKeyID);
+                            tapGridKey(grid, secondKeyID);
+                            tapGridKey(grid, @"key_space");
+                            assert([proxy.storage hasPrefix:@"B:"] && proxy.storage.length > 2 && proxy.markedRange.location == NSNotFound);
+                        } else if (fkCase == 3) {
+                            // Switched to secure mid-read: typed key delivered without crashing, ZERO context/learning retained!
+                            assert(proxy.setMarkedCallCount == 1);
+                            tapGridKey(grid, secondKeyID);
+                            tapGridKey(grid, @"key_space");
+                            assert(t9Sess.context.length == 0);
+                            assert([t9Sess.learning rank:@[] input:(wantT9 ? @"64" : @"ni")].count == 0);
+                            proxy.secureTextEntry = NO;
+                        } else {
+                            // `hasText` threw after `setMarkedText:` succeeded: composition stays intact and commits cleanly!
+                            assert(proxy.setMarkedCallCount == 1 && t9Sess.raw.length == 1);
+                            tapGridKey(grid, secondKeyID);
+                            tapGridKey(grid, @"key_space");
+                            assert([proxy.storage hasPrefix:@"A:"] && proxy.storage.length > 2 && proxy.markedRange.location == NSNotFound);
+                        }
+                    }
+                    if (!grid.t9Layout) tapUIButton(bar, @"cand_layout");
+                }
+
+                // (b4-midsecure) Audit Same-Document Transition to `secureTextEntry = YES` During Commit With Delayed `textDidChange:`:
+                // Fixed `documentIdentifier`, zero `textDidChange:` notification:
+                //   0 = single-word commit ("shijie" -> "世界"), `onUnmarkText` flips `secureTextEntry = YES`
+                //   1 = multi-segment commit ("nihaoshijie": pick "你好" normal, then pick "世界" where `onUnmarkText` flips `secureTextEntry = YES`)
+                //   2 = `secureTextEntry` throws (`failNextSecureQuery = YES`) on post-commit check (unknown security -> fail closed!)
+                //   3 = direct punctuation ("，") where `onInsertText` flips `secureTextEntry = YES`
+                if (grid.t9Layout) tapUIButton(bar, @"cand_layout");
+                for (int secCase = 0; secCase < 4; ++secCase) {
+                    [[QPSharedConfig openLearnedStore] erase];
+                    [t9Sess clear];
+                    [t9Sess purgeIdleState];
+                    [proxy reset];
+                    NSUUID *fixedDoc = [NSUUID UUID];
+                    proxy.documentIdentifier = fixedDoc;
+                    proxy.secureTextEntry = NO;
+                    [vc textDidChange:nil];
+
+                    if (secCase == 0 || secCase == 2) {
+                        for (NSUInteger i = 0; i < 6; ++i) {
+                            NSString *ch = [@"shijie" substringWithRange:NSMakeRange(i, 1)];
+                            tapGridKey(grid, [NSString stringWithFormat:@"key_%@", ch]);
+                        }
+                        __weak MockDocumentProxy *weakP = proxy;
+                        proxy.onUnmarkText = ^{
+                            if (secCase == 0) weakP.secureTextEntry = YES;
+                            else weakP.failNextSecureQuery = YES;
+                        };
+                        tapGridKey(grid, @"key_space");
+                        assert([proxy.documentIdentifier isEqual:fixedDoc]);
+                        assert(t9Sess.context.length == 0);
+                        assert([t9Sess.learning rank:@[] input:@"shijie"].count == 0);
+                    } else if (secCase == 1) {
+                        for (NSUInteger i = 0; i < 11; ++i) {
+                            NSString *ch = [@"nihaoshijie" substringWithRange:NSMakeRange(i, 1)];
+                            tapGridKey(grid, [NSString stringWithFormat:@"key_%@", ch]);
+                        }
+                        NSInteger partialIdx = -1;
+                        for (NSUInteger idx = 0; idx < t9Sess.items.count; ++idx) {
+                            if (t9Sess.items[idx].consumed > 0 && t9Sess.items[idx].consumed < t9Sess.raw.length) {
+                                partialIdx = (NSInteger)idx;
+                                break;
+                            }
+                        }
+                        assert(partialIdx >= 0);
+                        [vc candidateBar:bar didSelectCandidate:nil atIndex:(NSUInteger)partialIdx];
+                        assert(t9Sess.context.length > 0);
+                        __weak MockDocumentProxy *weakP = proxy;
+                        proxy.onUnmarkText = ^{
+                            weakP.secureTextEntry = YES;
+                        };
+                        tapGridKey(grid, @"key_space");
+                        assert([proxy.documentIdentifier isEqual:fixedDoc]);
+                        // Turning secure during 2nd segment MUST wipe prior context & phrase join and skip learning "世界" / "你好世界"!
+                        assert(t9Sess.context.length == 0);
+                        assert([t9Sess.learning rank:@[] input:@"shijie"].count == 0);
+                        assert([t9Sess.learning rank:@[] input:@"nihaoshijie"].count == 0);
+                    } else {
+                        [proxy insertText:@"你好"];
+                        [t9Sess recordOutput:@"你好" endingAt:2 client:nil];
+                        assert(t9Sess.context.length == 2);
+                        __weak MockDocumentProxy *weakP = proxy;
+                        proxy.onInsertText = ^{
+                            weakP.secureTextEntry = YES;
+                        };
+                        [vc keyGrid:grid didTapSwipeUpText:@"，"];
+                        assert(t9Sess.context.length == 0);
+                    }
+                    proxy.secureTextEntry = NO;
+                    proxy.failNextSecureQuery = NO;
+                    [vc textDidChange:nil];
+                }
+
+                // (b5-doublespace) Audit Double-Space Period Replacement Mid-Step Switch & Exception Safety:
+                //   0 = `deleteBackward` succeeds in A ("好 " -> "好"), then proxy switches to B ("B:abc") before `insertText:@"。"`
+                //   1 = `deleteBackward` succeeds in A ("好 " -> "好"), then `insertText:@"。"` throws (`failNextInsert`)
+                //   2 = `documentContextBeforeInput` throws (`failNextContextBefore`) on 2nd Space
+                //   3 = `documentContextBeforeInput` switches to B ("B:") before `deleteBackward`
+                for (int dsCase = 0; dsCase < 4; ++dsCase) {
+                    [t9Sess clear];
+                    [proxy reset];
+                    proxy.secureTextEntry = NO;
+                    proxy.documentIdentifier = [NSUUID UUID];
+                    [proxy.storage setString:@"好"];
+                    proxy.cursor = 1;
+                    [vc textDidChange:nil];
+
+                    // 1st Space inserts " " and arms `_lastSpaceTime`:
+                    tapGridKey(grid, @"key_space");
+                    assert([proxy.storage isEqualToString:@"好 "]);
+
+                    if (dsCase == 0) {
+                        proxy.switchDocOnNextDeleteBackward = YES;
+                        tapGridKey(grid, @"key_space");
+                        // Field B MUST NOT receive "。", and pressing Space again in B inserts " " without deleting 'c'!
+                        assert([proxy.storage isEqualToString:@"B:abc"]);
+                        tapGridKey(grid, @"key_space");
+                        assert([proxy.storage isEqualToString:@"B:abc "]);
+                    } else if (dsCase == 1) {
+                        proxy.failNextInsert = YES;
+                        tapGridKey(grid, @"key_space");
+                        assert([proxy.storage isEqualToString:@"好"]);
+                        // Retrying Space MUST insert a normal space ("好 "), NEVER delete '好'!
+                        tapGridKey(grid, @"key_space");
+                        assert([proxy.storage isEqualToString:@"好 "]);
+                    } else if (dsCase == 2) {
+                        proxy.failNextContextBefore = YES;
+                        tapGridKey(grid, @"key_space");
+                        assert([proxy.storage isEqualToString:@"好 "]);
+                        tapGridKey(grid, @"key_space");
+                        assert([proxy.storage isEqualToString:@"好  "]);
+                    } else {
+                        proxy.switchDocOnNextContextBefore = YES;
+                        tapGridKey(grid, @"key_space");
+                        assert([proxy.storage isEqualToString:@"B:"]);
+                        tapGridKey(grid, @"key_space");
+                        assert([proxy.storage isEqualToString:@"B: "]);
+                    }
+                }
+                if (!grid.t9Layout) tapUIButton(bar, @"cand_layout");
 
                 // Fault modes across Candidate Selection (Space), Return, and Backspace:
                 // 0 = persistent pre-effect rejection (`failSetMarkedCount = 2`)
@@ -2035,15 +2250,14 @@ int main(int argc, char *argv[]) {
                 [proxy reset];
                 proxy.secureTextEntry = NO;
                 [vc textDidChange:nil];
-                [vc setValue:@NO forKey:@"_hasCachedSecureProxy"];
                 proxy.contextReadCount = 0;
-                proxy.failSecureQueryCount = 24;
+                proxy.failSecureQueryCount = 48;
                 for (NSUInteger i = 0; i < 5; ++i) {
                     NSString *d = [@"744543" substringWithRange:NSMakeRange(i, 1)];
                     tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
                 }
                 tapGridKey(grid, @"key_t9_3");
-                assert([[vc valueForKey:@"_hasCachedSecureProxy"] boolValue] == NO);
+                assert([vc isSecureProxy] == YES);
                 assert(proxy.contextReadCount == 0);
                 tapGridKey(grid, @"key_space");
                 assert(proxy.markedRange.location == NSNotFound && proxy.storage.length > 0);
@@ -2051,8 +2265,9 @@ int main(int argc, char *argv[]) {
                 assert([t9Sess.learning rank:@[] input:@"shijie"].count == 0);
                 assert([t9Sess.quickText valuesFor:@"jt" learning:t9Sess.learning].count == 0);
                 assert(proxy.contextReadCount == 0);
-                assert([[vc valueForKey:@"_hasCachedSecureProxy"] boolValue] == NO);
+                assert([vc isSecureProxy] == YES);
                 proxy.failSecureQueryCount = 0;
+                assert([vc isSecureProxy] == NO);
                 [vc textDidChange:nil];
 
                 // Also verify '64426' + filter 'mi' (`mi'426`) under 6..60ms lateRanking: consumed stays 5 (never 4)!

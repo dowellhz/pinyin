@@ -87,10 +87,6 @@ enum { NilFocusDisplacedCap = 8 };
     const void *_boundClientPtr;
     __weak id<IMKTextInput> _weakBoundClient;
     const void *_foreignMarkClientPtr;
-    NSRange _foreignMarkRange;
-    NSString *_foreignMarkClientID;
-    NSTimeInterval _foreignMarkVerifiedTime;
-    BOOL _foreignMarkNeedsReverify;
     const void *_nilFocusDisplaced[NilFocusDisplacedCap];
     NSUInteger _nilFocusDisplacedCount;
     BOOL _boundClientHadFocus;
@@ -151,18 +147,10 @@ enum { NilFocusDisplacedCap = 8 };
 
 - (void)clearForeignMarkTracking {
     _foreignMarkClientPtr = NULL;
-    _foreignMarkRange = NSMakeRange(NSNotFound, 0);
-    _foreignMarkClientID = nil;
-    _foreignMarkVerifiedTime = 0;
-    _foreignMarkNeedsReverify = NO;
 }
 
-- (void)recordForeignMarkForClient:(const void *)ptr range:(NSRange)range clientID:(NSString *)clientID {
+- (void)recordForeignMarkForClient:(const void *)ptr {
     _foreignMarkClientPtr = ptr;
-    _foreignMarkRange = range;
-    _foreignMarkClientID = [clientID copy];
-    _foreignMarkVerifiedTime = NSProcessInfo.processInfo.systemUptime;
-    _foreignMarkNeedsReverify = NO;
 }
 
 - (void)recordNilFocusDisplaced:(const void *)ptr {
@@ -320,9 +308,7 @@ enum { NilFocusDisplacedCap = 8 };
     const void *senderPtr = (__bridge const void *)sender;
     _boundClientPtr = senderPtr;
     _weakBoundClient = sender;
-    if (_foreignMarkClientPtr == senderPtr) {
-        _foreignMarkNeedsReverify = YES;
-    } else {
+    if (_foreignMarkClientPtr != senderPtr) {
         [self clearForeignMarkTracking];
     }
     [self clearNilFocusDisplaced];
@@ -573,8 +559,7 @@ enum { NilFocusDisplacedCap = 8 };
                                                  wasPostBlur:(BOOL)wasPostBlur
                                          allowContinuousEdit:(BOOL)allowContinuousEdit
                                               orphanHostMark:(BOOL *)outOrphanMark {
-    NSString *foreignClientID = nil;
-    QPMarkReconcileResult rec = [_session reconcileDeferredMarkInClient:client foreignClientID:&foreignClientID];
+    QPMarkReconcileResult rec = [_session reconcileDeferredMarkInClient:client];
     if (outOrphanMark) *outOrphanMark = rec.orphanHostMark;
     if (rec.state == QPMarkReconcileAborted ||
         !_session.clientActive || _session.clientGeneration != expectedGen ||
@@ -589,9 +574,7 @@ enum { NilFocusDisplacedCap = 8 };
     }
     if (rec.foreignHostMark) {
         _deferredUnderNilFocus = NO;
-        [self recordForeignMarkForClient:(__bridge const void *)client
-                                   range:rec.foreignMarkRange
-                                clientID:foreignClientID];
+        [self recordForeignMarkForClient:(__bridge const void *)client];
         [self clearNilFocusDisplaced];
         [self hidePalettes];
         return QPDeferredOwnershipBlocked;
@@ -851,7 +834,6 @@ enum { NilFocusDisplacedCap = 8 };
                 [self clearNilFocusDisplaced];
             } else {
                 _deferredUnderNilFocus = YES;
-                if (_foreignMarkClientPtr == senderPtr) _foreignMarkNeedsReverify = YES;
             }
             [self hidePalettes];
             return NO;
@@ -905,25 +887,11 @@ enum { NilFocusDisplacedCap = 8 };
                 return NO;
             }
             if (!focused) {
-                _foreignMarkNeedsReverify = YES;
                 [self hidePalettes];
                 return NO;
             }
-            NSString *updatedClientID = _foreignMarkClientID;
-            QPMarkReconcileState fState = [_session inspectForeignHostMarkInClient:sender
-                                                                         lastRange:&_foreignMarkRange
-                                                              lastClientIdentifier:&updatedClientID];
-            _foreignMarkClientID = updatedClientID;
-            if (fState == QPMarkReconcileIntact) {
-                _foreignMarkVerifiedTime = NSProcessInfo.processInfo.systemUptime;
-                _foreignMarkNeedsReverify = NO;
-                [self hidePalettes];
-                return NO;
-            }
-            if (fState == QPMarkReconcileUnknown) {
-                // Timeout or re-activation triggers fresh re-verification on subsequent events,
-                // NEVER automatic overwrite while the host mark state remains unverifiable.
-                _foreignMarkNeedsReverify = YES;
+            QPMarkReconcileState fState = [_session inspectForeignHostMarkInClient:sender];
+            if (fState == QPMarkReconcileIntact || fState == QPMarkReconcileUnknown) {
                 [self hidePalettes];
                 return NO;
             }
@@ -944,9 +912,7 @@ enum { NilFocusDisplacedCap = 8 };
         BOOL markUnconfirmed = NO;
         BOOL unconfirmedContinuousTyping = NO;
         if (!_session.hasActiveComposition && [_session hasUnresolvedMarkForClient:sender]) {
-            NSString *uForeignClientID = nil;
-            QPMarkReconcileResult uRec = [_session reconcileUnresolvedMarkInClient:sender
-                                                                   foreignClientID:&uForeignClientID];
+            QPMarkReconcileResult uRec = [_session reconcileUnresolvedMarkInClient:sender];
             if (uRec.state == QPMarkReconcileAborted ||
                 !_session.clientActive || _session.clientGeneration != eventGen ||
                 ![_session isBoundToClient:sender]) {
@@ -954,7 +920,7 @@ enum { NilFocusDisplacedCap = 8 };
                 return NO;
             }
             if (uRec.foreignHostMark) {
-                [self recordForeignMarkForClient:senderPtr range:uRec.foreignMarkRange clientID:uForeignClientID];
+                [self recordForeignMarkForClient:senderPtr];
                 [self hidePalettes];
                 return NO;
             }

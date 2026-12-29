@@ -2339,185 +2339,268 @@ static void checkController(Engine *engine) {
                 }
             }
 
-            // (xvii-b) Audit Full Foreign-Mark State x Host-Condition Cross-Matrix (2+ consecutive keys each):
-            // Cross-test ALL 6 actual target states:
+            // (xvii-b) Audit Full Foreign-Mark State x Host-Capability x Host-Condition Cross-Matrix (2+ consecutive keys each):
+            // Cross-test BOTH host capabilities:
+            //   hasMarkAPI = 1 (`NSTextInputClient` supporting `-hasMarkedText`)
+            //   hasMarkAPI = 0 (`IMKTextInput` XPC proxy `NoHasMarkedTextClientProxy`, NO `-hasMarkedText`)
+            // across ALL 6 actual target states:
             //   0 = mark still active, body unchanged ("B:" + mark "shi")
-            //   1 = mark still active, body edited ("B:!" + mark "shi" — Audit Row 1: total length changed 5 -> 6!)
+            //   1 = mark still active, body edited ("B:!" + mark "shi" — total length changed 5 -> 6)
             //   2 = cancelled ("B:", mark "")
-            //   3 = equal-length Hanzi commit ("B:一二三", mark "" — Audit Row 4: total length stays 5!)
-            //   4 = equal-length raw-English commit ("B:shi", mark "" — Audit line 22: total length stays 5!)
+            //   3 = equal-length Hanzi commit ("B:一二三", mark "" — total length stays 5)
+            //   4 = equal-length raw-English commit ("B:shi", mark "" — total length stays 5)
             //   5 = variable-length commit ("B:是" cursor at 3, and "B:是的呢啊" cursor at 6)
             // against ALL 8 host conditions:
-            //   0 = normal markedRange (`Document` with `NSTextInputClient -hasMarkedText`)
-            //   1 = normal markedRange on pure `IMKTextInput` XPC proxy (`NoHasMarkedTextClientProxy`, no `-hasMarkedText`)
+            //   0 = normal markedRange
+            //   1 = 1-shot transient empty markedRange (`omitMarkedRangeCount = 1`)
             //   2 = consecutive empty markedRange (`omitMarkedRange = YES`, double `{NSNotFound, 0}`)
             //   3 = markedRange throws exception (`throwMarkedRangeCount = 8`)
-            //   4 = markedRange returns unavailable `{NSNotFound, NSNotFound}` (`unavailableMarkedRange = YES`, IMKInputSession.h)
+            //   4 = markedRange returns unavailable `{NSNotFound, NSNotFound}` (`unavailableMarkedRange = YES`)
             //   5 = length unavailable (`omitLength = YES` + `omitMarkedRange = YES`)
-            //   6 = re-activated (`activateServer:` + `nil -> focus`, stacked with `omitLength = YES` + `omitMarkedRange = YES` — Audit Row 2!)
-            //   7 = idle timeout expired (`0.02s` timeout + `0.035s` wait, stacked with normal / double-empty / throwing — Audit Row 3!)
-            for (int markState = 0; markState < 6; ++markState) {
-                for (int hostCond = 0; hostCond < 8; ++hostCond) {
-                    for (int subCase = 0; subCase < ((markState == 5 || hostCond == 7) ? 2 : 1); ++subCase) {
-                        Document *mDoc = [Document new];
-                        mDoc.text = @"A:";
-                        NoHasMarkedTextClientProxy *xpcProxy = nil;
-                        id<IMKTextInput> clientObj = (id<IMKTextInput>)mDoc;
-                        if (hostCond == 1) {
-                            xpcProxy = [NoHasMarkedTextClientProxy new];
-                            xpcProxy.target = mDoc;
-                            clientObj = (id<IMKTextInput>)xpcProxy;
-                        }
-                        LearnedWords *mLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
-                        QingInputController *mCtl = [[QingInputController alloc] initForTestingWithEngine:engine
-                                                                                                   ranker:(SmartRanker *)[StubRanker new]
-                                                                                                 learning:mLearn
-                                                                                                    modes:nil
-                                                                                                   client:clientObj];
-                        if (hostCond == 7) {
-                            mCtl.session.contextIdleTimeout = 0.02;
-                        }
-                        [mCtl activateServer:clientObj];
-                        for (NSString *ch in @[@"d", @"a", @"n"]) {
-                            mDoc.turnMutations = 0;
-                            assert([mCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:clientObj]);
-                        }
-                        [mCtl setSimulatedFocusedClient:nil];
-                        assert(![mCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:clientObj]);
+            //   6 = re-activated (`activateServer:` + `nil -> focus`, stacked with `omitLength = YES` + `omitMarkedRange = YES`)
+            //   7 = idle timeout expired (`0.02s` timeout + `0.035s` wait, stacked with normal/double-empty or throwing)
+            for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
+                for (int markState = 0; markState < 6; ++markState) {
+                    for (int hostCond = 0; hostCond < 8; ++hostCond) {
+                        for (int subCase = 0; subCase < ((markState == 5 || hostCond == 7) ? 2 : 1); ++subCase) {
+                            Document *mDoc = [Document new];
+                            mDoc.text = @"A:";
+                            NoHasMarkedTextClientProxy *xpcProxy = nil;
+                            id<IMKTextInput> clientObj = (id<IMKTextInput>)mDoc;
+                            if (!hasMarkAPI) {
+                                xpcProxy = [NoHasMarkedTextClientProxy new];
+                                xpcProxy.target = mDoc;
+                                clientObj = (id<IMKTextInput>)xpcProxy;
+                            }
+                            LearnedWords *mLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                            QingInputController *mCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                       ranker:(SmartRanker *)[StubRanker new]
+                                                                                                     learning:mLearn
+                                                                                                        modes:nil
+                                                                                                       client:clientObj];
+                            if (hostCond == 7) {
+                                mCtl.session.contextIdleTimeout = 0.02;
+                            }
+                            [mCtl activateServer:clientObj];
+                            for (NSString *ch in @[@"d", @"a", @"n"]) {
+                                mDoc.turnMutations = 0;
+                                assert([mCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:clientObj]);
+                            }
+                            [mCtl setSimulatedFocusedClient:nil];
+                            assert(![mCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:clientObj]);
 
-                        // Same proxy switches to B ("B:", active preedit "shi" at {2, 3}, total length 5)
-                        mDoc.text = @"B:";
-                        mDoc.marked = @"shi";
-                        if (markState == 5 && subCase == 0) {
-                            mDoc.useOverrideSelectedRange = YES;
-                            mDoc.overrideSelectedRange = NSMakeRange(3, 0);
-                        }
-                        [mCtl setSimulatedFocusedClient:clientObj];
-                        NSUInteger setBefore = mDoc.setMarkedCalls;
-                        NSUInteger insBefore = mDoc.insertCalls;
-                        assert(![mCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:clientObj]);
-                        assert(mDoc.setMarkedCalls == setBefore && mDoc.insertCalls == insBefore);
-
-                        // Apply actual state of B
-                        BOOL markStillActive = (markState <= 1);
-                        NSString *expectBody = @"B:";
-                        if (markState == 0) {
+                            // Same proxy switches to B ("B:", active preedit "shi" at {2, 3}, total length 5)
                             mDoc.text = @"B:";
                             mDoc.marked = @"shi";
-                            expectBody = @"B:";
-                            mDoc.useOverrideSelectedRange = YES;
-                            mDoc.overrideSelectedRange = NSMakeRange(4, 0); // cursor moved 5 -> 4 inside preedit
-                        } else if (markState == 1) {
-                            // Audit Row 1: B still composing "shi", body changed "B:" -> "B:!" (total length 5 -> 6)
-                            mDoc.text = @"B:!";
-                            mDoc.marked = @"shi";
-                            expectBody = @"B:!";
-                        } else if (markState == 2) {
-                            mDoc.text = @"B:";
-                            mDoc.marked = @"";
-                            expectBody = @"B:";
-                        } else if (markState == 3) {
-                            // Audit Row 4: equal-length Hanzi commit ("shi" -> "一二三", total length stays 5!)
-                            mDoc.text = @"B:一二三";
-                            mDoc.marked = @"";
-                            expectBody = @"B:一二三";
-                        } else if (markState == 4) {
-                            // Audit line 22: equal-length raw-English commit ("shi" -> "shi", total length stays 5!)
-                            mDoc.text = @"B:shi";
-                            mDoc.marked = @"";
-                            expectBody = @"B:shi";
-                        } else {
-                            if (subCase == 0) {
-                                mDoc.text = @"B:是";
-                                mDoc.marked = @"";
-                                expectBody = @"B:是";
+                            if (markState == 5 && subCase == 0) {
                                 mDoc.useOverrideSelectedRange = YES;
                                 mDoc.overrideSelectedRange = NSMakeRange(3, 0);
-                            } else {
-                                mDoc.text = @"B:是的呢啊";
-                                mDoc.marked = @"";
-                                expectBody = @"B:是的呢啊";
                             }
-                        }
-
-                        // Apply host condition
-                        BOOL queryFailing = NO;
-                        if (hostCond == 2) {
-                            mDoc.omitMarkedRange = YES;
-                        } else if (hostCond == 3) {
-                            mDoc.throwMarkedRangeCount = 8;
-                            queryFailing = YES;
-                        } else if (hostCond == 4) {
-                            mDoc.unavailableMarkedRange = YES;
-                            queryFailing = YES;
-                        } else if (hostCond == 5) {
-                            mDoc.omitLength = YES;
-                            mDoc.omitMarkedRange = YES;
-                        } else if (hostCond == 6) {
-                            // Audit Row 2: length unavailable + re-activate same proxy + consecutive empty markedRange
-                            mDoc.omitLength = YES;
-                            mDoc.omitMarkedRange = YES;
-                            [mCtl setSimulatedFocusedClient:nil];
                             [mCtl setSimulatedFocusedClient:clientObj];
-                            [mCtl activateServer:clientObj];
-                        } else if (hostCond == 7) {
-                            // Audit Row 3: wait past idle timeout (35ms > 20ms), with either normal/double-empty (subCase 0) or throwing (subCase 1)!
-                            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.035]];
-                            if (subCase == 1) {
-                                mDoc.throwMarkedRangeCount = 8;
-                                queryFailing = YES;
-                            } else if (markStillActive) {
-                                mDoc.omitMarkedRange = YES;
-                            }
-                        }
-
-                        if (markStillActive || queryFailing) {
-                            // Must protect (or fail-closed when query throws/unavailable): at least 2 consecutive keys return NO with 0 writes!
-                            NSString *expectMark = markStillActive ? @"shi" : @"";
-                            mDoc.turnMutations = 0;
-                            BOOL r1 = [mCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:clientObj];
-                            mDoc.turnMutations = 0;
-                            BOOL r2 = [mCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:clientObj];
-                            assert(!r1 && !r2);
-                            assert([mDoc.text isEqual:expectBody] && [mDoc.marked isEqual:expectMark]);
+                            NSUInteger setBefore = mDoc.setMarkedCalls;
+                            NSUInteger insBefore = mDoc.insertCalls;
+                            assert(![mCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:clientObj]);
                             assert(mDoc.setMarkedCalls == setBefore && mDoc.insertCalls == insBefore);
-                            assert(!mCtl.session.raw.length);
-                        } else {
-                            // Mark genuinely ended and verification succeeded: MUST compose from 1st key 'n', 2nd key 'i', and commit once!
-                            mDoc.turnMutations = 0;
-                            BOOL r1 = [mCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:clientObj];
-                            assert(r1 && [mDoc.text isEqual:expectBody] && [mDoc.marked isEqual:@"n"]);
-                            assert(mDoc.setMarkedCalls == setBefore + 1 && mDoc.insertCalls == insBefore);
 
-                            mDoc.turnMutations = 0;
-                            BOOL r2 = [mCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:clientObj];
-                            assert(r2 && [mDoc.text isEqual:expectBody] && [mDoc.marked isEqual:@"ni"]);
-                            assert(mDoc.setMarkedCalls == setBefore + 2 && mDoc.insertCalls == insBefore);
-
-                            for (NSString *ch in @[@"h", @"a", @"o", @" "]) {
-                                mDoc.turnMutations = 0;
-                                assert([mCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.08) client:clientObj]);
+                            BOOL markStillActive = (markState <= 1);
+                            NSString *expectBody = @"B:";
+                            if (markState == 0) {
+                                mDoc.text = @"B:";
+                                mDoc.marked = @"shi";
+                                expectBody = @"B:";
+                                mDoc.useOverrideSelectedRange = YES;
+                                mDoc.overrideSelectedRange = NSMakeRange(4, 0);
+                            } else if (markState == 1) {
+                                mDoc.text = @"B:!";
+                                mDoc.marked = @"shi";
+                                expectBody = @"B:!";
+                            } else if (markState == 2) {
+                                mDoc.text = @"B:";
+                                mDoc.marked = @"";
+                                expectBody = @"B:";
+                            } else if (markState == 3) {
+                                mDoc.text = @"B:一二三";
+                                mDoc.marked = @"";
+                                expectBody = @"B:一二三";
+                            } else if (markState == 4) {
+                                mDoc.text = @"B:shi";
+                                mDoc.marked = @"";
+                                expectBody = @"B:shi";
+                            } else {
+                                if (subCase == 0) {
+                                    mDoc.text = @"B:是";
+                                    mDoc.marked = @"";
+                                    expectBody = @"B:是";
+                                    mDoc.useOverrideSelectedRange = YES;
+                                    mDoc.overrideSelectedRange = NSMakeRange(3, 0);
+                                } else {
+                                    mDoc.text = @"B:是的呢啊";
+                                    mDoc.marked = @"";
+                                    expectBody = @"B:是的呢啊";
+                                }
                             }
-                            assert([mDoc.text isEqual:[expectBody stringByAppendingString:@"你好"]] && !mDoc.marked.length);
-                            assert(mDoc.insertCalls == insBefore + 1);
+
+                            BOOL rangeThrows = NO;
+                            if (hostCond == 1) {
+                                mDoc.omitMarkedRangeCount = 1;
+                            } else if (hostCond == 2) {
+                                mDoc.omitMarkedRange = YES;
+                            } else if (hostCond == 3) {
+                                mDoc.throwMarkedRangeCount = 8;
+                                rangeThrows = YES;
+                            } else if (hostCond == 4) {
+                                mDoc.unavailableMarkedRange = YES;
+                            } else if (hostCond == 5) {
+                                mDoc.omitLength = YES;
+                                mDoc.omitMarkedRange = YES;
+                            } else if (hostCond == 6) {
+                                mDoc.omitLength = YES;
+                                mDoc.omitMarkedRange = YES;
+                                [mCtl setSimulatedFocusedClient:nil];
+                                [mCtl setSimulatedFocusedClient:clientObj];
+                                [mCtl activateServer:clientObj];
+                            } else if (hostCond == 7) {
+                                [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.035]];
+                                if (subCase == 1) {
+                                    mDoc.throwMarkedRangeCount = 8;
+                                    rangeThrows = YES;
+                                } else if (markStillActive) {
+                                    mDoc.omitMarkedRange = YES;
+                                }
+                            }
+
+                            // Empty mark is only auto-confirmed without explicit session-end callback when
+                            // markedRange did not throw AND `-hasMarkedText` is available to confirm NO.
+                            BOOL autoConfirmedEmpty = (!markStillActive && hasMarkAPI == 1 && !rangeThrows);
+                            if (!autoConfirmedEmpty) {
+                                NSString *expectMark = markStillActive ? @"shi" : @"";
+                                mDoc.turnMutations = 0;
+                                BOOL r1 = [mCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:clientObj];
+                                mDoc.turnMutations = 0;
+                                BOOL r2 = [mCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:clientObj];
+                                assert(!r1 && !r2);
+                                assert([mDoc.text isEqual:expectBody] && [mDoc.marked isEqual:expectMark]);
+                                assert(mDoc.setMarkedCalls == setBefore && mDoc.insertCalls == insBefore);
+                                assert(!mCtl.session.raw.length);
+
+                                // When B genuinely ended on a proxy lacking `-hasMarkedText` (or throwing range),
+                                // explicit IMK session end (`commitComposition:`) must recover from the 1st key!
+                                if (!markStillActive) {
+                                    [mCtl commitComposition:clientObj];
+                                    mDoc.turnMutations = 0;
+                                    assert([mCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.08) client:clientObj]);
+                                    assert([mDoc.text isEqual:expectBody] && [mDoc.marked isEqual:@"n"]);
+                                    assert(mDoc.setMarkedCalls == setBefore + 1 && mDoc.insertCalls == insBefore);
+                                    mDoc.turnMutations = 0;
+                                    assert([mCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.10) client:clientObj]);
+                                    assert([mDoc.text isEqual:expectBody] && [mDoc.marked isEqual:@"ni"]);
+                                    assert(mDoc.setMarkedCalls == setBefore + 2 && mDoc.insertCalls == insBefore);
+                                    for (NSString *ch in @[@"h", @"a", @"o", @" "]) {
+                                        mDoc.turnMutations = 0;
+                                        assert([mCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.12) client:clientObj]);
+                                    }
+                                    assert([mDoc.text isEqual:[expectBody stringByAppendingString:@"你好"]] && !mDoc.marked.length);
+                                    assert(mDoc.insertCalls == insBefore + 1);
+                                }
+                            } else {
+                                mDoc.turnMutations = 0;
+                                BOOL r1 = [mCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:clientObj];
+                                assert(r1 && [mDoc.text isEqual:expectBody] && [mDoc.marked isEqual:@"n"]);
+                                assert(mDoc.setMarkedCalls == setBefore + 1 && mDoc.insertCalls == insBefore);
+
+                                mDoc.turnMutations = 0;
+                                BOOL r2 = [mCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:clientObj];
+                                assert(r2 && [mDoc.text isEqual:expectBody] && [mDoc.marked isEqual:@"ni"]);
+                                assert(mDoc.setMarkedCalls == setBefore + 2 && mDoc.insertCalls == insBefore);
+
+                                for (NSString *ch in @[@"h", @"a", @"o", @" "]) {
+                                    mDoc.turnMutations = 0;
+                                    assert([mCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.08) client:clientObj]);
+                                }
+                                assert([mDoc.text isEqual:[expectBody stringByAppendingString:@"你好"]] && !mDoc.marked.length);
+                                assert(mDoc.insertCalls == insBefore + 1);
+                            }
                         }
                     }
                 }
             }
 
-            // Explicit session-end, target-ID change, and user-controllable recovery paths when queries fail long-term:
-            //   0 = query recovers (`throwMarkedRangeCount` cleared)
+            // Target-identifier switch B -> C ("target-B" -> "target-C") cross-matrix:
+            // Changing `uniqueClientIdentifierString` only proves we left B, NEVER that C is empty!
+            // Cross-test C empty ("C:") vs C already composing ("C:" + mark "hao") across:
+            //   hasMarkAPI = 0 / 1  x  cUnavailable = 0 (normal) / 1 ({NSNotFound, NSNotFound})
+            for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
+                for (int cUnavailable = 0; cUnavailable <= 1; ++cUnavailable) {
+                    for (int cHasMark = 0; cHasMark <= 1; ++cHasMark) {
+                        Document *cDoc = [Document new];
+                        cDoc.text = @"A:";
+                        cDoc.clientIdentifier = @"target-A";
+                        NoHasMarkedTextClientProxy *cProxy = nil;
+                        id<IMKTextInput> cClient = (id<IMKTextInput>)cDoc;
+                        if (!hasMarkAPI) {
+                            cProxy = [NoHasMarkedTextClientProxy new];
+                            cProxy.target = cDoc;
+                            cClient = (id<IMKTextInput>)cProxy;
+                        }
+                        QingInputController *cCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                   ranker:(SmartRanker *)[StubRanker new]
+                                                                                                 learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                    modes:nil
+                                                                                                   client:cClient];
+                        [cCtl activateServer:cClient];
+                        for (NSString *ch in @[@"d", @"a", @"n"]) {
+                            cDoc.turnMutations = 0;
+                            assert([cCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:cClient]);
+                        }
+                        [cCtl setSimulatedFocusedClient:nil];
+                        assert(![cCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:cClient]);
+                        cDoc.text = @"B:";
+                        cDoc.marked = @"shi";
+                        cDoc.clientIdentifier = @"target-B";
+                        [cCtl setSimulatedFocusedClient:cClient];
+                        assert(![cCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:cClient]);
+
+                        // Proxy now points to target C ("target-C"), either empty or already holding "hao":
+                        cDoc.text = @"C:";
+                        cDoc.marked = cHasMark ? @"hao" : @"";
+                        cDoc.clientIdentifier = @"target-C";
+                        cDoc.unavailableMarkedRange = (cUnavailable != 0);
+                        NSUInteger setBefore = cDoc.setMarkedCalls;
+                        NSUInteger insBefore = cDoc.insertCalls;
+
+                        if (cHasMark || !hasMarkAPI) {
+                            // NEVER overwrite C's "hao", and NEVER assume C is empty without `-hasMarkedText`!
+                            cDoc.turnMutations = 0;
+                            BOOL r1 = [cCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:cClient];
+                            cDoc.turnMutations = 0;
+                            BOOL r2 = [cCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:cClient];
+                            assert(!r1 && !r2);
+                            assert([cDoc.text isEqual:@"C:"] && [cDoc.marked isEqual:(cHasMark ? @"hao" : @"")]);
+                            assert(cDoc.setMarkedCalls == setBefore && cDoc.insertCalls == insBefore);
+                        } else {
+                            // C is empty AND `-hasMarkedText` explicitly confirmed NO: compose from 1st key!
+                            cDoc.turnMutations = 0;
+                            assert([cCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:cClient]);
+                            assert([cDoc.marked isEqual:@"n"] && cDoc.setMarkedCalls == setBefore + 1);
+                            cDoc.turnMutations = 0;
+                            assert([cCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:cClient]);
+                            assert([cDoc.marked isEqual:@"ni"] && cDoc.setMarkedCalls == setBefore + 2);
+                        }
+                    }
+                }
+            }
+
+            // Explicit session-end and user-controllable recovery paths when queries fail long-term:
+            //   0 = query recovers (`unavailableMarkedRange` cleared on NSTextInputClient)
             //   1 = `commitComposition:` explicit session end
             //   2 = `deactivateServer:` + `activateServer:` (e.g. input-source switch)
-            //   3 = `uniqueClientIdentifierString` target switch ("target-B" -> "target-C") while range is `{NSNotFound, NSNotFound}`
-            //   4 = user-controllable menu action `recoverBlockedInput:` (verifying menu item visibility too!)
-            for (int recMode = 0; recMode < 5; ++recMode) {
+            //   3 = user-controllable menu action `recoverBlockedInput:` (verifying menu item visibility too!)
+            for (int recMode = 0; recMode < 4; ++recMode) {
                 Document *iDoc = [Document new];
                 iDoc.text = @"A:";
-                iDoc.clientIdentifier = @"target-A";
                 NoHasMarkedTextClientProxy *iProxy = [NoHasMarkedTextClientProxy new];
                 iProxy.target = iDoc;
-                id<IMKTextInput> iClient = (recMode == 3) ? (id<IMKTextInput>)iProxy : (id<IMKTextInput>)iDoc;
+                id<IMKTextInput> iClient = (recMode == 0) ? (id<IMKTextInput>)iDoc : (id<IMKTextInput>)iProxy;
                 QingInputController *iCtl = [[QingInputController alloc] initForTestingWithEngine:engine
                                                                                            ranker:(SmartRanker *)[StubRanker new]
                                                                                          learning:[[LearnedWords alloc] initWithPath:@":memory:"]
@@ -2532,18 +2615,16 @@ static void checkController(Engine *engine) {
                 assert(![iCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:iClient]);
                 iDoc.text = @"B:";
                 iDoc.marked = @"shi";
-                iDoc.clientIdentifier = @"target-B";
                 [iCtl setSimulatedFocusedClient:iClient];
                 assert(![iCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:iClient]);
 
-                // Verify menu exposes user recovery action while foreign mark protection is active!
                 NSMenu *activeMenu = [iCtl menu];
                 assert([activeMenu.itemArray.firstObject.title isEqual:@"恢复当前窗口输入"]);
 
-                // Equal-length commit ("B:一二三") under permanent query failure (`unavailableMarkedRange = YES`):
+                // Equal-length commit ("B:一二三") under permanent query failure (`throwMarkedRangeCount = 8`):
                 iDoc.text = @"B:一二三";
                 iDoc.marked = @"";
-                iDoc.unavailableMarkedRange = YES;
+                iDoc.throwMarkedRangeCount = 8;
                 NSUInteger setBefore = iDoc.setMarkedCalls;
                 NSUInteger insBefore = iDoc.insertCalls;
                 assert(![iCtl handleEvent:keyDownEvent(0, @"x", 0, gSimEventClock + 0.04) client:iClient]);
@@ -2551,14 +2632,12 @@ static void checkController(Engine *engine) {
                 assert(iDoc.setMarkedCalls == setBefore && iDoc.insertCalls == insBefore);
 
                 if (recMode == 0) {
-                    iDoc.unavailableMarkedRange = NO;
+                    iDoc.throwMarkedRangeCount = 0;
                 } else if (recMode == 1) {
                     [iCtl commitComposition:iClient];
                 } else if (recMode == 2) {
                     [iCtl deactivateServer:iClient];
                     [iCtl activateServer:iClient];
-                } else if (recMode == 3) {
-                    iDoc.clientIdentifier = @"target-C";
                 } else {
                     [iCtl recoverBlockedInput:nil];
                 }
