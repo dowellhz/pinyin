@@ -141,23 +141,6 @@ static BOOL qpRPCReadSelection(QPRPCGuard *g, NSRange *outSel) {
     return !qpRPCAborted(g);
 }
 
-static BOOL qpRPCReadDocumentLength(QPRPCGuard *g, NSInteger *outLen, BOOL *outThrew) {
-    NSInteger len = NSNotFound;
-    BOOL threw = NO;
-    if (g->client && [(id)g->client respondsToSelector:@selector(length)]) {
-        @try {
-            len = [g->client length];
-        } @catch (NSException *exception) {
-            threw = YES;
-            len = NSNotFound;
-        }
-        if (qpRPCAborted(g)) return NO;
-    }
-    if (outLen) *outLen = len;
-    if (outThrew) *outThrew = threw;
-    return YES;
-}
-
 static BOOL qpRPCReadTargetID(QPRPCGuard *g, QPTargetIDStatus *outStatus, NSString **outTargetID) {
     if (outStatus) *outStatus = QPTargetIDNone;
     if (outTargetID) *outTargetID = nil;
@@ -236,12 +219,37 @@ static QPHostMarkEvidence qpProbeHostMark(QPRPCGuard *g, BOOL retryTransientEmpt
 typedef struct {
     __unsafe_unretained NSString *expectedText;
     NSUInteger expectedLoc;
+    NSUInteger expectedSelLen;
     NSUInteger fallbackCursor;
     NSUInteger fallbackLen;
     BOOL rangeSupported;
     BOOL hadMarkOnClient;
     BOOL allowCaretOutsideAsGone;
 } QPMarkExpectation;
+
+static inline BOOL isIgnorableMarkSeparator(unichar c) {
+    return c == ' ' || c == 0x00A0 || c == 0x200B || c == 0x200C || c == 0x200D || c == 0xFEFF;
+}
+
+// Strips syllable-separator whitespace and zero-width wrap markers that web/rich-text editors
+// (WebKit, Chromium, ProseMirror) normalize inside an inline composition span at line wrap.
+static NSString *qpCanonicalMarkString(NSString *s) {
+    NSUInteger len = s.length;
+    if (!len) return @"";
+    unichar stackBuf[256];
+    unichar *buf = (len <= 256) ? stackBuf : (unichar *)malloc(len * sizeof(unichar));
+    if (!buf) return s;
+    [s getCharacters:buf range:NSMakeRange(0, len)];
+    NSUInteger outLen = 0;
+    for (NSUInteger i = 0; i < len; ++i) {
+        if (!isIgnorableMarkSeparator(buf[i])) {
+            buf[outLen++] = buf[i];
+        }
+    }
+    NSString *res = (outLen == len) ? s : [[NSString alloc] initWithCharacters:buf length:outLen];
+    if (buf != stackBuf) free(buf);
+    return res;
+}
 
 typedef struct {
     QPMarkReconcileState state;
@@ -287,24 +295,32 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
                 return res;
             }
             if (sel.location != NSNotFound &&
-                (sel.location < exp->expectedLoc || NSMaxRange(sel) > exp->expectedLoc + expectedLen)) {
+                (sel.location < exp->expectedLoc ||
+                 NSMaxRange(sel) > exp->expectedLoc + expectedLen ||
+                 sel.length > exp->expectedSelLen)) {
                 res.state = QPMarkReconcileGone;
                 return res;
             }
         }
         // Within a single event turn, do not discard our own active composition unless the caret
-        // moved outside the expected span.
+        // moved outside the expected span or the host converted the inline mark into a text selection.
         return res;
     }
 
-    if (nowMarked.length != expectedLen) {
+    NSString *canonExpected = qpCanonicalMarkString(exp->expectedText);
+    if (!canonExpected.length || nowMarked.length < canonExpected.length || nowMarked.length > expectedLen + 8) {
         res.foreignHostMark = YES;
         res.state = QPMarkReconcileGone;
         return res;
     }
 
     if (![(id)g->client respondsToSelector:@selector(attributedSubstringFromRange:)]) {
-        res.unverifiedHostMark = YES;
+        if (nowMarked.length != expectedLen) {
+            res.foreignHostMark = YES;
+            res.state = QPMarkReconcileGone;
+        } else {
+            res.unverifiedHostMark = YES;
+        }
         return res;
     }
     NSAttributedString *sub = nil;
@@ -320,10 +336,16 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
         return res;
     }
     if (subThrew || !sub || !sub.string) {
-        res.unverifiedHostMark = YES;
+        if (nowMarked.length != expectedLen) {
+            res.foreignHostMark = YES;
+            res.state = QPMarkReconcileGone;
+        } else {
+            res.unverifiedHostMark = YES;
+        }
         return res;
     }
-    if (![sub.string isEqualToString:exp->expectedText]) {
+    if (![sub.string isEqualToString:exp->expectedText] &&
+        ![qpCanonicalMarkString(sub.string) isEqualToString:canonExpected]) {
         // Active markedText belongs to another edit target under the same proxy: never retract or overwrite it.
         res.foreignHostMark = YES;
         res.state = QPMarkReconcileGone;
@@ -527,6 +549,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     QPMarkExpectation exp = {
         .expectedText = expectedText,
         .expectedLoc = self.markedClientLocation,
+        .expectedSelLen = self.markedClientSelection.length,
         .fallbackCursor = self.markedClientFallbackCursor,
         .fallbackLen = self.markedClientFallbackLen,
         .rangeSupported = self.markedClientRangeSupported,
@@ -589,6 +612,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     QPMarkExpectation exp = {
         .expectedText = expectedText,
         .expectedLoc = self.unresolvedMarkLocation,
+        .expectedSelLen = 0,
         .fallbackCursor = self.unresolvedMarkFallbackCursor,
         .fallbackLen = self.unresolvedMarkFallbackLen,
         .rangeSupported = self.unresolvedMarkRangeSupported,
@@ -643,22 +667,17 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
 
 - (QPHostMarkProbeResult)probeHostMarkInClient:(id<IMKTextInput>)client
                            retryTransientEmpty:(BOOL)retryTransientEmpty
-                               includeGeometry:(BOOL)includeGeometry
                                    outTargetID:(NSString **)outTargetID {
     QPHostMarkProbeResult res = {
         .state = QPHostMarkProbeAborted,
         .targetStatus = QPTargetIDQueryFailed,
         .targetChangedDuringProbe = NO,
-        .selectionValid = NO,
-        .hasDocumentLength = NO,
-        .selection = kEmptyRange,
-        .documentLength = NSNotFound,
     };
     if (outTargetID) *outTargetID = nil;
-    if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) {
+    if (self.deliveringClient || !client || ![self matchesBoundClient:client]) {
         return res;
     }
-    QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
+    QPRPCGuard guard = qpMakeRPCGuard(self, client, self.clientActive);
     QPTargetIDStatus preStatus = QPTargetIDNone;
     NSString *preID = nil;
     QPTargetIDStatus postStatus = QPTargetIDNone;
@@ -674,29 +693,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
             qpCleanAbortedRPC(&guard, NO, YES, YES);
             return res;
         }
-        if (includeGeometry && ev == QPHostMarkEvidenceEmptyUnverified) {
-            NSRange sel = kEmptyRange;
-            if (!qpRPCReadSelection(&guard, &sel)) {
-                qpCleanAbortedRPC(&guard, NO, YES, YES);
-                return res;
-            }
-            NSInteger docLen = NSNotFound;
-            BOOL lenThrew = NO;
-            if (!qpRPCReadDocumentLength(&guard, &docLen, &lenThrew)) {
-                qpCleanAbortedRPC(&guard, NO, YES, YES);
-                return res;
-            }
-            if (!lenThrew && sel.location != NSNotFound && sel.length != NSNotFound) {
-                BOOL hasLen = (docLen >= 0 && docLen != NSNotFound);
-                if (!hasLen || NSMaxRange(sel) <= (NSUInteger)docLen) {
-                    res.selectionValid = YES;
-                    res.selection = sel;
-                    res.hasDocumentLength = hasLen;
-                    res.documentLength = hasLen ? docLen : NSNotFound;
-                }
-            }
-        }
-        // Re-verify target identity AFTER probing mark/geometry so a mid-probe target switch is never missed.
+        // Re-verify target identity AFTER probing mark state so a mid-probe target switch is never missed.
         if (!qpRPCReadTargetID(&guard, &postStatus, &postID)) {
             qpCleanAbortedRPC(&guard, NO, YES, YES);
             return res;
@@ -722,10 +719,8 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
                 res.state = QPHostMarkProbeConfirmedEmpty;
                 break;
             case QPHostMarkEvidenceEmptyUnverified:
-                res.state = QPHostMarkProbeReadableEmptyUnverified;
-                break;
             case QPHostMarkEvidenceQueryFailed:
-                res.state = QPHostMarkProbeUnreadable;
+                res.state = QPHostMarkProbeUnverified;
                 break;
         }
         return res;
@@ -965,6 +960,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g, NSString *fullMarked, NS
     QPMarkExpectation exp = {
         .expectedText = expectedText,
         .expectedLoc = self.markedClientLocation,
+        .expectedSelLen = self.markedClientSelection.length,
         .fallbackCursor = self.markedClientFallbackCursor,
         .fallbackLen = self.markedClientFallbackLen,
         .rangeSupported = self.markedClientRangeSupported,

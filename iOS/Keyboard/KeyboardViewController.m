@@ -352,11 +352,16 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 }
 
 // Always queries secureTextEntry live (never cached across synchronous XPC boundaries).
-// Only QPProxySecureConfirmedNonSecure is treated as non-secure; ConfirmedSecure and Unknown both fail closed.
+// Only QPProxySecureConfirmedNonSecure is treated as non-secure; ConfirmedSecure and Unknown both fail closed,
+// detaching `_session.learning` immediately so personal learned/pinned phrases never participate in candidate
+// generation or persistence while security is active or unverified.
 - (QPProxySecureStatus)queryLiveProxySecureStatus:(nullable id<UITextDocumentProxy>)proxy {
     QPProxySecureStatus status = QPQueryProxySecureStatus(proxy);
     if (status != QPProxySecureConfirmedNonSecure) {
+        _session.learning = nil;
         [self purgeTransientPrivacyState:(!_session.raw.length)];
+    } else if (_session.learning != gSharedLearning) {
+        _session.learning = gSharedLearning;
     }
     return status;
 }
@@ -1571,7 +1576,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 - (void)keyGrid:(QPKeyGridView *)grid didTapText:(NSString *)text {
     (void)grid;
     _lastSpaceTime = 0;
-    if ([self verifyActiveProxyContinuity:self.textDocumentProxy] == QPProxyContinuityUnverified) return;
+    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    if ([self verifyActiveProxyContinuity:proxy] == QPProxyContinuityUnverified) return;
+    (void)[self queryLiveProxySecureStatus:proxy];
     [self verifyContextContinuity];
     if (_englishMode || _keyGrid.page != QPKeyPageLetters) {
         [self insertDirectPunctuationOrSymbol:text];
@@ -1587,7 +1594,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 - (void)keyGridDidTapApostrophe:(QPKeyGridView *)grid {
     (void)grid;
     if (_session.raw.length) {
-        if ([self verifyActiveProxyContinuity:self.textDocumentProxy] != QPProxyContinuityIntact) return;
+        id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+        if ([self verifyActiveProxyContinuity:proxy] != QPProxyContinuityIntact) return;
+        (void)[self queryLiveProxySecureStatus:proxy];
         if ([_session key:0 characters:@"'" flags:0]) {
             [self deliverSessionToProxy];
         }
@@ -1597,9 +1606,11 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 - (void)keyGridDidTapBackspace:(QPKeyGridView *)grid accelerated:(BOOL)accelerated {
     (void)grid;
     _lastSpaceTime = 0;
+    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if (_session.raw.length || _hasMarkedText || _needsUnmarkBeforeNextEdit) {
-        if ([self verifyActiveProxyContinuity:self.textDocumentProxy] != QPProxyContinuityIntact) return;
+        if ([self verifyActiveProxyContinuity:proxy] != QPProxyContinuityIntact) return;
     }
+    (void)[self queryLiveProxySecureStatus:proxy];
     if (_session.raw.length) {
         if (accelerated && _session.raw.length > 2) {
             [_session clear];
@@ -1614,7 +1625,6 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         [self refreshCandidateUI];
     }
     [_session purgeIdleState];
-    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     NSUUID *beforeDoc = nil;
     if (!QPQueryProxyDocumentID(proxy, &beforeDoc)) return;
     if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:YES]) return;
@@ -1822,7 +1832,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
    didSelectSyllable:(nullable NSString *)syllable {
     (void)view;
     [UIDevice.currentDevice playInputClick];
-    if ([self verifyActiveProxyContinuity:self.textDocumentProxy] != QPProxyContinuityIntact) return;
+    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    if ([self verifyActiveProxyContinuity:proxy] != QPProxyContinuityIntact) return;
+    (void)[self queryLiveProxySecureStatus:proxy];
     if ([_session selectT9Syllable:syllable]) {
         [self deliverSessionToProxy];
     }

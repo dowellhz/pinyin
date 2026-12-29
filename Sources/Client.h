@@ -24,18 +24,13 @@ typedef NS_ENUM(NSUInteger, QPHostMarkProbeState) {
     QPHostMarkProbeAborted = 0,
     QPHostMarkProbePresent,
     QPHostMarkProbeConfirmedEmpty,
-    QPHostMarkProbeReadableEmptyUnverified,
-    QPHostMarkProbeUnreadable
+    QPHostMarkProbeUnverified
 };
 
 typedef struct {
     QPHostMarkProbeState state;
     QPTargetIDStatus targetStatus;
     BOOL targetChangedDuringProbe;
-    BOOL selectionValid;
-    BOOL hasDocumentLength;
-    NSRange selection;
-    NSInteger documentLength;
 } QPHostMarkProbeResult;
 
 typedef struct {
@@ -53,7 +48,6 @@ typedef struct {
 - (QPTargetIDStatus)queryTargetID:(NSString **)outTargetID inClient:(id<IMKTextInput>)client;
 - (QPHostMarkProbeResult)probeHostMarkInClient:(id<IMKTextInput>)client
                            retryTransientEmpty:(BOOL)retryTransientEmpty
-                               includeGeometry:(BOOL)includeGeometry
                                    outTargetID:(NSString **)outTargetID;
 - (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;

@@ -2880,16 +2880,9 @@ static void checkController(Engine *engine) {
                                             BOOL hostReportsLiveMark = targetHasMark && (rangeMode == 0 || hasMarkAPI == 1);
                                             BOOL hostConfirmsEmpty = (!targetHasMark && hasMarkAPI == 1);
                                             BOOL bReportedMarkAtRecover = (actionMode == 2) && (!bClearedBeforeRecover);
-                                            BOOL authUnlocksUnknown = NO;
-                                            if (actionMode < 2) {
-                                                authUnlocksUnknown = (idMode == 1);
-                                            } else if (!bReportedMarkAtRecover && !blurAfterRecover) {
-                                                if (idMode == 1) {
-                                                    authUnlocksUnknown = YES;
-                                                } else if (idMode == 0 && rangeMode != 2 && !targetHasMark) {
-                                                    authUnlocksUnknown = YES;
-                                                }
-                                            }
+                                            BOOL authUnlocksUnknown = (actionMode < 2)
+                                                                    ? (idMode == 1)
+                                                                    : (!bReportedMarkAtRecover && !blurAfterRecover && idMode == 1);
                                             BOOL expectAccepted = !hostReportsLiveMark && (hostConfirmsEmpty || authUnlocksUnknown);
                                             // CRITICAL CROSS-BOX SAFETY INVARIANT:
                                             // Whenever switched to another field (`idMode != 1`, INCLUDING `idMode == 0` `nil -> nil`!)
@@ -2921,77 +2914,108 @@ static void checkController(Engine *engine) {
                 }
             }
 
-            // Anonymous input box (`uniqueClientIdentifierString == nil`) dual verification:
-            //   (1) In-place recovery in original anonymous box B (`clientIdentifier == nil`) after B genuinely cleared its mark
-            //       across all 4 post-clear body shapes ("B:", "B:一二三", "B:shi", "B:是") -> composes and commits "你好" cleanly!
-            //   (2) Silent cross-box switch `B (nil) -> recoverBlockedInput: -> C (nil, "hao", unavailableMarkedRange)`
-            //       (including when B had already cleared to "B:一二三" length 5 == "C:" + "hao" length 5!) -> 0 writes to C!
+            // Anonymous input box (`uniqueClientIdentifierString == nil`) exhaustive verification:
+            //   Covers equal-length & same-cursor ("B:一二三" / "B:shi", length 5 & caret {5, 0} == "C:" + "hao"),
+            //   cancelled ("B:"), and variable-length ("B:是") across ALL 3 range conditions:
+            //     rangeCond 0 = normal readable `markedRange`
+            //     rangeCond 1 = `omitMarkedRange = YES` (consecutive empty `{NSNotFound, 0}` — exact Audit LLDB case!)
+            //     rangeCond 2 = `unavailableMarkedRange = YES` (unreadable `{NSNotFound, NSNotFound}`)
+            //   and ALL 3 end/recover actions (`commitComposition:`, `deactivateServer:`+`activateServer:`, `recoverBlockedInput:`):
+            //   (1) Switched to anonymous C ("C:" + "hao", length 5, caret {5, 0}): ZERO writes to C in 100% of cases!
+            //   (2) Stayed in original anonymous B after explicitly confirming cleared (`-hasMarkedText == NO`):
+            //       resumes composition from key 1 and commits "你好" across ALL body shapes & ALL range conditions!
             for (int bodyCase = 0; bodyCase < 4; ++bodyCase) {
                 for (int hasMarkAPI = 0; hasMarkAPI <= 1; ++hasMarkAPI) {
-                    for (int switchedToC = 0; switchedToC <= 1; ++switchedToC) {
-                        Document *anonDoc = [Document new];
-                        anonDoc.text = @"A:";
-                        anonDoc.clientIdentifier = nil;
-                        NoHasMarkedTextClientProxy *anonProxy = nil;
-                        id<IMKTextInput> anonClient = (id<IMKTextInput>)anonDoc;
-                        if (!hasMarkAPI) {
-                            anonProxy = [NoHasMarkedTextClientProxy new];
-                            anonProxy.target = anonDoc;
-                            anonClient = (id<IMKTextInput>)anonProxy;
-                        }
-                        QingInputController *anonCtl = [[QingInputController alloc] initForTestingWithEngine:engine
-                                                                                                      ranker:(SmartRanker *)[StubRanker new]
-                                                                                                    learning:[[LearnedWords alloc] initWithPath:@":memory:"]
-                                                                                                       modes:nil
-                                                                                                      client:anonClient];
-                        [anonCtl activateServer:anonClient];
-                        for (NSString *ch in @[@"d", @"a", @"n"]) {
-                            anonDoc.turnMutations = 0;
-                            assert([anonCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:anonClient]);
-                        }
-                        [anonCtl setSimulatedFocusedClient:nil];
-                        assert(![anonCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:anonClient]);
+                    for (int rangeCond = 0; rangeCond < 3; ++rangeCond) {
+                        for (int actionCond = 0; actionCond < 3; ++actionCond) {
+                            for (int switchedToC = 0; switchedToC <= 1; ++switchedToC) {
+                                Document *anonDoc = [Document new];
+                                anonDoc.text = @"A:";
+                                anonDoc.clientIdentifier = nil;
+                                NoHasMarkedTextClientProxy *anonProxy = nil;
+                                id<IMKTextInput> anonClient = (id<IMKTextInput>)anonDoc;
+                                if (!hasMarkAPI) {
+                                    anonProxy = [NoHasMarkedTextClientProxy new];
+                                    anonProxy.target = anonDoc;
+                                    anonClient = (id<IMKTextInput>)anonProxy;
+                                }
+                                QingInputController *anonCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                              ranker:(SmartRanker *)[StubRanker new]
+                                                                                                            learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                               modes:nil
+                                                                                                              client:anonClient];
+                                [anonCtl activateServer:anonClient];
+                                for (NSString *ch in @[@"d", @"a", @"n"]) {
+                                    anonDoc.turnMutations = 0;
+                                    assert([anonCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:anonClient]);
+                                }
+                                [anonCtl setSimulatedFocusedClient:nil];
+                                assert(![anonCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:anonClient]);
 
-                        // Anonymous field B triggers foreign-mark protection with "shi"
-                        anonDoc.text = @"B:";
-                        anonDoc.marked = @"shi";
-                        anonDoc.clientIdentifier = nil;
-                        [anonCtl setSimulatedFocusedClient:anonClient];
-                        assert(![anonCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:anonClient]);
+                                // Anonymous field B triggers foreign-mark protection with "shi"
+                                anonDoc.text = @"B:";
+                                anonDoc.marked = @"shi";
+                                anonDoc.clientIdentifier = nil;
+                                [anonCtl setSimulatedFocusedClient:anonClient];
+                                assert(![anonCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.02) client:anonClient]);
 
-                        // B genuinely clears its mark
-                        NSString *bClearedBody = (bodyCase == 0) ? @"B:" :
-                                                 (bodyCase == 1) ? @"B:一二三" :
-                                                 (bodyCase == 2) ? @"B:shi" : @"B:是";
-                        anonDoc.text = bClearedBody;
-                        anonDoc.marked = @"";
+                                // B clears its mark (bodyCase 1 & 2 have total length 5 and caret {5, 0}, matching "C:" + "hao"!)
+                                NSString *bClearedBody = (bodyCase == 0) ? @"B:" :
+                                                         (bodyCase == 1) ? @"B:一二三" :
+                                                         (bodyCase == 2) ? @"B:shi" : @"B:是";
+                                anonDoc.text = bClearedBody;
+                                anonDoc.marked = @"";
+                                anonDoc.omitMarkedRange = (rangeCond == 1);
+                                anonDoc.unavailableMarkedRange = (rangeCond == 2);
 
-                        if (!hasMarkAPI) {
-                            [anonCtl recoverBlockedInput:nil];
-                        }
+                                if (actionCond == 0) {
+                                    [anonCtl commitComposition:anonClient];
+                                } else if (actionCond == 1) {
+                                    [anonCtl deactivateServer:anonClient];
+                                    [anonCtl activateServer:anonClient];
+                                } else {
+                                    [anonCtl recoverBlockedInput:nil];
+                                }
 
-                        if (switchedToC) {
-                            // Silent switch to anonymous field C ("C:", active mark "hao", unreadable markedRange)
-                            anonDoc.text = @"C:";
-                            anonDoc.marked = @"hao";
-                            anonDoc.clientIdentifier = nil;
-                            anonDoc.unavailableMarkedRange = YES;
-                            NSUInteger setBefore = anonDoc.setMarkedCalls;
-                            NSUInteger insBefore = anonDoc.insertCalls;
-                            assert(![anonCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:anonClient]);
-                            assert(![anonCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:anonClient]);
-                            assert([anonDoc.text isEqual:@"C:"] && [anonDoc.marked isEqual:@"hao"]);
-                            assert(anonDoc.setMarkedCalls == setBefore && anonDoc.insertCalls == insBefore);
-                        } else {
-                            // Stayed in original anonymous field B after genuinely clearing mark -> must compose "你好"!
-                            NSUInteger setBefore = anonDoc.setMarkedCalls;
-                            NSUInteger insBefore = anonDoc.insertCalls;
-                            for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
-                                anonDoc.turnMutations = 0;
-                                assert([anonCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.04) client:anonClient]);
+                                if (switchedToC) {
+                                    // Silent switch to anonymous field C ("C:", active mark "hao", length 5, caret {5, 0})
+                                    anonDoc.text = @"C:";
+                                    anonDoc.marked = @"hao";
+                                    anonDoc.clientIdentifier = nil;
+                                    anonDoc.omitMarkedRange = (rangeCond == 1);
+                                    anonDoc.unavailableMarkedRange = (rangeCond == 2);
+                                    NSUInteger setBefore = anonDoc.setMarkedCalls;
+                                    NSUInteger insBefore = anonDoc.insertCalls;
+                                    anonDoc.turnMutations = 0;
+                                    BOOL r1 = [anonCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:anonClient];
+                                    anonDoc.turnMutations = 0;
+                                    BOOL r2 = [anonCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:anonClient];
+                                    assert(!r1 && !r2);
+                                    assert([anonDoc.text isEqual:@"C:"] && [anonDoc.marked isEqual:@"hao"]);
+                                    assert(anonDoc.setMarkedCalls == setBefore && anonDoc.insertCalls == insBefore);
+                                } else if (hasMarkAPI) {
+                                    // Original anonymous field B explicitly confirms cleared (`-hasMarkedText == NO`) -> must compose "你好"!
+                                    NSUInteger setBefore = anonDoc.setMarkedCalls;
+                                    NSUInteger insBefore = anonDoc.insertCalls;
+                                    for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                                        anonDoc.turnMutations = 0;
+                                        assert([anonCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.04) client:anonClient]);
+                                    }
+                                    assert([anonDoc.text isEqual:[bClearedBody stringByAppendingString:@"你好"]] && !anonDoc.marked.length);
+                                    assert(anonDoc.setMarkedCalls == setBefore + 5 && anonDoc.insertCalls == insBefore + 1);
+                                } else {
+                                    // Anonymous field without `-hasMarkedText` cannot positively prove mark absence -> fails safe (0 writes).
+                                    NSUInteger setBefore = anonDoc.setMarkedCalls;
+                                    NSUInteger insBefore = anonDoc.insertCalls;
+                                    anonDoc.turnMutations = 0;
+                                    BOOL r1 = [anonCtl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.04) client:anonClient];
+                                    anonDoc.turnMutations = 0;
+                                    BOOL r2 = [anonCtl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.06) client:anonClient];
+                                    assert(!r1 && !r2);
+                                    assert([anonDoc.text isEqual:bClearedBody] && !anonDoc.marked.length);
+                                    assert(anonDoc.setMarkedCalls == setBefore && anonDoc.insertCalls == insBefore);
+                                }
                             }
-                            assert([anonDoc.text isEqual:[bClearedBody stringByAppendingString:@"你好"]] && !anonDoc.marked.length);
-                            assert(anonDoc.setMarkedCalls == setBefore + 5 && anonDoc.insertCalls == insBefore + 1);
                         }
                     }
                 }
@@ -3379,6 +3403,241 @@ static void checkController(Engine *engine) {
                     [urCtl setSimulatedFocusedClient:(id<IMKTextInput>)urDoc];
                     controllerType(urCtl, urDoc, @"shijie ");
                     assert([urDoc.text isEqual:@"A:世界"] && !urDoc.marked.length);
+                }
+            }
+
+            // (xx) Real macOS `IMKTextInput` (`NoHasMarkedTextClientProxy` + `uniqueClientIdentifierString`) single-window
+            // acceptance flows:
+            //   1) Line-wrap inline mark whitespace normalization ("dan du" -> "dan\u00A0du", "dandu", "dan\u00A0\u200Bdu")
+            //      and host-converted blue text selection (`markedRange = {NSNotFound, 0}`, `selectedRange = {L, 5}`):
+            //      never falsely locks `_foreignMarkClientPtr` or traps in `PausePostBlur`; cancel, Space, and Mouse commit work.
+            //   2) Alternating Space and Mouse candidate commits in the same box with continuous subsequent composition.
+            //   3) Menu-bar recovery via `doCommandBySelector:commandDictionary:` (`kIMKCommandClientName`) across normal focus,
+            //      `_deferredUnderNilFocus`, nil focus during menu tracking, and `deactivateServer:` -> recover -> `activateServer:`,
+            //      preserving second-window & cross-target active preedits untouched.
+            {
+                NSArray<NSString *> *wrappedMarks = @[@"dan\u00A0du", @"dandu", @"dan\u00A0\u200Bdu"];
+                for (NSString *normMark in wrappedMarks) {
+                    for (int fallbackInit = 0; fallbackInit <= 1; ++fallbackInit) {
+                        for (int act = 0; act < 3; ++act) {
+                            Document *lwDoc = [Document new];
+                            lwDoc.text = @"行尾";
+                            lwDoc.clientIdentifier = @"window-1";
+                            if (fallbackInit) lwDoc.omitMarkedRangeCount = 5; // exercise fallbackCursor across all 5 keys of "dandu"
+                            NoHasMarkedTextClientProxy *lwProxy = [NoHasMarkedTextClientProxy new];
+                            lwProxy.target = lwDoc;
+                            id<IMKTextInput> lwClient = (id<IMKTextInput>)lwProxy;
+                            QingInputController *lwCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                        ranker:(SmartRanker *)[StubRanker new]
+                                                                                                      learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                         modes:nil
+                                                                                                        client:lwClient];
+                            [lwCtl activateServer:lwClient];
+                            for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
+                                lwDoc.turnMutations = 0;
+                                assert([lwCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:lwClient]);
+                            }
+                            NSString *wantDandu = lwCtl.session.items.firstObject.text;
+                            assert(wantDandu.length > 0);
+
+                            // Simulate contenteditable line-wrap whitespace normalization on "dan du"
+                            lwDoc.marked = normMark;
+                            if (act < 2) {
+                                [lwCtl setSimulatedFocusedClient:nil];
+                                assert(![lwCtl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, gSimEventClock + 0.03) client:lwClient]);
+                                [lwCtl setSimulatedFocusedClient:lwClient];
+                            } else {
+                                // Keep panel visible on screen while forcing click-time mark ownership reconciliation
+                                [lwCtl setValue:@YES forKey:@"_deferredUnderNilFocus"];
+                            }
+
+                            if (act == 0) {
+                                // Backspace edits once, Escape cancels, then "nihao " composes and commits cleanly!
+                                lwDoc.turnMutations = 0;
+                                assert([lwCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.04) client:lwClient]);
+                                assert([lwCtl.session.raw isEqual:@"dand"] && lwDoc.marked.length > 0);
+                                lwDoc.turnMutations = 0;
+                                assert([lwCtl handleEvent:keyDownEvent(kVK_Escape, @"\x1b", 0, gSimEventClock + 0.05) client:lwClient]);
+                                assert(!lwDoc.marked.length && !lwCtl.session.raw.length);
+                                for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                                    lwDoc.turnMutations = 0;
+                                    assert([lwCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.06) client:lwClient]);
+                                }
+                                assert([lwDoc.text isEqual:@"行尾你好"] && !lwDoc.marked.length);
+                            } else if (act == 1) {
+                                // Space commit -> continue composing "nihao "
+                                lwDoc.turnMutations = 0;
+                                assert([lwCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.04) client:lwClient]);
+                                assert([lwDoc.text isEqual:[@"行尾" stringByAppendingString:wantDandu]] && !lwDoc.marked.length);
+                                for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                                    lwDoc.turnMutations = 0;
+                                    assert([lwCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.06) client:lwClient]);
+                                }
+                                assert([lwDoc.text isEqual:[[@"行尾" stringByAppendingString:wantDandu] stringByAppendingString:@"你好"]] && !lwDoc.marked.length);
+                            } else {
+                                // Mouse candidate click -> continue composing "nihao " -> Mouse candidate click on "shijie"
+                                assert(lwCtl.candidateClickHandler != nil);
+                                lwDoc.turnMutations = 0;
+                                lwCtl.candidateClickHandler(0);
+                                assert([lwDoc.text isEqual:[@"行尾" stringByAppendingString:wantDandu]] && !lwDoc.marked.length);
+                                for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                                    lwDoc.turnMutations = 0;
+                                    assert([lwCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.06) client:lwClient]);
+                                }
+                                for (NSString *ch in @[@"s", @"h", @"i", @"j", @"i", @"e"]) {
+                                    lwDoc.turnMutations = 0;
+                                    assert([lwCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.08) client:lwClient]);
+                                }
+                                assert(lwCtl.candidateClickHandler != nil);
+                                lwDoc.turnMutations = 0;
+                                lwCtl.candidateClickHandler(0);
+                                NSString *wantFull = [[[@"行尾" stringByAppendingString:wantDandu] stringByAppendingString:@"你好"] stringByAppendingString:@"世界"];
+                                assert([lwDoc.text isEqual:wantFull] && !lwDoc.marked.length && lwDoc.insertCalls == 3);
+                            }
+                        }
+                    }
+                }
+
+                // Host converted inline "dan du" into a blue plain-text selection (`markedRange = {NSNotFound, 0}`,
+                // `selectedRange = {2, 5}`): Backspace is handed back to host to delete the blue selection, and "nihao " commits!
+                {
+                    Document *bsDoc = [Document new];
+                    bsDoc.text = @"行尾";
+                    bsDoc.clientIdentifier = @"window-1";
+                    NoHasMarkedTextClientProxy *bsProxy = [NoHasMarkedTextClientProxy new];
+                    bsProxy.target = bsDoc;
+                    id<IMKTextInput> bsClient = (id<IMKTextInput>)bsProxy;
+                    QingInputController *bsCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                ranker:(SmartRanker *)[StubRanker new]
+                                                                                              learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                 modes:nil
+                                                                                                client:bsClient];
+                    [bsCtl activateServer:bsClient];
+                    for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
+                        bsDoc.turnMutations = 0;
+                        assert([bsCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:bsClient]);
+                    }
+                    [bsCtl setSimulatedFocusedClient:nil];
+                    assert(![bsCtl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.03) client:bsClient]);
+                    // Browser replaced active mark with plain text "dandu" highlighted as normal blue selection {2, 5}
+                    bsDoc.text = @"行尾dandu";
+                    bsDoc.marked = @"";
+                    bsDoc.useOverrideSelectedRange = YES;
+                    bsDoc.overrideSelectedRange = NSMakeRange(2, 5);
+                    [bsCtl setSimulatedFocusedClient:bsClient];
+
+                    // Backspace reconciles dropped mark as Gone and hands Backspace to host to delete blue selection!
+                    assert(![bsCtl handleEvent:keyDownEvent(kVK_Delete, @"", 0, gSimEventClock + 0.04) client:bsClient]);
+                    assert(!bsCtl.session.hasActiveComposition && !bsCtl.candidatesVisible);
+                    bsDoc.text = @"行尾";
+                    bsDoc.useOverrideSelectedRange = NO;
+                    for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                        bsDoc.turnMutations = 0;
+                        assert([bsCtl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.06) client:bsClient]);
+                    }
+                    assert([bsDoc.text isEqual:@"行尾你好"] && !bsDoc.marked.length);
+                }
+
+                // Menu-bar recovery via `doCommandBySelector:commandDictionary:` (`kIMKCommandClientName`) across 4 states
+                // + independent second window preservation + cross-target protection:
+                for (int menuState = 0; menuState < 4; ++menuState) {
+                    for (int switchedToTarget2 = 0; switchedToTarget2 <= 1; ++switchedToTarget2) {
+                        Document *w1Doc = [Document new];
+                        w1Doc.text = @"一窗:";
+                        w1Doc.clientIdentifier = @"window-1";
+                        NoHasMarkedTextClientProxy *w1Proxy = [NoHasMarkedTextClientProxy new];
+                        w1Proxy.target = w1Doc;
+                        id<IMKTextInput> w1Client = (id<IMKTextInput>)w1Proxy;
+                        QingInputController *w1Ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                    ranker:(SmartRanker *)[StubRanker new]
+                                                                                                  learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                     modes:nil
+                                                                                                    client:w1Client];
+
+                        Document *w2Doc = [Document new];
+                        w2Doc.text = @"二窗:";
+                        w2Doc.clientIdentifier = @"window-2";
+                        NoHasMarkedTextClientProxy *w2Proxy = [NoHasMarkedTextClientProxy new];
+                        w2Proxy.target = w2Doc;
+                        id<IMKTextInput> w2Client = (id<IMKTextInput>)w2Proxy;
+                        QingInputController *w2Ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                                    ranker:(SmartRanker *)[StubRanker new]
+                                                                                                  learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                                     modes:nil
+                                                                                                    client:w2Client];
+
+                        [w2Ctl activateServer:w2Client];
+                        for (NSString *ch in @[@"h", @"a", @"o"]) {
+                            w2Doc.turnMutations = 0;
+                            assert([w2Ctl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:w2Client]);
+                        }
+                        assert([w2Doc.text isEqual:@"二窗:"] && [w2Doc.marked isEqual:@"hao"]);
+                        NSUInteger w2SetBefore = w2Doc.setMarkedCalls;
+                        NSUInteger w2InsBefore = w2Doc.insertCalls;
+
+                        [w1Ctl activateServer:w1Client];
+                        for (NSString *ch in @[@"d", @"a", @"n"]) {
+                            w1Doc.turnMutations = 0;
+                            assert([w1Ctl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.02) client:w1Client]);
+                        }
+                        [w1Ctl setSimulatedFocusedClient:nil];
+                        assert(![w1Ctl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.03) client:w1Client]);
+                        w1Doc.marked = @"shi"; // trigger foreign-mark guard on window-1
+                        [w1Ctl setSimulatedFocusedClient:w1Client];
+                        assert(![w1Ctl handleEvent:keyDownEvent(0, @" ", 0, gSimEventClock + 0.04) client:w1Client]);
+
+                        // User clears original mark in window-1 and clicks "恢复当前窗口输入" via IMK command dictionary
+                        w1Doc.marked = @"";
+                        NSMenu *m = [w1Ctl menu];
+                        NSMenuItem *recItem = m.itemArray.firstObject;
+                        assert([recItem.title isEqual:@"恢复当前窗口输入"]);
+                        NSDictionary *cmdDict = @{
+                            (NSString *)kIMKCommandMenuItemName: recItem,
+                            (NSString *)kIMKCommandClientName: w1Client,
+                        };
+                        if (menuState == 1) {
+                            // `_deferredUnderNilFocus == YES` right before menu click
+                            [w1Ctl setSimulatedFocusedClient:nil];
+                            assert(![w1Ctl handleEvent:flagsEvent(kVK_Command, NSEventModifierFlagCommand, gSimEventClock + 0.05) client:w1Client]);
+                            [w1Ctl setValue:@YES forKey:@"_deferredUnderNilFocus"];
+                            [w1Ctl setSimulatedFocusedClient:w1Client];
+                        } else if (menuState == 2) {
+                            // `self.client` is nil during menu popup tracking while `kIMKCommandClientName` supplies `w1Client`
+                            [w1Ctl setSimulatedFocusedClient:nil];
+                        } else if (menuState == 3) {
+                            // Menu popup deactivated session, then menu close re-activates `w1Client`
+                            [w1Ctl deactivateServer:w1Client];
+                        }
+
+                        [w1Ctl recoverBlockedInput:cmdDict];
+
+                        if (menuState == 2) {
+                            [w1Ctl setSimulatedFocusedClient:w1Client];
+                        } else if (menuState == 3) {
+                            [w1Ctl activateServer:w1Client];
+                        }
+
+                        if (switchedToTarget2) {
+                            w1Doc.text = @"切框:";
+                            w1Doc.marked = @"hao";
+                            w1Doc.clientIdentifier = @"window-2";
+                            NSUInteger sBefore = w1Doc.setMarkedCalls;
+                            NSUInteger iBefore = w1Doc.insertCalls;
+                            assert(![w1Ctl handleEvent:keyDownEvent(0, @"n", 0, gSimEventClock + 0.08) client:w1Client]);
+                            assert(![w1Ctl handleEvent:keyDownEvent(0, @"i", 0, gSimEventClock + 0.10) client:w1Client]);
+                            assert([w1Doc.text isEqual:@"切框:"] && [w1Doc.marked isEqual:@"hao"]);
+                            assert(w1Doc.setMarkedCalls == sBefore && w1Doc.insertCalls == iBefore);
+                        } else {
+                            for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                                w1Doc.turnMutations = 0;
+                                assert([w1Ctl handleEvent:keyDownEvent(0, ch, 0, gSimEventClock + 0.08) client:w1Client]);
+                            }
+                            assert([w1Doc.text isEqual:@"一窗:你好"] && !w1Doc.marked.length);
+                        }
+                        // Second window's text and active preedit remain 100% untouched!
+                        assert([w2Doc.text isEqual:@"二窗:"] && [w2Doc.marked isEqual:@"hao"]);
+                        assert(w2Doc.setMarkedCalls == w2SetBefore && w2Doc.insertCalls == w2InsBefore);
+                    }
                 }
             }
         }
