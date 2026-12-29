@@ -101,6 +101,7 @@ enum { NilFocusDisplacedCap = 8 };
     ShiftTap *_shift;
     const void *_boundClientPtr;
     __weak id<IMKTextInput> _weakBoundClient;
+    __weak id<IMKTextInput> _activeServerClient;
     const void *_foreignMarkClientPtr;
     QPTargetIDStatus _foreignGuardedTargetStatus;
     NSString *_foreignGuardedTargetID;
@@ -115,6 +116,7 @@ enum { NilFocusDisplacedCap = 8 };
     BOOL _hasCaret;
     BOOL _handlingEvent;
     BOOL _hasIMKServer;
+    BOOL _tracksServerClient;
 #ifdef QINGPIN_TESTING
     InputModes *_testModes;
     __weak id<IMKTextInput> _testClient;
@@ -147,6 +149,7 @@ enum { NilFocusDisplacedCap = 8 };
 }
 
 - (id<IMKTextInput>)currentClient {
+    if (_tracksServerClient) return _activeServerClient;
 #ifdef QINGPIN_TESTING
     if (_headlessTest) return _testClient;
 #endif
@@ -265,6 +268,7 @@ enum { NilFocusDisplacedCap = 8 };
     }
 #endif
     [_shift cancel];
+    _activeServerClient = nil;
     _boundClientPtr = NULL;
     _weakBoundClient = nil;
     if (!preserveForeignGuard) {
@@ -345,6 +349,10 @@ enum { NilFocusDisplacedCap = 8 };
     _manualFocusOverride = YES;
     _testClient = client;
 }
+- (void)setSimulatesServerClientTracking:(BOOL)enabled {
+    _tracksServerClient = enabled;
+    _activeServerClient = enabled ? _testClient : nil;
+}
 - (instancetype)initForTestingWithEngine:(Engine *)testEngine
                                   ranker:(SmartRanker *)testRanker
                                 learning:(LearnedWords *)testLearning
@@ -364,7 +372,16 @@ enum { NilFocusDisplacedCap = 8 };
 - (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
     if ((self = [super initWithServer:server delegate:delegate client:client])) {
         _hasIMKServer = (server != nil);
-        [self configureSessionWithEngine:gEngine ranker:gSmart learning:gLearning client:client];
+        _tracksServerClient = _hasIMKServer;
+        id resolvedClient = (_hasIMKServer && self.client) ? self.client : client;
+        if (_tracksServerClient) _activeServerClient = resolvedClient;
+        [self configureSessionWithEngine:gEngine ranker:gSmart learning:gLearning client:resolvedClient];
+        if (!self.isHeadlessTest) {
+            _session.application = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
+            _session.predictionsEnabled = gPredictions;
+            [gModes enter:_session.application];
+            if (!gModes.useEnglish) [gSmart warmUp];
+        }
     }
     return self;
 }
@@ -372,6 +389,7 @@ enum { NilFocusDisplacedCap = 8 };
 #pragma mark - Server Lifecycle & Menu
 
 - (void)activateServer:(id)sender {
+    if (_tracksServerClient) _activeServerClient = sender;
     if (_hasIMKServer) [super activateServer:sender];
 #ifdef QINGPIN_TESTING
     if (_headlessTest) {
@@ -389,6 +407,7 @@ enum { NilFocusDisplacedCap = 8 };
     if (gOwner == self) [self hidePalettes];
     [_session clearActiveTargetOwnership];
     [_session activateForClient:sender];
+    [_session calibrateTargetIDForClient:sender];
     [_shift cancel];
     if (_foreignMarkClientPtr != senderPtr) {
         [self clearForeignMarkTracking];
@@ -1000,6 +1019,9 @@ enum { NilFocusDisplacedCap = 8 };
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if (!sender || _handlingEvent || _session.deliveringClient) return NO;
+    if (_tracksServerClient) {
+        _activeServerClient = sender;
+    }
     id<IMKTextInput> focused = [self currentClient];
     const void *senderPtr = (__bridge const void *)sender;
     if (focused && (__bridge const void *)focused != senderPtr) {

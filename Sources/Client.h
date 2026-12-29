@@ -43,6 +43,7 @@ typedef struct {
 // The client owns its document. Only touch the current marked range.
 @interface Session (Client)
 - (void)clearActiveTargetOwnership;
+- (void)calibrateTargetIDForClient:(id<IMKTextInput>)client;
 - (BOOL)clearIfSecure:(BOOL)secure inClient:(id<IMKTextInput>)client;
 - (QPMarkReconcileResult)verifyActiveTargetInClient:(id<IMKTextInput>)client;
 - (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client;

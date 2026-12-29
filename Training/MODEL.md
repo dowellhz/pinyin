@@ -2,7 +2,7 @@
 
 字在先把拼音切分并召回候选，再用这个模型给每个候选打分。例如，`bianyi` 在「病毒发生了」后应选「变异」，在「这段代码还没有」后应选「编译」。模型只看最近的中文上文与候选本身。应用还会用汉字搭配表补充候选，参考手动置顶、学习记录和词频。
 
-[通俗演进全记录](MODEL_HISTORY.md) · [新一代 8M 架构与缩放律](MODERN_8M.md) · [同规模横向评测](solo/COMPARISON_8M.md) · [模型定义](solo/model.py) · [训练命令](solo/recipe8.py) · [训练数据署名](../Resources/Smart/NOTICE)
+[通俗演进全记录](MODEL_HISTORY.md) · [训练与协同教训](TRAINING_LESSONS.md) · [新一代 8M 架构与缩放律](MODERN_8M.md) · [同规模横向评测](solo/COMPARISON_8M.md) · [模型定义](solo/modern_model.py) · [历史训练命令](solo/recipe8.py) · [训练数据署名](../Resources/Smart/NOTICE)
 
 ## 从已有模型开始
 
@@ -15,9 +15,9 @@
 | [vocab.json](../Resources/Smart/vocab.json) | 135,197 | 12,288 个字符与整数 ID 的固定映射 |
 | [model.json](../Resources/Smart/model.json) | 544 | 格式、规格、上下文窗口（32 字）和对应的 SHA-256 摘要 |
 | [variants.qpv](../Resources/Smart/variants.qpv) | 120,657 | `QPRDG001` 零参数合法音节与汉字读音索引（绑定当前模型与词表摘要） |
-| [name-scores.json](../Resources/name-scores.json) | 1,181 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
+| [name-scores.json](../Resources/name-scores.json) | 1,185 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
 | [pairs.qpl](../Resources/pairs.qpl) | 992,940 | 288,992 对常见相邻汉字的量化代价，供全拼组词使用 |
-| [short.qps](../Resources/short.qps) | 2,368,788 | 独立生成的 165,439 条二至四字词读音，包含全拼和混拼排序数据 |
+| [short.qps](../Resources/short.qps) | 2,184,652 | 独立生成的 157,425 条二至四字词读音，包含全拼和混拼排序数据 |
 
 在仓库根目录使用 Python 3.12。下面的测试只需要 CPU，使用临时目录，不会覆盖内置模型或安装输入法。
 
@@ -95,9 +95,16 @@ PYTHONPATH=Training "$py" -m solo.transitions --root build/qp-train/solo --out b
 3. **跨尺度教师蒸馏与量化感知精调**：预训练与微调中复用 `<unk>` 作为分句标点分隔符，配合 RoPE 学习最长 48 tokens 的跨分句上下文；高歧义难例阶段融合 `15.98M` 大教师候选树 `<eos>`/逐字暗知识蒸馏与直通估计器 INT8 量化感知训练（见 [preference_qat8.py](solo/preference_qat8.py)）。
 4. **原生 Full-INT8 与 SIMD 推理**：通过[原生导出器](solo/native.py)导出为 `QPCAUS10` 按输出通道对称 INT8 权重（亦兼容 `QPCAUS09` 分组 INT4 与 `QPCAUS06`）。应用内[候选前缀树](../Sources/CandidateTree.hpp)共享上文和公共前缀，[原生推理](../Sources/NativeRanker.hpp)直接以 INT8 访存字符嵌入（省去 6.0 MiB FP16 常驻展开），调用 Apple Silicon Accelerate 做 FP16 矩阵乘法与 16 路 ARM64 SIMD SwiGLU 激活。主线程同步等待预算为 6 毫秒，Apple M2 实测全按键中位响应耗时约 `0.77 ms`。
 
-## 已发布权重的训练过程
+## 已发布权重的训练过程与版本演进
 
-`1.2+` 发布的 `ModernLM-8M` 完整四阶段训练流程（多域正字法平衡与 `<eos>` 从零预训练 → `<eos>` 完整性门控的候选树对比精调 → 多轮难例偏好与间隔量化感知精调 + Model Soup → 拼写残差协同校准）及 CPU 可运行示例详见 **[MODERN_8M.md](MODERN_8M.md)**；从早期版本到 `1.2.1` 的十代演进脉络详见 **[MODEL_HISTORY.md](MODEL_HISTORY.md)**。
+字在随包 8M 模型历经三代二进制架构演进（完整十二代痛点与评测对比见 **[MODEL_HISTORY.md](MODEL_HISTORY.md)**，`ModernLMv2-8M` 试错与解码器协同总结见 **[TRAINING_LESSONS.md](TRAINING_LESSONS.md)**，基础四阶段训练与 12 组缩放律定量分析见 **[MODERN_8M.md](MODERN_8M.md)**）：
+
+| 代际与版本 | 格式标识 | 参数量 / INT8 体积 | 核心结构与训练升级 |
+|---|---|---:|---|
+| **`0.9.0 – 1.1.0`** | `QPCAUS01` | `7,905,280` / `8,132,640 B` | 6 层 MHA（20 字上文，GELU，Pre-LayerNorm）；`0.9.3` 统一单模型纠错，`1.0` 引入 `<eos>` 完结头，`1.1` 加入正字法最小对立训练 |
+| **`1.2.0 – 1.3.1`** | `QPCAUS06`（`ModernLM-8M`） | `7,914,240` / `8,079,392 B` | 8 层 GQA 8/2（32 字上文，半切分 RoPE，RMSNorm + QK-Norm，SwiGLU `ff=560`），46% 书面语多域预训练 + 五轮难例 QAT + Model Soup；`1.3` 实现 INT8 字表直读与 macOS/iOS 双端（含九宫格）共享 |
+| **实验对照（未发版）** | `QPCAUS09`（`ModernLMv2-10M`） | `9,984,334` / `6,887,616 B` | `Net2WiderNet` 扩宽至 `ff=896` + 主干分组 INT4 量化；实测 4-bit 舍入噪声会抹平全拼同音词 `0.1～0.3 nat` 细微序关系，未作为默认发布模型 |
+| **`1.4.0`（当前随包版本）** | `QPCAUS10`（**`ModernLMv2-8M`**） | **`7,914,574` / `8,080,736 B`** | 回归 Full-INT8，新增 `+334` 参数（首层 Value 残差 `v0_logit`、逐头门控 `head_gate`、字表直通 `emb_skip`）及训练期 `t+2` MTP 辅助头（导出剥离）；经精调 `16M` 双粒度蒸馏与 `<bos>` 后半句特权蒸馏，配合神经词格同步束搜索与双模态二元防误纠，40,715 题 26 项全量零退步（长句 `68.3%`，中位按键 `0.86 ms`） |
 
 下表保留 `1.0–1.1` 代际 6 层基础模型（`QPCAUS01`，`7,905,280` 参数）的八阶段训练归档记录（对应 [recipe8.py](solo/recipe8.py) 与 [training.json](weights/training.json)），供历史对照与复现参考。
 
@@ -186,9 +193,12 @@ python -m solo.recipe8 --execute /path/to/prepared-data --start base --end edge8
 ### 文件校验
 
 ```text
-98d31a7df74fff53310af6a00548009434d4be053707e94941749913f6604e22  Training/weights/qingpin-8m.safetensors
-b1a218e16b930cbbe6a4b25ffc1d97187889fedadbe9391402f17d19d490d1c1  Resources/Smart/lm.qpc
+474f81c18147f0cb5dcbfdb6a33dad176f8b6792ffef08ffcefb581a6b47300a  Training/weights/qingpin-8m.safetensors
+dedab22c6469ad631819a8143fd6a2f3c20f7b78d0b61cf43af135b2e595b83d  Resources/Smart/lm.qpc
 88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289  Resources/Smart/vocab.json
-10d8adff229e8d64d8929ff7ce171186335140d6f26a92e7a8a321f77d8f4027  Resources/name-scores.json
+2fd040c01e35301a9f6bdefe716a7a2fe23697bc35d0d985aab0a1f21d1001fe  Resources/Smart/variants.qpv
+c39bc35c2c17a274d1a1374201a2cc56d3d302032fcb1012c06ebe9748e2f365  Resources/Smart/model.json
+7580321296601c5ac11eefa63fafef1d4b52a6aa08165f2a23ac25b1dba5f5b6  Resources/name-scores.json
 51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d  Resources/pairs.qpl
+796f797bb09e0853712727ad0d4946c9ebd11b5cd97a895ada761c57f7ff0c2f  Resources/short.qps
 ```

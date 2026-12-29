@@ -142,35 +142,6 @@ static BOOL qpRPCReadSelection(QPRPCGuard *g, NSRange *outSel) {
     return !qpRPCAborted(g);
 }
 
-static BOOL qpRPCReadTargetID(QPRPCGuard *g, QPTargetIDStatus *outStatus, NSString **outTargetID) {
-    if (outStatus) *outStatus = QPTargetIDNone;
-    if (outTargetID) *outTargetID = nil;
-    if (!g->client || ![(id)g->client respondsToSelector:@selector(uniqueClientIdentifierString)]) {
-        return YES;
-    }
-    NSString *ident = nil;
-    BOOL threw = NO;
-    @try {
-        ident = [g->client uniqueClientIdentifierString];
-    } @catch (NSException *exception) {
-        threw = YES;
-        ident = nil;
-    }
-    if (qpRPCAborted(g)) {
-        if (outStatus) *outStatus = QPTargetIDQueryFailed;
-        return NO;
-    }
-    if (threw) {
-        if (outStatus) *outStatus = QPTargetIDQueryFailed;
-        return YES;
-    }
-    if (ident.length > 0) {
-        if (outStatus) *outStatus = QPTargetIDValue;
-        if (outTargetID) *outTargetID = [ident copy];
-    }
-    return YES;
-}
-
 typedef NS_ENUM(NSUInteger, QPTargetMatchState) {
     QPTargetMatchConfirmed = 0,
     QPTargetMatchSwitched,
@@ -178,6 +149,10 @@ typedef NS_ENUM(NSUInteger, QPTargetMatchState) {
 };
 
 @interface QPMacTargetTracker : NSObject
+@property(nonatomic, weak) id calibratedClient;
+@property(nonatomic) BOOL targetIDCalibrated;
+@property(nonatomic) BOOL targetIDIsEphemeral;
+
 @property(nonatomic) BOOL hasActiveTarget;
 @property(nonatomic) NSUInteger activeGen;
 @property(nonatomic) const void *activeClientPtr;
@@ -209,6 +184,126 @@ static QPMacTargetTracker *qpTargetTracker(Session *session, BOOL create) {
         objc_setAssociatedObject(session, &kQPTargetTrackerKey, tr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return tr;
+}
+
+// Apple's real macOS InputMethodKit client wrappers (`_IPMDServerClientWrapperLegacy` and
+// `_IPMDServerClientWrapperModern`) forward `-uniqueClientIdentifierString` to `IMKInputSession`,
+// which invokes `NSProcessInfo.globallyUniqueString` (or falls back to `bundleIdentifier` on DO).
+static BOOL qpIsAppleEphemeralIMKClient(id<IMKTextInput> client) {
+    if (!client) return NO;
+    static Class sWrapperClass = Nil;
+    static Class sWrapperModernClass = Nil;
+    static Class sWrapperLegacyClass = Nil;
+    static Class sSessionClass = Nil;
+    static Class sSessionModernClass = Nil;
+    static Class sSessionLegacyClass = Nil;
+    static Class sInterposerModernClass = Nil;
+    static Class sInterposerLegacyClass = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sWrapperClass = NSClassFromString(@"_IPMDServerClientWrapper");
+        sWrapperModernClass = NSClassFromString(@"_IPMDServerClientWrapperModern");
+        sWrapperLegacyClass = NSClassFromString(@"_IPMDServerClientWrapperLegacy");
+        sSessionClass = NSClassFromString(@"IMKInputSession");
+        sSessionModernClass = NSClassFromString(@"IMKInputSession_Modern");
+        sSessionLegacyClass = NSClassFromString(@"IMKInputSession_Legacy");
+        sInterposerModernClass = NSClassFromString(@"_IMKXPCCompatibilityDOProxyInterposerModern");
+        sInterposerLegacyClass = NSClassFromString(@"_IMKXPCCompatibilityDOProxyInterposerLegacy");
+    });
+    id obj = (id)client;
+    if ((sWrapperLegacyClass && [obj isKindOfClass:sWrapperLegacyClass]) ||
+        (sWrapperModernClass && [obj isKindOfClass:sWrapperModernClass]) ||
+        (sWrapperClass && [obj isKindOfClass:sWrapperClass]) ||
+        (sSessionLegacyClass && [obj isKindOfClass:sSessionLegacyClass]) ||
+        (sSessionModernClass && [obj isKindOfClass:sSessionModernClass]) ||
+        (sSessionClass && [obj isKindOfClass:sSessionClass]) ||
+        (sInterposerLegacyClass && [obj isKindOfClass:sInterposerLegacyClass]) ||
+        (sInterposerModernClass && [obj isKindOfClass:sInterposerModernClass])) {
+        return YES;
+    }
+    NSString *clsName = NSStringFromClass([obj class]);
+    return [clsName hasPrefix:@"_IPMDServerClientWrapper"] ||
+           [clsName hasPrefix:@"IMKInputSession"] ||
+           [clsName hasPrefix:@"_IMKXPCCompatibilityDOProxyInterposer"];
+}
+
+static BOOL qpIsEphemeralIMKSessionClient(Session *session, id<IMKTextInput> client) {
+    if (!client) return NO;
+    if (qpIsAppleEphemeralIMKClient(client)) return YES;
+    QPMacTargetTracker *tr = qpTargetTracker(session, NO);
+    return tr && tr.calibratedClient == (id)client && tr.targetIDCalibrated && tr.targetIDIsEphemeral;
+}
+
+static BOOL qpReadClientTargetID(Session *session,
+                                 id<IMKTextInput> client,
+                                 QPRPCGuard *guardOrNull,
+                                 QPTargetIDStatus *outStatus,
+                                 NSString **outTargetID) {
+    if (outStatus) *outStatus = QPTargetIDNone;
+    if (outTargetID) *outTargetID = nil;
+    if (!client || ![(id)client respondsToSelector:@selector(uniqueClientIdentifierString)] ||
+        qpIsAppleEphemeralIMKClient(client)) {
+        return YES;
+    }
+    QPMacTargetTracker *tr = qpTargetTracker(session, YES);
+    if (tr && tr.calibratedClient != (id)client) {
+        tr.calibratedClient = (id)client;
+        tr.targetIDCalibrated = NO;
+        tr.targetIDIsEphemeral = NO;
+    }
+    if (tr && tr.targetIDCalibrated && tr.targetIDIsEphemeral) {
+        return YES;
+    }
+    NSString *ident1 = nil;
+    BOOL threw1 = NO;
+    @try {
+        ident1 = [client uniqueClientIdentifierString];
+    } @catch (NSException *exception) {
+        threw1 = YES;
+        ident1 = nil;
+    }
+    if (guardOrNull && qpRPCAborted(guardOrNull)) {
+        if (outStatus) *outStatus = QPTargetIDQueryFailed;
+        return NO;
+    }
+    if (threw1) {
+        if (outStatus) *outStatus = QPTargetIDQueryFailed;
+        return YES;
+    }
+    if (!ident1.length) {
+        return YES;
+    }
+    if (tr && !tr.targetIDCalibrated) {
+        NSString *ident2 = nil;
+        BOOL threw2 = NO;
+        @try {
+            ident2 = [client uniqueClientIdentifierString];
+        } @catch (NSException *exception) {
+            threw2 = YES;
+            ident2 = nil;
+        }
+        if (guardOrNull && qpRPCAborted(guardOrNull)) {
+            if (outStatus) *outStatus = QPTargetIDQueryFailed;
+            return NO;
+        }
+        if (threw2) {
+            if (outStatus) *outStatus = QPTargetIDQueryFailed;
+            return YES;
+        }
+        tr.targetIDCalibrated = YES;
+        if (!ident2.length || ![ident1 isEqualToString:ident2]) {
+            tr.targetIDIsEphemeral = YES;
+            return YES;
+        }
+        tr.targetIDIsEphemeral = NO;
+    }
+    if (outStatus) *outStatus = QPTargetIDValue;
+    if (outTargetID) *outTargetID = [ident1 copy];
+    return YES;
+}
+
+static BOOL qpRPCReadTargetID(QPRPCGuard *g, QPTargetIDStatus *outStatus, NSString **outTargetID) {
+    return qpReadClientTargetID(g->session, g->client, g, outStatus, outTargetID);
 }
 
 static void qpRecordActiveTarget(Session *session, id<IMKTextInput> client, QPTargetIDStatus status, NSString *targetID) {
@@ -375,7 +470,13 @@ static QPHostMarkEvidence qpProbeHostMark(QPRPCGuard *g, BOOL retryTransientEmpt
         }
         BOOL supported = NO, hasMark = NO, hasMarkThrew = NO;
         if (!qpRPCReadHasMarkedText(g, &supported, &hasMark, &hasMarkThrew)) return QPHostMarkEvidenceAborted;
-        if (!supported) return QPHostMarkEvidenceEmptyUnverified;
+        if (!supported) {
+            // Real macOS IMKInputSession proxies do not expose `-hasMarkedText`, map 1-to-1 per NSTextInputContext,
+            // and return `{NSNotFound, NSNotFound}` on XPC failure vs `{NSNotFound, 0}` when the inline session is empty.
+            return qpIsEphemeralIMKSessionClient(g->session, g->client)
+                       ? QPHostMarkEvidenceConfirmedEmpty
+                       : QPHostMarkEvidenceEmptyUnverified;
+        }
         if (hasMarkThrew) return QPHostMarkEvidenceQueryFailed;
         return hasMark ? QPHostMarkEvidencePresentFlagOnly : QPHostMarkEvidenceConfirmedEmpty;
     }
@@ -692,6 +793,29 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
     qpClearActiveTarget(self);
 }
 
+- (void)calibrateTargetIDForClient:(id<IMKTextInput>)client {
+    if (self.deliveringClient || !client || QPIsSecureInputActive() ||
+        ![(id)client respondsToSelector:@selector(uniqueClientIdentifierString)] ||
+        qpIsAppleEphemeralIMKClient(client)) {
+        return;
+    }
+    QPMacTargetTracker *tr = qpTargetTracker(self, YES);
+    if (tr.calibratedClient == (id)client && tr.targetIDCalibrated) {
+        return;
+    }
+    QPRPCGuard guard = qpMakeRPCGuard(self, client, self.clientActive);
+    self.deliveringClient = YES;
+    @try {
+        QPTargetIDStatus status = QPTargetIDNone;
+        NSString *ident = nil;
+        if (!qpReadClientTargetID(self, client, &guard, &status, &ident)) {
+            qpCleanAbortedRPC(&guard, NO, YES, YES);
+        }
+    } @finally {
+        self.deliveringClient = NO;
+    }
+}
+
 - (BOOL)clearIfSecure:(BOOL)secure inClient:(id<IMKTextInput>)client {
     if (!secure) return NO;
     BOOL ownsActive = [self ownsMarkInClient:client] && [self matchesBoundClient:client];
@@ -720,15 +844,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
             if (hasExpTarget && [(id)client respondsToSelector:@selector(uniqueClientIdentifierString)]) {
                 QPTargetIDStatus nowStatus = QPTargetIDNone;
                 NSString *nowID = nil;
-                @try {
-                    NSString *ident = [client uniqueClientIdentifierString];
-                    if (ident.length > 0) {
-                        nowStatus = QPTargetIDValue;
-                        nowID = [ident copy];
-                    }
-                } @catch (NSException *exception) {
-                    nowStatus = QPTargetIDQueryFailed;
-                }
+                qpReadClientTargetID(self, client, NULL, &nowStatus, &nowID);
                 sameTarget = (qpCompareTargetOwnership(hasExpTarget, expStatus, expID, nowStatus, nowID) == QPTargetMatchConfirmed);
             }
             if (sameTarget) retractClientMark(client);
@@ -1492,15 +1608,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
         if (hasExpTarget && !isTerminal) {
             if (secure) {
                 if ([(id)client respondsToSelector:@selector(uniqueClientIdentifierString)]) {
-                    @try {
-                        NSString *ident = [client uniqueClientIdentifierString];
-                        if (ident.length > 0) {
-                            preTargetStatus = QPTargetIDValue;
-                            preTargetID = [ident copy];
-                        }
-                    } @catch (NSException *exception) {
-                        preTargetStatus = QPTargetIDQueryFailed;
-                    }
+                    qpReadClientTargetID(self, client, NULL, &preTargetStatus, &preTargetID);
                     targetMatch = qpCompareTargetOwnership(YES, expTargetStatus, expTargetID, preTargetStatus, preTargetID);
                 }
             } else {

@@ -1,103 +1,60 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
-#import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
 
-static CGPathRef createZiGlyphPath(CGFloat targetBox, CGPoint center) {
-    CTFontRef font = CTFontCreateWithName(CFSTR("PingFangSC-Semibold"), 100.0, NULL);
-    if (!font) font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 100.0, CFSTR("zh-Hans"));
-    if (!font) return NULL;
-    UniChar ch = 0x5B57; // '字'
-    CGGlyph glyph = 0;
-    CGPathRef result = NULL;
-    if (CTFontGetGlyphsForCharacters(font, &ch, &glyph, 1) && glyph) {
-        CGPathRef raw = CTFontCreatePathForGlyph(font, glyph, NULL);
-        if (raw) {
-            CGRect bbox = CGPathGetPathBoundingBox(raw);
-            CGFloat span = MAX(CGRectGetWidth(bbox), CGRectGetHeight(bbox));
-            if (span > 0.0) {
-                CGFloat s = targetBox / span;
-                CGAffineTransform t = CGAffineTransformMake(
-                    s, 0.0, 0.0, s,
-                    center.x - CGRectGetMidX(bbox) * s,
-                    center.y - CGRectGetMidY(bbox) * s
-                );
-                result = CGPathCreateCopyByTransformingPath(raw, &t);
-            }
-            CGPathRelease(raw);
-        }
-    }
-    CFRelease(font);
-    return result;
+static CGImageRef loadPNG(NSString *relativePath) {
+    NSURL *url = [NSURL fileURLWithPath:relativePath];
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+    if (!src) return NULL;
+    CGImageRef image = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+    return image;
 }
 
-static void tile(CGContextRef c, CGFloat size) {
+static void drawMacTile(CGContextRef c, CGFloat size, CGImageRef artwork) {
     CGContextScaleCTM(c, size / 1024.0, size / 1024.0);
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGPathRef base = CGPathCreateWithRoundedRect(CGRectMake(100, 100, 824, 824), 186, 186, NULL);
+    CGRect tileRect = CGRectMake(100.0, 100.0, 824.0, 824.0);
+    CGPathRef base = CGPathCreateWithRoundedRect(tileRect, 185.4, 185.4, NULL);
+
     CGContextSaveGState(c);
-    CGFloat shadowComp[] = {0.06, 0.06, 0.06, 0.22};
+    CGFloat shadowComp[] = {0.04, 0.05, 0.02, 0.24};
     CGColorRef shadow = CGColorCreate(space, shadowComp);
-    CGContextSetShadowWithColor(c, CGSizeMake(0, -size * 0.012), size * 0.025, shadow);
+    CGContextSetShadowWithColor(c, CGSizeMake(0.0, -size * 0.012), size * 0.025, shadow);
     CGContextAddPath(c, base);
-    CGContextSetRGBFillColor(c, 0.90, 0.895, 0.88, 1.0);
+    CGContextSetRGBFillColor(c, 0.80, 1.00, 0.00, 1.0);
     CGContextFillPath(c);
+    CGColorRelease(shadow);
     CGContextRestoreGState(c);
 
     CGContextSaveGState(c);
     CGContextAddPath(c, base);
     CGContextClip(c);
-    CGFloat colors[] = {
-        0.996, 0.996, 0.990, 1.0,
-        0.985, 0.983, 0.974, 1.0,
-        0.945, 0.942, 0.930, 1.0
-    };
-    CGGradientRef gradient = CGGradientCreateWithColorComponents(space, colors, NULL, 3);
-    CGContextDrawLinearGradient(c, gradient, CGPointMake(512, 924), CGPointMake(512, 100), 0);
-    CGGradientRelease(gradient);
+    CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+    CGContextDrawImage(c, tileRect, artwork);
     CGContextRestoreGState(c);
 
-    CGContextAddPath(c, base);
-    CGContextSetRGBStrokeColor(c, 1.0, 1.0, 1.0, 0.90);
-    CGContextSetLineWidth(c, 10.0);
-    CGContextStrokePath(c);
-
-    CGPathRef glyphPath = createZiGlyphPath(476.0, CGPointMake(512.0, 514.0));
-    if (glyphPath) {
-        CGContextSaveGState(c);
-        CGContextTranslateCTM(c, 0.0, -4.5);
-        CGContextSetRGBFillColor(c, 1.0, 1.0, 1.0, 0.78);
-        CGContextAddPath(c, glyphPath);
-        CGContextFillPath(c);
-        CGContextRestoreGState(c);
-
-        CGContextSetRGBFillColor(c, 0x18 / 255.0, 0x18 / 255.0, 0x18 / 255.0, 1.0);
-        CGContextAddPath(c, glyphPath);
-        CGContextFillPath(c);
-        CGPathRelease(glyphPath);
-    }
-
-    CGColorRelease(shadow);
     CGPathRelease(base);
     CGColorSpaceRelease(space);
 }
 
-static BOOL bitmap(NSString *name, NSUInteger size) {
+static BOOL writeIconPNG(NSString *path, NSUInteger size, CGImageRef artwork) {
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef c = CGBitmapContextCreate(NULL, size, size, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextRef c = CGBitmapContextCreate(NULL, size, size, 8, 0, space,
+                                           (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(space);
     if (!c) return NO;
-    tile(c, size);
+    drawMacTile(c, (CGFloat)size, artwork);
     CGImageRef image = CGBitmapContextCreateImage(c);
     CGImageDestinationRef dest = CGImageDestinationCreateWithURL(
-        (__bridge CFURLRef)[NSURL fileURLWithPath:name], CFSTR("public.png"), 1, NULL);
+        (__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.png"), 1, NULL);
     BOOL ok = NO;
-    if (dest) {
+    if (dest && image) {
         CGImageDestinationAddImage(dest, image, NULL);
         ok = CGImageDestinationFinalize(dest);
-        CFRelease(dest);
     }
-    CGImageRelease(image);
+    if (dest) CFRelease(dest);
+    if (image) CGImageRelease(image);
     CGContextRelease(c);
     return ok;
 }
@@ -105,30 +62,42 @@ static BOOL bitmap(NSString *name, NSUInteger size) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 3) return 1;
-        CGRect frame = CGRectMake(0, 0, 18, 18);
-        NSURL *file = [NSURL fileURLWithPath:@(argv[1])];
-        CGContextRef c = CGPDFContextCreateWithURL((__bridge CFURLRef)file, &frame, NULL);
-        if (!c) return 2;
-        CGPDFContextBeginPage(c, NULL);
-        CGPathRef menuGlyph = createZiGlyphPath(14.2, CGPointMake(9.0, 9.0));
-        if (!menuGlyph) {
-            CGPDFContextEndPage(c);
-            CGPDFContextClose(c);
-            CGContextRelease(c);
+        CGImageRef menuImg = loadPNG(@"iOS/App/Assets.xcassets/ZizaiMenu.imageset/Menu@3x.png");
+        CGImageRef appImg = loadPNG(@"iOS/App/Assets.xcassets/AppIcon.appiconset/Icon.png");
+        if (!menuImg || !appImg) {
+            if (menuImg) CGImageRelease(menuImg);
+            if (appImg) CGImageRelease(appImg);
             return 4;
         }
-        CGContextSetRGBFillColor(c, 0, 0, 0, 1);
-        CGContextAddPath(c, menuGlyph);
-        CGContextFillPath(c);
-        CGPathRelease(menuGlyph);
-        CGPDFContextEndPage(c);
-        CGPDFContextClose(c);
-        CGContextRelease(c);
+
+        CGRect frame = CGRectMake(0.0, 0.0, 18.0, 18.0);
+        NSURL *pdfURL = [NSURL fileURLWithPath:@(argv[1])];
+        CGContextRef pdf = CGPDFContextCreateWithURL((__bridge CFURLRef)pdfURL, &frame, NULL);
+        if (!pdf) {
+            CGImageRelease(menuImg);
+            CGImageRelease(appImg);
+            return 2;
+        }
+        CGPDFContextBeginPage(pdf, NULL);
+        CGContextSetInterpolationQuality(pdf, kCGInterpolationHigh);
+        CGContextDrawImage(pdf, frame, menuImg);
+        CGPDFContextEndPage(pdf);
+        CGPDFContextClose(pdf);
+        CGContextRelease(pdf);
+        CGImageRelease(menuImg);
+
         for (NSNumber *base in @[@16, @32, @128, @256, @512]) {
             for (NSUInteger scale = 1; scale <= 2; ++scale) {
-                NSString *name = [NSString stringWithFormat:@"icon_%@x%@%@.png", base, base, scale == 2 ? @"@2x" : @""];
-                if (!bitmap([@(argv[2]) stringByAppendingPathComponent:name], base.unsignedIntegerValue * scale)) return 3;
+                NSString *name = [NSString stringWithFormat:@"icon_%@x%@%@.png",
+                                  base, base, scale == 2 ? @"@2x" : @""];
+                NSString *outPath = [@(argv[2]) stringByAppendingPathComponent:name];
+                if (!writeIconPNG(outPath, base.unsignedIntegerValue * scale, appImg)) {
+                    CGImageRelease(appImg);
+                    return 3;
+                }
             }
         }
+        CGImageRelease(appImg);
     }
+    return 0;
 }

@@ -12,9 +12,9 @@
 
 ## 一、离线准确率对比
 
-同一台 Apple Silicon Mac 无网络离线环境下，字在输入法 `1.3.1` 与搜狗输入法、百度输入法在 20,352 道测试题上的**首选准确率**：
+同一台 Apple Silicon Mac 无网络离线环境下，字在输入法 `1.4.0` 与搜狗输入法、百度输入法在 20,352 道测试题上的**首选准确率**：
 
-| 题型 | 题数 | 搜狗 6.25.5 | 百度 6.0.3 | 字在 1.3.1 |
+| 题型 | 题数 | 搜狗 6.25.5 | 百度 6.0.3 | 字在 1.4.0 |
 |---|---:|---:|---:|---:|
 | 短词全拼（2–4 字） | 2,000 | 75.4% | 77.5% | 78.6% |
 | 长句全拼（5–16 字） | 3,000 | 46.4% | 52.0% | 68.3% |
@@ -93,10 +93,10 @@
 
 | 文档 | 说明 |
 |---|---|
-| [Training/MODEL_HISTORY.md](Training/MODEL_HISTORY.md) | **十代模型演进通俗记录**：从初代实验到新一代 8M 的痛点、试错取舍、16M 对照与实测数据 |
+| [Training/MODEL_HISTORY.md](Training/MODEL_HISTORY.md) | **十二代模型演进通俗记录**：从初代实验到 `ModernLMv2-8M`（`QPCAUS10`）的痛点、试错取舍、16M 对照与实测数据 |
 | [Training/TRAINING_LESSONS.md](Training/TRAINING_LESSONS.md) | **`ModernLMv2-8M` 训练与协同教训**：INT4 vs INT8 取舍、16M 跨尺度蒸馏、`<bos>` 后半句根因训练与防误纠经验 |
-| [Training/MODERN_8M.md](Training/MODERN_8M.md) | **新一代 8M 架构与缩放律**：`QPCAUS06` 结构、四阶段训练方法与 12 组超参数缩放律定量实验 |
-| [Training/MODEL.md](Training/MODEL.md) | **随包权重与实操指南**：FP32 / INT8 文件清单、SHA-256 校验、本地 CPU 续训与原生量化导出 |
+| [Training/MODERN_8M.md](Training/MODERN_8M.md) | **新一代 8M 架构与缩放律**：`QPCAUS06` / `QPCAUS10` 结构、四阶段训练方法与 12 组超参数缩放律定量实验 |
+| [Training/MODEL.md](Training/MODEL.md) | **随包权重、版本演进与实操指南**：FP32 / INT8 文件清单、SHA-256 校验、本地 CPU 续训与原生量化导出 |
 | [Training/README.md](Training/README.md) | **训练目录总览**：短词索引（[SHORT_WORDS.md](Training/solo/SHORT_WORDS.md)）、读音索引（[variants/README.md](Training/variants/README.md)）与代码分层索引 |
 
 ---

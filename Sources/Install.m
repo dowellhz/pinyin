@@ -175,6 +175,7 @@ int RunQingPinInstaller(NSURL *source) {
     // when QingPin is next used.
     BOOL stopped = StopRunningApps(bundleID, 3);
     BOOL enabled = RegisterQingPin(dest);
+    if (update && stopped && enabled) RefreshActiveQingPinInputSource();
     NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL:
         [dest URLByAppendingPathComponent:@"Contents/Info.plist"] error:nil];
     NSString *installed = plist[@"CFBundleShortVersionString"] ?: version;

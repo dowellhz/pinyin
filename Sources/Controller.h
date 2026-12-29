@@ -17,6 +17,7 @@ NSURL *QPVocabularyFileURL(void);
 @property(nonatomic, readonly) BOOL candidatesVisible;
 @property(nonatomic, readonly, copy) void (^candidateClickHandler)(NSInteger index);
 - (void)setSimulatedFocusedClient:(id<IMKTextInput>)client;
+- (void)setSimulatesServerClientTracking:(BOOL)enabled;
 - (void)recoverBlockedInput:(id)sender;
 - (instancetype)initForTestingWithEngine:(Engine *)testEngine
                                   ranker:(SmartRanker *)testRanker

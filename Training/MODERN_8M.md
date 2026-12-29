@@ -1,23 +1,25 @@
-# 新一代 8M 模型架构与训练方法（ModernLM-8M / QPCAUS06）
+# 新一代 8M 模型架构与训练方法（ModernLM-8M / ModernLMv2-8M）
 
-本文档说明字在新一代 8M 纯离线单模型（`ModernLM-8M`，原生二进制格式 `QPCAUS06`，共 **7,914,240 个参数**，INT8 量化体积 **8,079,392 字节 / 8.08 MB**）的网络结构、多域从零预训练、候选树 `<eos>` 完整性对比精调、难例偏好与成对间隔量化感知精调、全长度拼写残差融合，以及 12 组 `(d, H, H_kv, L) × Token` 缩放律（Scaling Law）对照实验。
+本文档说明字在新一代 8M 纯离线单模型家族——初版 **`ModernLM-8M`**（`QPCAUS06`，`7,914,240` 参数，INT8 体积 `8,079,392` B）及其当前随包演进版 **`ModernLMv2-8M`**（`QPCAUS10`，**`7,914,574` 个参数**，Full-INT8 体积 **`8,080,736` 字节 / 8.08 MB**）——的网络结构、多域从零预训练、候选树 `<eos>` 完整性对比精调、跨尺度蒸馏与量化感知精调、双模态拼写残差融合，以及 12 组 `(d, H, H_kv, L) × Token` 缩放律（Scaling Law）对照实验。
 
-[通俗演进全记录](MODEL_HISTORY.md) · [模型定义与 QPCAUS06 导出](solo/modern_model.py) · [多域从零预训练](solo/pretrain_modern8.py) · [候选树 `<eos>` 对比排序](solo/fit_modern8.py) · [难例偏好与间隔量化精调](solo/preference_qat8.py) · [拼写残差融合](solo/variant_mlp8.py) · [12 组超参数缩放律分析](solo/scaling_dhl8.py) · [单元测试](solo/test_modern8.py)
+[通俗演进全记录](MODEL_HISTORY.md) · [训练与协同教训](TRAINING_LESSONS.md) · [模型定义与 QPCAUS06/10 导出](solo/modern_model.py) · [多域从零预训练](solo/pretrain_modern8.py) · [候选树 `<eos>` 对比排序](solo/fit_modern8.py) · [难例偏好与间隔量化精调](solo/preference_qat8.py) · [拼写残差融合](solo/variant_mlp8.py) · [12 组超参数缩放律分析](solo/scaling_dhl8.py) · [单元测试](solo/test_modern8.py)
 
 ---
 
-## 一、模型架构升级（QPCAUS06 vs 传统 GPT-2 QPCAUS01）
+## 一、模型架构升级（QPCAUS01 → QPCAUS06 → QPCAUS10）
 
-在保持 **~7.91M 参数量**与 **~8 MB 单文件离线预算**不变的前提下，`ModernLM-8M` 对传统 6 层 GPT-2（`QPCAUS01`）做了五项针对 Apple Silicon 原生低延迟解码的结构升级：
+在保持 **~7.91M 参数量**与 **~8 MB 单文件离线预算**不变的前提下，`ModernLM-8M`（`QPCAUS06`）对传统 6 层 GPT-2（`QPCAUS01`）完成了骨架换代，随后的 **`ModernLMv2-8M`（`QPCAUS10`）** 在保持 Full-INT8 精度下进一步补入 `+334` 个残差门控参数与训练期多步前瞻监督：
 
-| 维度 | 传统 8M（`QPCAUS01`） | 新一代 8M（`QPCAUS06`） | 工程与精度收益 |
-|---|---|---|---|
-| 层数与宽度 | `L = 6, d = 256` | `L = 8, d = 256` | 更深的多词句法组合与跨分句上下文表征 |
-| 注意力拓扑 | MHA：`H = 4, H_kv = 4`（`hd = 64`） | **GQA 4:1**：`H = 8, H_kv = 2`（`hd = 32`） | 每层 KV 缓存减半，8 层总 KV 缓存比 6 层 MHA 减小 **33%**，候选树与束搜索吞吐更高 |
-| 位置编码与窗口 | 可学习绝对位置（`MAX_POS = 32`，上文 20 字） | **半切分 RoPE**（`theta = 10000, MAX_POS = 64`，上文 32 字） | 零位置参数、严格平移不变，刚好映射为两条 16 维 ARM64 NEON 向量寄存器 |
-| 归一化与稳定性 | Pre-LayerNorm（含均值中心化与偏置） | **Pre-RMSNorm + 逐头 QK-RMSNorm**（`eps = 1e-5`） | 消除大步长 BF16 预训练注意力熵塌缩，显著降低对称 INT8 激活离群误差 |
-| 前馈网络 | GELU FFN（`256 -> 1024 -> 256`） | **融合 SwiGLU**（`256 -> 1120 -> silu(gate)*up -> 256`，`ff = 560`） | 同参数预算下具备更强的门控特征选择能力 |
-| 参数量 / INT8 体积 | `7,905,280` / `8,132,640 B`（`8.13 MB`） | **`7,914,240` / `8,079,392 B`（`8.08 MB`）** | 体积更小，逐键交互延迟稳定控制在 `< 1.5 ms` |
+| 维度 | 传统 8M（`QPCAUS01`） | `ModernLM-8M`（`QPCAUS06`） | **`ModernLMv2-8M`（`QPCAUS10`，`1.4.0`）** | 工程与精度收益 |
+|---|---|---|---|---|
+| 层数与宽度 | `L = 6, d = 256` | `L = 8, d = 256` | **`L = 8, d = 256`** | 更深的多词句法组合与跨分句上下文表征 |
+| 注意力拓扑 | MHA：`H = 4, H_kv = 4`（`hd = 64`） | GQA 4:1：`H = 8, H_kv = 2`（`hd = 32`） | **GQA 4:1 + 逐头门控 `head_gate`** | 总 KV 缓存比 6 层 MHA 减小 **33%**，动态调节各注意力头贡献 |
+| 残差与监督 | 标准层间残差，单步预测 | 标准层间残差，单步 + `<eos>` | **首层 Value 残差 `v0_logit` + 字表直通 `emb_skip` + 训练期 `t+2` MTP（导出剥离）** | 保留底层正字法同音区分度，训练期增强双字前瞻规划且运行时零额外开销 |
+| 位置编码与窗口 | 可学习绝对位置（上文 20 字） | 半切分 RoPE（`MAX_POS = 64`，上文 32 字） | **半切分 RoPE（`MAX_POS = 64`，上文 32 字）** | 零位置参数、严格平移不变，映射为两条 16 维 ARM64 NEON 寄存器 |
+| 归一化与前馈 | Pre-LayerNorm + GELU（`1024`） | Pre-RMSNorm + QK-Norm + SwiGLU（`ff = 560`） | **Pre-RMSNorm + QK-Norm + SwiGLU（`ff = 560`）** | 抑制 BF16 预训练熵塌缩与对称 INT8 量化离群误差 |
+| 参数量 / INT8 体积 | `7,905,280` / `8,132,640 B` | `7,914,240` / `8,079,392 B` | **`7,914,574` / `8,080,736 B`（`8.08 MB`）** | 守住 Full-INT8 同音细微序关系，全按键中位延迟压至 `0.86 ms` |
+
+> 关于为什么放弃分组 INT4 扩宽路线（`QPCAUS09`，`9.98M` 参数、`6.89 MB`）而定型 Full-INT8 `QPCAUS10`，以及 `16M` 精调教师双粒度蒸馏、无前文后半句 `<bos>` 特权语境蒸馏与神经词格同步束搜索的完整实验结论，详见 **[TRAINING_LESSONS.md](TRAINING_LESSONS.md)**。
 
 ---
 

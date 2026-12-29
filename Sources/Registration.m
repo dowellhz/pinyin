@@ -50,3 +50,25 @@ BOOL RegisterQingPin(NSURL *url) {
     }
     return QingPinIsEnabled();
 }
+
+void RefreshActiveQingPinInputSource(void) {
+    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+    if (!current) return;
+    NSString *curID = (__bridge NSString *)TISGetInputSourceProperty(current, kTISPropertyInputSourceID);
+    BOOL active = [curID hasPrefix:bundleID];
+    CFRelease(current);
+    if (!active) return;
+
+    // Bouncing TIS selection after stopping an upgraded IMKServer forces already-focused host apps
+    // to tear down stale XPC pipes to the terminated PID without changing the user's chosen input method.
+    TISInputSourceRef ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+    NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID: modeID};
+    NSArray *qpList = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, false));
+    if (ascii && qpList.count) {
+        TISSelectInputSource(ascii);
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
+        TISSelectInputSource((__bridge TISInputSourceRef)qpList.firstObject);
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+    if (ascii) CFRelease(ascii);
+}

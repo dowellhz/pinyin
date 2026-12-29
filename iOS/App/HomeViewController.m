@@ -1135,23 +1135,34 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     QPKeyboardTheme *baseTheme = [QPKeyboardTheme themeForDark:dark];
 
-    // 1. Header: [ 字 ]  字在 / 字在输入法 · 8M 模型                  ● 已启用
+    // 1. Header: [ Icon ]  字在 / 字在输入法 · 8M 模型                  ● 已启用
     UIView *logoBox = [[UIView alloc] initWithFrame:CGRectZero];
     logoBox.backgroundColor = [self logoSurfaceColor];
     logoBox.layer.cornerRadius = round(11.5 * s);
     logoBox.layer.cornerCurve = kCACornerCurveContinuous;
+    logoBox.clipsToBounds = YES;
     logoBox.layer.borderWidth = 0.5;
-    logoBox.layer.borderColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.06].CGColor
-                                     : baseTheme.candidateCardBorderColor.CGColor;
+    logoBox.layer.borderColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.08].CGColor
+                                     : [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
     logoBox.translatesAutoresizingMaskIntoConstraints = NO;
     [_container addSubview:logoBox];
 
-    UILabel *logoGlyph = [[UILabel alloc] initWithFrame:CGRectZero];
-    logoGlyph.text = @"字";
-    logoGlyph.font = [UIFont systemFontOfSize:round(26.0 * s * 2.0) * 0.5 weight:UIFontWeightSemibold];
-    logoGlyph.textColor = [self primaryTextColor];
-    logoGlyph.translatesAutoresizingMaskIntoConstraints = NO;
-    [logoBox addSubview:logoGlyph];
+    UIImage *logoImage = [UIImage imageNamed:@"ZizaiLogo"];
+    UIImageView *logoImgView = nil;
+    UILabel *logoGlyph = nil;
+    if (logoImage) {
+        logoImgView = [[UIImageView alloc] initWithImage:logoImage];
+        logoImgView.contentMode = UIViewContentModeScaleAspectFill;
+        logoImgView.translatesAutoresizingMaskIntoConstraints = NO;
+        [logoBox addSubview:logoImgView];
+    } else {
+        logoGlyph = [[UILabel alloc] initWithFrame:CGRectZero];
+        logoGlyph.text = @"字";
+        logoGlyph.font = [UIFont systemFontOfSize:round(26.0 * s * 2.0) * 0.5 weight:UIFontWeightSemibold];
+        logoGlyph.textColor = [self primaryTextColor];
+        logoGlyph.translatesAutoresizingMaskIntoConstraints = NO;
+        [logoBox addSubview:logoGlyph];
+    }
 
     UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     titleLbl.text = @"字在";
@@ -1422,7 +1433,7 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
     footLeft.translatesAutoresizingMaskIntoConstraints = NO;
     [_container addSubview:footLeft];
 
-    NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.3.1";
+    NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.4.0";
     UILabel *footVer = [[UILabel alloc] initWithFrame:CGRectZero];
     footVer.text = ver;
     footVer.font = [UIFont monospacedDigitSystemFontOfSize:round(13.8 * s * 2.0) * 0.5 weight:UIFontWeightRegular];
@@ -1436,8 +1447,14 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
         [logoBox.topAnchor constraintEqualToAnchor:_container.topAnchor constant:round(20.0 * s)],
         [logoBox.widthAnchor constraintEqualToConstant:logoSize],
         [logoBox.heightAnchor constraintEqualToConstant:logoSize],
-        [logoGlyph.centerXAnchor constraintEqualToAnchor:logoBox.centerXAnchor],
-        [logoGlyph.centerYAnchor constraintEqualToAnchor:logoBox.centerYAnchor],
+        logoImgView ? [logoImgView.centerXAnchor constraintEqualToAnchor:logoBox.centerXAnchor]
+                    : [logoGlyph.centerXAnchor constraintEqualToAnchor:logoBox.centerXAnchor],
+        logoImgView ? [logoImgView.centerYAnchor constraintEqualToAnchor:logoBox.centerYAnchor]
+                    : [logoGlyph.centerYAnchor constraintEqualToAnchor:logoBox.centerYAnchor],
+        logoImgView ? [logoImgView.widthAnchor constraintEqualToConstant:logoSize]
+                    : [logoBox.widthAnchor constraintEqualToConstant:logoSize],
+        logoImgView ? [logoImgView.heightAnchor constraintEqualToConstant:logoSize]
+                    : [logoBox.heightAnchor constraintEqualToConstant:logoSize],
 
         [titleLbl.leadingAnchor constraintEqualToAnchor:logoBox.trailingAnchor constant:round(14.5 * s)],
         [titleLbl.topAnchor constraintEqualToAnchor:logoBox.topAnchor constant:-1.0],

@@ -288,6 +288,31 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 }
 @end
 
+// Faithfully models real macOS `_IPMDServerClientWrapperModern` -> `IMKInputSession_Modern`:
+//   1. Does NOT expose `-hasMarkedText` (absent from `@protocol IMKTextInput`).
+//   2. `-uniqueClientIdentifierString` executes `NSProcessInfo.processInfo.globallyUniqueString`,
+//      returning a brand-new random string on every single call.
+@interface RealIMKNonceClientProxy : NSObject
+@property(nonatomic, strong) Document *target;
+@property(nonatomic) NSUInteger identifierCalls;
+@end
+
+@implementation RealIMKNonceClientProxy
+- (NSString *)uniqueClientIdentifierString {
+    ++_identifierCalls;
+    return NSProcessInfo.processInfo.globallyUniqueString;
+}
+- (BOOL)respondsToSelector:(SEL)aSelector {
+    if (aSelector == @selector(hasMarkedText)) return NO;
+    if (aSelector == @selector(uniqueClientIdentifierString)) return YES;
+    return [super respondsToSelector:aSelector] || [_target respondsToSelector:aSelector];
+}
+- (id)forwardingTargetForSelector:(SEL)aSelector {
+    if (aSelector == @selector(hasMarkedText) || aSelector == @selector(uniqueClientIdentifierString)) return nil;
+    return _target;
+}
+@end
+
 static void deliver(Session *session, Document *doc) {
     doc.turnMutations = 0;
     assert([session deliverTo:(id<IMKTextInput>)doc]);
@@ -3825,6 +3850,122 @@ static void checkController(Engine *engine) {
         docA.turnMutations = 0;
         assert([ctl handleEvent:keyDownEvent(0, @",", 0, 10.0) client:docA]);
         assert([docA.text isEqual:@"A:你好单独，"]);
+
+        // 3h. Real macOS `IMKInputSession_Modern` ephemeral-nonce regression (`NSProcessInfo.globallyUniqueString`
+        // returning a fresh string on every `-uniqueClientIdentifierString` call, with no `-hasMarkedText`):
+        //   (1) Cold-started `QingInputController` WITHOUT a prior `activateServer:` call composes multi-syllable
+        //       Chinese ("xianzaishurubuliaozhongwen ") cleanly and calibrates once (2 calls total, 0 per key thereafter).
+        //   (2) Line-wrap NBSP ("dan\u00A0du"), mouse candidate click, Secure Input retraction, and foreign-mark
+        //       protection + automatic/manual recovery when the inline mark clears (`{NSNotFound, 0}` vs `{NSNotFound, NSNotFound}`).
+        {
+            Document *imkDoc = [Document new];
+            imkDoc.text = @"";
+            RealIMKNonceClientProxy *imkProxy = [RealIMKNonceClientProxy new];
+            imkProxy.target = imkDoc;
+            id<IMKTextInput> imkClient = (id<IMKTextInput>)imkProxy;
+            QingInputController *imkCtl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                         ranker:(SmartRanker *)[StubRanker new]
+                                                                                       learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                          modes:nil
+                                                                                         client:imkClient];
+            // Cold start directly into `handleEvent:` without `activateServer:` (exact live `launchd` cold-start path):
+            NSString *phrase = @"xianzaishurubuliaozhongwen ";
+            for (NSUInteger i = 0; i < phrase.length; ++i) {
+                NSString *ch = [phrase substringWithRange:NSMakeRange(i, 1)];
+                imkDoc.turnMutations = 0;
+                assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 11.0 + i * 0.02) client:imkClient]);
+            }
+            assert([imkDoc.text isEqual:@"现在输入不了中文"] && !imkDoc.marked.length);
+            assert(imkProxy.identifierCalls == 2); // Calibrated once on Key 1, zero calls on Keys 2..27!
+
+            // Line-wrap NBSP under blur/refocus on real IMK nonce session:
+            for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
+                imkDoc.turnMutations = 0;
+                assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 12.0) client:imkClient]);
+            }
+            [imkCtl setSimulatedFocusedClient:nil];
+            assert(![imkCtl handleEvent:keyDownEvent(0, @" ", 0, 12.1) client:imkClient]);
+            imkDoc.marked = @"dan\u00A0du";
+            [imkCtl setSimulatedFocusedClient:imkClient];
+            imkDoc.turnMutations = 0;
+            assert([imkCtl handleEvent:keyDownEvent(0, @" ", 0, 12.2) client:imkClient]);
+            assert([imkDoc.text isEqual:@"现在输入不了中文单独"] && !imkDoc.marked.length);
+            assert(imkProxy.identifierCalls == 2);
+
+            // Secure Event Input retracts active inline mark cleanly without false target mismatch:
+            for (NSString *ch in @[@"n", @"i"]) {
+                imkDoc.turnMutations = 0;
+                assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 12.3) client:imkClient]);
+            }
+            assert([imkDoc.marked isEqual:@"ni"]);
+            simulatedSecureInput = YES;
+            imkDoc.turnMutations = 0;
+            assert(![imkCtl handleEvent:keyDownEvent(0, @"h", 0, 12.4) client:imkClient]);
+            assert(!imkDoc.marked.length && [imkDoc.text isEqual:@"现在输入不了中文单独"]);
+            simulatedSecureInput = NO;
+
+            // If a web editor ever mutates marked text into a non-matching foreign mark during blur,
+            // it stays protected while present (`len > 0`) or while XPC fails (`{NSNotFound, NSNotFound}`),
+            // and automatically unlocks as soon as the inline session clears (`{NSNotFound, 0}`):
+            for (NSString *ch in @[@"d", @"a", @"n"]) {
+                imkDoc.turnMutations = 0;
+                assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 13.0) client:imkClient]);
+            }
+            [imkCtl setSimulatedFocusedClient:nil];
+            assert(![imkCtl handleEvent:keyDownEvent(0, @" ", 0, 13.1) client:imkClient]);
+            imkDoc.marked = @"other";
+            [imkCtl setSimulatedFocusedClient:imkClient];
+            NSUInteger setBefore = imkDoc.setMarkedCalls;
+            assert(![imkCtl handleEvent:keyDownEvent(0, @" ", 0, 13.2) client:imkClient]);
+            assert([imkDoc.marked isEqual:@"other"] && imkDoc.setMarkedCalls == setBefore);
+
+            // XPC failure (`{NSNotFound, NSNotFound}`) fails safe:
+            imkDoc.marked = @"";
+            imkDoc.unavailableMarkedRange = YES;
+            assert(![imkCtl handleEvent:keyDownEvent(0, @"h", 0, 13.3) client:imkClient]);
+            assert(!imkDoc.marked.length && imkDoc.setMarkedCalls == setBefore);
+
+            // Once XPC succeeds and inline session is genuinely empty (`{NSNotFound, 0}`), typing resumes immediately!
+            imkDoc.unavailableMarkedRange = NO;
+            for (NSString *ch in @[@"h", @"a", @"o", @" "]) {
+                imkDoc.turnMutations = 0;
+                assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 13.4) client:imkClient]);
+            }
+            assert([imkDoc.text isEqual:@"现在输入不了中文单独好"] && !imkDoc.marked.length);
+            assert(imkProxy.identifierCalls == 2);
+
+            // Real `_IMKServerLegacy` wrapper reconnect & spurious `activateServer:` -> `deactivateServer:` race:
+            //   (a) Controller initialized with `imkClient` (`wrapper_1`), then `_IMKServerLegacy` reuses the controller
+            //       with a brand-new `_IPMDServerClientWrapperLegacy` instance `imkClient2` (`!= imkClient`) while
+            //       `IMKInputController.client` stays frozen at `wrapper_1` or `nil`.
+            //   (b) Chrome/WeChat emits `activateServer:` followed 5ms later by `deactivateServer:`, then sends keystrokes
+            //       on `imkClient2` without a second `activateServer:`.
+            [imkCtl setSimulatesServerClientTracking:YES];
+            Document *imkDoc2 = [Document new];
+            imkDoc2.text = @"";
+            RealIMKNonceClientProxy *imkProxy2 = [RealIMKNonceClientProxy new];
+            imkProxy2.target = imkDoc2;
+            id<IMKTextInput> imkClient2 = (id<IMKTextInput>)imkProxy2;
+
+            [imkCtl activateServer:imkClient2];
+            [imkCtl deactivateServer:imkClient2];
+            assert(!imkCtl.session.clientActive);
+
+            // Late ranking arriving while deactivated must be dropped with 0 out-of-band IPC:
+            __block BOOL staleLateRan = NO;
+            imkCtl.session.refreshCandidates(^{ staleLateRan = YES; });
+            assert(!staleLateRan);
+
+            // Typing directly into `imkClient2` after spurious `deactivateServer:` composes from Key 1:
+            NSString *phrase2 = @"zhetaijiqiyeshiyiyang ";
+            for (NSUInteger i = 0; i < phrase2.length; ++i) {
+                NSString *ch = [phrase2 substringWithRange:NSMakeRange(i, 1)];
+                imkDoc2.turnMutations = 0;
+                assert([imkCtl handleEvent:keyDownEvent(0, ch, 0, 14.0 + i * 0.02) client:imkClient2]);
+            }
+            assert([imkDoc2.text isEqual:@"这台机器也是一样"] && !imkDoc2.marked.length);
+            assert(imkProxy2.identifierCalls == 2);
+        }
     }
     QPTestSecureInputHook = NULL;
 }
