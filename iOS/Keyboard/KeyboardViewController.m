@@ -71,6 +71,9 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     NSUUID *_lastDocumentID;
     BOOL _proxyForcedEnglish;
     BOOL _proxyForcedNumbers;
+    BOOL _hardwarePinyinOverride;
+    BOOL _hardwareShiftTapArmed;
+    BOOL _inHardwareKeyDispatch;
     BOOL _isDisappearing;
     NSTimeInterval _memoryWarningCooldownUntil;
     UIView *_actionToast;
@@ -249,7 +252,16 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (_heightConstraint && fabs(_heightConstraint.constant - targetH) > 0.5) {
         _heightConstraint.constant = targetH;
     }
-    CGFloat barH = (H < 220.0) ? 44.0 : 52.0;
+    CGFloat barH = 52.0;
+    if (H < 220.0) {
+        barH = 44.0;
+    } else if (H <= 268.0 && W >= 445.0) {
+        barH = 50.0;
+    } else if (W >= 980.0 && H >= 330.0) {
+        barH = 56.0;
+    } else if (W >= 600.0 && H >= 300.0) {
+        barH = 54.0;
+    }
     _candidateBar.frame = CGRectMake(0, 0, W, barH);
     CGRect bodyFrame = CGRectMake(0, barH, W, MAX(0, H - barH));
     _keyGrid.frame = bodyFrame;
@@ -260,22 +272,54 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 }
 
 - (CGFloat)preferredKeyboardHeight {
-    BOOL compact = (self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact);
-    CGFloat screenW = CGRectGetWidth(self.view.bounds);
+    CGFloat viewW = CGRectGetWidth((self.inputView ?: self.view).bounds);
+    BOOL isPadIdiom = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    CGSize sz = CGSizeZero;
     if (self.view.window.windowScene) {
-        CGSize sz = self.view.window.windowScene.screen.bounds.size;
-        if (!compact) compact = (sz.width > sz.height && MIN(sz.width, sz.height) < 500.0);
-        screenW = MAX(screenW, MIN(sz.width, sz.height));
-    } else if (screenW < 340.0) {
-        CGSize sz = UIScreen.mainScreen.bounds.size;
-        if (!compact) compact = (sz.width > sz.height && MIN(sz.width, sz.height) < 500.0);
-        screenW = MAX(screenW, MIN(sz.width, sz.height));
+        sz = self.view.window.windowScene.screen.bounds.size;
+    } else if (self.view.window && CGRectGetHeight(self.view.window.bounds) >= 440.0) {
+        sz = self.view.window.bounds.size;
+    } else {
+        sz = UIScreen.mainScreen.bounds.size;
     }
+
+    if (isPadIdiom) {
+        if (viewW >= 200.0 && viewW < 600.0) {
+            // iPad Floating Keyboard (~320pt) or narrow Slide Over column: use compact phone proportions.
+            if (viewW < 385.0) return 254.0;
+            return (viewW >= 420.0) ? 276.0 : 264.0;
+        }
+        CGFloat effW = (viewW >= 600.0) ? viewW : MAX(sz.width, 768.0);
+        return (effW >= 980.0) ? 356.0 : 312.0;
+    }
+
+    CGFloat screenH = sz.height;
+    BOOL compact = (self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact) ||
+                   (sz.width > sz.height && MIN(sz.width, sz.height) < 500.0);
     if (compact) return 204.0;
-    // Match native iOS keyboard muscle-memory height across device tiers:
-    // Plus / Pro Max (>= 420pt wide) -> 276pt (~46pt keys); Standard (385-419pt) -> 264pt; Mini/SE -> 256pt.
-    if (screenW >= 420.0) return 276.0;
-    if (screenW < 385.0 && screenW > 200.0) return 256.0;
+
+    CGFloat effW = (viewW >= 200.0) ? viewW : sz.width;
+    // iPhone Duo (foldable phone idiom):
+    // - Unfolded inner landscape (~951 x 669pt): keep total height compact (266pt) so <40% of 669pt height is used.
+    // - Unfolded inner portrait (~669 x 951pt): comfortable 286pt mid-tablet height below horizontal crease.
+    // - Folded outer cover portrait (~466 x 678pt): 256pt preserves 20pt extra viewport on the 678pt cover screen.
+    if (effW >= 800.0 && screenH >= 500.0 && screenH < 760.0) {
+        return 266.0;
+    }
+    if (effW >= 600.0 && effW < 744.0 && screenH >= 760.0) {
+        return 286.0;
+    }
+    if (effW >= 445.0 && effW < 560.0 && screenH >= 500.0 && screenH < 740.0) {
+        return 256.0;
+    }
+    if (effW >= 744.0) {
+        return (effW >= 980.0) ? 356.0 : 312.0;
+    }
+
+    // Standard iPhone tiers: Plus / Pro Max (>= 420pt) -> 276pt; Standard (385-419pt) -> 264pt; Mini/SE -> 256pt.
+    CGFloat portraitW = MAX(effW, MIN(sz.width, sz.height));
+    if (portraitW >= 420.0) return 276.0;
+    if (portraitW < 385.0 && portraitW > 200.0) return 256.0;
     return 264.0;
 }
 
@@ -332,7 +376,8 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)applyLayoutModePreference {
     BOOL wantT9 = (QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key);
-    BOOL activeT9 = wantT9 && !_englishMode;
+    BOOL activeT9 = wantT9 && !_englishMode && !(_hardwarePinyinOverride && _session.raw.length > 0);
+    if (!activeT9 && !wantT9) _hardwarePinyinOverride = NO;
     if (_session.t9Mode != activeT9) {
         if (_session.raw.length) [self commitRawPreedit];
         _session.t9Mode = activeT9;
@@ -1291,7 +1336,13 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     }
 
     _keyGrid.composing = (_session.raw.length > 0);
-    if (!_session.raw.length) [self collapseExpandedCandidates];
+    if (!_session.raw.length) {
+        if (_hardwarePinyinOverride) {
+            _hardwarePinyinOverride = NO;
+            [self applyLayoutModePreference];
+        }
+        [self collapseExpandedCandidates];
+    }
     [self refreshCandidateUI];
     return YES;
 }
@@ -1575,6 +1626,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)keyGrid:(QPKeyGridView *)grid didTapText:(NSString *)text {
     (void)grid;
+    if (!_inHardwareKeyDispatch && _hardwarePinyinOverride && !_session.raw.length) {
+        _hardwarePinyinOverride = NO;
+        [self applyLayoutModePreference];
+    }
     _lastSpaceTime = 0;
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
     if ([self verifyActiveProxyContinuity:proxy] == QPProxyContinuityUnverified) return;
@@ -2067,7 +2122,9 @@ didLongPressCandidate:(nullable Candidate *)candidate
     lbl.layer.masksToBounds = YES;
     [lbl sizeToFit];
     CGFloat w = CGRectGetWidth(lbl.bounds) + 28.0;
-    lbl.frame = CGRectMake((CGRectGetWidth(self.view.bounds) - w) * 0.5, 8.0, w, 28.0);
+    CGFloat hostW = CGRectGetWidth(_contentView.bounds);
+    if (hostW < 40.0) hostW = CGRectGetWidth(self.view.bounds);
+    lbl.frame = CGRectMake((hostW - w) * 0.5, 8.0, w, 28.0);
     [_contentView addSubview:lbl];
     _actionToast = lbl;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -2076,6 +2133,185 @@ didLongPressCandidate:(nullable Candidate *)candidate
                              completion:^(BOOL finished) { (void)finished; [lbl removeFromSuperview]; }];
         }
     });
+}
+
+#pragma mark - External Hardware Keyboard (iPad Magic / Bluetooth Keyboard)
+
+static NSString *QPMappedChineseHardwarePunctuation(unichar c) {
+    switch (c) {
+        case ',': return @"，";
+        case '.': return @"。";
+        case '?': return @"？";
+        case '!': return @"！";
+        case ':': return @"：";
+        case '(': return @"（";
+        case ')': return @"）";
+        case '[': return @"【";
+        case ']': return @"】";
+        case '\\': return @"、";
+        default: return nil;
+    }
+}
+
+- (void)handleHardwareCompositionText:(NSString *)text {
+    if (!_session.raw.length && _session.t9Mode) {
+        _hardwarePinyinOverride = YES;
+        _session.t9Mode = NO;
+    } else if (_session.t9Mode && _session.raw.length > 0 && ![_session.raw hasPrefix:@";"]) {
+        if (![self commitTopCandidateOrRaw]) return;
+        _hardwarePinyinOverride = YES;
+        _session.t9Mode = NO;
+    }
+    _inHardwareKeyDispatch = YES;
+    [self keyGrid:_keyGrid didTapText:text];
+    _inHardwareKeyDispatch = NO;
+    if (!_session.raw.length && _hardwarePinyinOverride) {
+        _hardwarePinyinOverride = NO;
+        [self applyLayoutModePreference];
+    }
+}
+
+- (BOOL)handleHardwareKeyInput:(NSString * _Nullable)characters
+                 modifierFlags:(UIKeyModifierFlags)flags
+                       keyCode:(UIKeyboardHIDUsage)keyCode {
+    BOOL isShiftKey = (keyCode == UIKeyboardHIDUsageKeyboardLeftShift ||
+                       keyCode == UIKeyboardHIDUsageKeyboardRightShift);
+    if (!isShiftKey) {
+        _hardwareShiftTapArmed = NO;
+    }
+    if (flags & (UIKeyModifierCommand | UIKeyModifierControl | UIKeyModifierAlternate)) {
+        if (_session.raw.length) [self commitRawPreedit];
+        return NO;
+    }
+    if (_englishMode) {
+        return NO;
+    }
+
+    NSString *chars = characters ?: @"";
+    unichar c = (chars.length == 1) ? [chars characterAtIndex:0] : 0;
+
+    if (_session.raw.length > 0) {
+        if (keyCode == UIKeyboardHIDUsageKeyboardEscape) {
+            [_session clear];
+            [self deliverSessionToProxy];
+            return YES;
+        }
+        if (keyCode == UIKeyboardHIDUsageKeyboardDeleteOrBackspace) {
+            [self keyGridDidTapBackspace:_keyGrid accelerated:NO];
+            return YES;
+        }
+        if (keyCode == UIKeyboardHIDUsageKeyboardReturnOrEnter ||
+            keyCode == UIKeyboardHIDUsageKeypadEnter || c == '\r' || c == '\n') {
+            [self keyGridDidTapReturn:_keyGrid];
+            if (!_session.raw.length && _hardwarePinyinOverride) {
+                _hardwarePinyinOverride = NO;
+                [self applyLayoutModePreference];
+            }
+            return YES;
+        }
+        if (keyCode == UIKeyboardHIDUsageKeyboardSpacebar || c == ' ') {
+            [self keyGridDidTapSpace:_keyGrid];
+            return YES;
+        }
+        if (!(flags & UIKeyModifierShift) && c >= '1' && c <= '9') {
+            NSArray<Candidate *> *items = [self effectiveCandidates];
+            NSUInteger idx = (NSUInteger)(c - '1');
+            if (idx < items.count) {
+                [self selectCandidate:items[idx] atIndex:idx];
+            }
+            return YES;
+        }
+        if (c == '\'') {
+            [self keyGridDidTapApostrophe:_keyGrid];
+            return YES;
+        }
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+            [self handleHardwareCompositionText:chars];
+            return YES;
+        }
+        NSString *mapped = QPMappedChineseHardwarePunctuation(c);
+        if (mapped) {
+            [self insertDirectPunctuationOrSymbol:mapped];
+            return YES;
+        }
+        return NO;
+    }
+
+    BOOL shiftedOrCaps = ((flags & (UIKeyModifierShift | UIKeyModifierAlphaShift)) != 0);
+    if (!shiftedOrCaps && c >= 'a' && c <= 'z') {
+        [self handleHardwareCompositionText:chars];
+        return YES;
+    }
+    if (!shiftedOrCaps && c == ';') {
+        [self handleHardwareCompositionText:@";"];
+        return YES;
+    }
+    NSString *mapped = QPMappedChineseHardwarePunctuation(c);
+    if (mapped) {
+        _lastSpaceTime = 0;
+        [self verifyContextContinuity];
+        [self insertDirectPunctuationOrSymbol:mapped];
+        return YES;
+    }
+    if (_session.predicting && !isShiftKey) {
+        [_session dismissPrediction];
+        [self refreshCandidateUI];
+    }
+    return NO;
+}
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    NSMutableSet<UIPress *> *unhandled = nil;
+    for (UIPress *press in presses) {
+        UIKey *key = press.key;
+        if (!key) {
+            if (!unhandled) unhandled = [NSMutableSet set];
+            [unhandled addObject:press];
+            continue;
+        }
+        UIKeyboardHIDUsage code = key.keyCode;
+        UIKeyModifierFlags flags = key.modifierFlags;
+        if (code == UIKeyboardHIDUsageKeyboardLeftShift || code == UIKeyboardHIDUsageKeyboardRightShift) {
+            UIKeyModifierFlags nonShift = flags & ~(UIKeyModifierShift);
+            _hardwareShiftTapArmed = (nonShift == 0 && !_proxyForcedEnglish);
+            if (!unhandled) unhandled = [NSMutableSet set];
+            [unhandled addObject:press];
+            continue;
+        }
+        if (![self handleHardwareKeyInput:key.characters modifierFlags:flags keyCode:code]) {
+            if (!unhandled) unhandled = [NSMutableSet set];
+            [unhandled addObject:press];
+        }
+    }
+    if (unhandled.count) {
+        [super pressesBegan:unhandled withEvent:event];
+    }
+}
+
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    for (UIPress *press in presses) {
+        UIKey *key = press.key;
+        if (!key) continue;
+        if ((key.keyCode == UIKeyboardHIDUsageKeyboardLeftShift ||
+             key.keyCode == UIKeyboardHIDUsageKeyboardRightShift) && _hardwareShiftTapArmed) {
+            _hardwareShiftTapArmed = NO;
+            if (_session.raw.length) {
+                [self commitRawPreedit];
+                if (_hardwarePinyinOverride) {
+                    _hardwarePinyinOverride = NO;
+                    [self applyLayoutModePreference];
+                }
+            }
+            [self keyGridDidToggleLanguage:_keyGrid];
+            [self showToast:_englishMode ? @"已切换「英文」" : @"已切换「中文」"];
+        }
+    }
+    [super pressesEnded:presses withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    _hardwareShiftTapArmed = NO;
+    [super pressesCancelled:presses withEvent:event];
 }
 
 @end

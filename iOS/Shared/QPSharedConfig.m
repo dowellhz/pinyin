@@ -13,6 +13,7 @@ static NSString *const kPauseLearning = @"PauseLearning";
 static NSString *const kDisablePredictions = @"DisablePredictions";
 static NSString *const kKeyboardTheme = @"KeyboardTheme";
 static NSString *const kKeyboardLayoutMode = @"KeyboardLayoutMode";
+static NSString *const kT9DockLeft = @"T9DockLeft";
 
 @implementation QPSharedConfig
 
@@ -158,6 +159,15 @@ static BOOL sTestingActive = NO;
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)QPDarwinThemeChangedNotification,
                                          NULL, NULL, true);
+}
+
++ (BOOL)t9DockLeft {
+    return [self.sharedDefaults boolForKey:kT9DockLeft];
+}
+
++ (void)setT9DockLeft:(BOOL)value {
+    if (value == self.t9DockLeft) return;
+    [self.sharedDefaults setBool:value forKey:kT9DockLeft];
 }
 
 + (NSURL *)learnedDatabaseURL {

@@ -231,7 +231,8 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     CGFloat cardW = CGRectGetWidth(_gridCard.bounds);
     CGFloat cardH = CGRectGetHeight(_gridCard.bounds);
     BOOL showSyl = (_syllables.count > 0);
-    CGFloat sylW = showSyl ? MIN(70.0, MAX(58.0, round(cardW * 0.21))) : 0.0;
+    CGFloat maxSylW = (cardW >= 540.0) ? 88.0 : 70.0;
+    CGFloat sylW = showSyl ? MIN(maxSylW, MAX(58.0, round(cardW * 0.21))) : 0.0;
     _syllableScrollView.hidden = !showSyl;
     _syllableDivider.hidden = !showSyl;
     if (showSyl) {
@@ -248,11 +249,11 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     [super layoutSubviews];
     CGFloat W = CGRectGetWidth(self.bounds);
     CGFloat H = CGRectGetHeight(self.bounds);
-    CGFloat sidePad = round(W * 0.014 * 2.0) * 0.5;
+    CGFloat sidePad = round(MIN(16.0, W * 0.014) * 2.0) * 0.5;
     if (sidePad < 5.0) sidePad = 5.0;
     CGFloat bottomPad = 11.5;
     CGFloat bodyH = MAX(60.0, H - bottomPad);
-    CGFloat sideW = round(W * 0.135);
+    CGFloat sideW = (W >= 600.0) ? MIN(96.0, round(W * 0.105)) : round(W * 0.135);
     CGFloat gap = 5.0;
 
     _gridCard.frame = CGRectMake(sidePad, 0, MAX(0, W - 2.0 * sidePad - sideW - gap), bodyH);
@@ -368,7 +369,12 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
             return;
         }
 
-        const NSUInteger maxCols = (_syllables.count > 0) ? 4u : 5u;
+        NSUInteger maxCols = (_syllables.count > 0) ? 4u : 5u;
+        if (W >= 880.0) {
+            maxCols = (_syllables.count > 0) ? 8u : 9u;
+        } else if (W >= 540.0) {
+            maxCols = (_syllables.count > 0) ? 6u : 7u;
+        }
         UIFont *font = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
         UIFont *primaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightMedium];
         CGFloat rowH = 43.0;

@@ -565,7 +565,26 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     if (W < 200.0) W = 393.0;
     CGFloat padX = 16.0;
     CGFloat gap = 12.0;
-    CGFloat cardW = floor((W - padX * 2.0 - gap) * 0.5);
+    CGFloat foldGap = 0.0;
+#if defined(__IPHONE_27_1) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+    if (@available(iOS 27.1, *)) {
+        NSArray<UIViewReservedRegion *> *divs =
+            [self.view reservedRegionsOfKind:[UIViewReservedRegionKind divisionRegionKind]];
+        for (UIViewReservedRegion *r in divs) {
+            if (r.isActive && CGRectGetMidX(r.frame) > W * 0.30 && CGRectGetMidX(r.frame) < W * 0.70) {
+                foldGap = MAX(foldGap, CGRectGetWidth(r.frame) + 16.0);
+            }
+        }
+    }
+#endif
+    BOOL isDuoFoldSheet = (foldGap > 0.0) ||
+                          (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone && W >= 800.0);
+    NSUInteger cols = (!isDuoFoldSheet && W >= 620.0) ? 3u : 2u;
+    if (isDuoFoldSheet && cols == 2u && foldGap < 36.0) foldGap = 36.0;
+    CGFloat effGap = (cols == 2u && foldGap > gap) ? foldGap : gap;
+    CGFloat maxGridW = (cols == 3u) ? MIN(W, 860.0) : (isDuoFoldSheet ? MIN(W, 780.0) : W);
+    CGFloat startX = round((W - maxGridW) * 0.5) + padX;
+    CGFloat cardW = floor((maxGridW - padX * 2.0 - effGap * (CGFloat)(cols - 1u)) / (CGFloat)cols);
     CGFloat previewH = round((cardW - 12.0) * (260.0 / 393.0));
     CGFloat cardH = previewH + 34.0;
 
@@ -592,9 +611,9 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
         [_gridContainer addSubview:card];
         [_cards addObject:card];
 
-        NSUInteger row = i / 2;
-        NSUInteger col = i % 2;
-        CGFloat x = padX + col * (cardW + gap);
+        NSUInteger row = i / cols;
+        NSUInteger col = i % cols;
+        CGFloat x = startX + col * (cardW + effGap);
         CGFloat y = 8.0 + row * (cardH + gap);
         [NSLayoutConstraint activateConstraints:@[
             [card.leadingAnchor constraintEqualToAnchor:_gridContainer.leadingAnchor constant:x],
@@ -764,12 +783,17 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
 - (UIColor *)inputDividerColor { return QPDualColor(0xD4D3CF, 0x383838); }
 - (UIColor *)cardBorderColor { return QPDualColor(0xDAD9D5, 0x2B2B2B); }
 
-- (CGFloat)layoutScale {
+- (CGFloat)effectiveColumnWidth {
     CGFloat w = CGRectGetWidth(self.view.bounds);
     if (w < 200.0 && self.view.window.windowScene) {
         w = CGRectGetWidth(self.view.window.windowScene.screen.bounds);
     }
     if (w < 200.0) w = CGRectGetWidth(UIScreen.mainScreen.bounds);
+    return MIN(w, 640.0);
+}
+
+- (CGFloat)layoutScale {
+    CGFloat w = [self effectiveColumnWidth];
     CGFloat s = MIN(w, 460.0) / 375.0;
     if (s < 0.96) s = 0.96;
     if (s > 1.22) s = 1.22;
@@ -815,17 +839,22 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     UILayoutGuide *content = _scrollView.contentLayoutGuide;
     UILayoutGuide *frame = _scrollView.frameLayoutGuide;
+    NSLayoutConstraint *fillWidth = [_container.widthAnchor constraintEqualToAnchor:frame.widthAnchor];
+    fillWidth.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
         [_scrollView.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [_scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_scrollView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 
+        [content.widthAnchor constraintEqualToAnchor:frame.widthAnchor],
         [_container.topAnchor constraintEqualToAnchor:content.topAnchor],
-        [_container.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
-        [_container.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
         [_container.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
-        [_container.widthAnchor constraintEqualToAnchor:frame.widthAnchor]
+        [_container.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+        [_container.leadingAnchor constraintGreaterThanOrEqualToAnchor:content.leadingAnchor],
+        [_container.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor],
+        [_container.widthAnchor constraintLessThanOrEqualToConstant:640.0],
+        fillWidth
     ]];
 
     [NSNotificationCenter.defaultCenter addObserver:self

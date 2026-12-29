@@ -279,7 +279,8 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     [super layoutSubviews];
     CGFloat W = CGRectGetWidth(self.bounds);
     CGFloat H = CGRectGetHeight(self.bounds);
-    CGFloat sidePad = round(W * 0.014 * 2.0) * 0.5;
+    CGFloat sidePad = (W >= 600.0) ? round(MIN(16.0, W * 0.014) * 2.0) * 0.5
+                                   : round(W * 0.014 * 2.0) * 0.5;
     if (sidePad < 5.0) sidePad = 5.0;
     CGFloat topPad = 6.0;
     CGFloat cardH = MAX(28.0, H - 16.0);

@@ -3429,6 +3429,326 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
             printf("19. iOS 9-Key (T9) layout switcher icon, lattice+8M decoding, syllable filter & 6 T9 themes verified OK\n");
         }
 
+        // TEST 20: iPad Full-Width (Portrait 834pt & Landscape 1366pt), Floating Keyboard (320pt),
+        // Centered 640pt Host App Column, Uncropped Theme Picker, Centered T9 Keypad, and External Hardware Keyboard!
+        {
+            @autoreleasepool {
+                // 1. iPad Host App (HomeViewController) centered 640pt column on 13" iPad Landscape (1366x1024) & Portrait (834x1194)
+                HomeViewController *ipadHome = [HomeViewController new];
+                ipadHome.view.frame = CGRectMake(0, 0, 1366.0, 1024.0);
+                [ipadHome.view setNeedsLayout];
+                [ipadHome.view layoutIfNeeded];
+                UIView *homeCol = [ipadHome valueForKey:@"_container"];
+                assert(homeCol != nil);
+                assert(fabs(CGRectGetWidth(homeCol.frame) - 640.0) <= 1.0);
+                assert(fabs(CGRectGetMidX(homeCol.frame) - 683.0) <= 1.0);
+                {
+                    UIGraphicsImageRendererFormat *hfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    hfmt.scale = 2.0;
+                    hfmt.opaque = YES;
+                    UIGraphicsImageRenderer *hr = [[UIGraphicsImageRenderer alloc] initWithSize:ipadHome.view.bounds.size format:hfmt];
+                    UIImage *himg = [hr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [ipadHome.view.layer renderInContext:rctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(himg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-ipad-home.png"] atomically:YES]);
+                }
+                ipadHome.view.frame = CGRectMake(0, 0, 834.0, 1194.0);
+                [ipadHome.view setNeedsLayout];
+                [ipadHome.view layoutIfNeeded];
+                assert(fabs(CGRectGetWidth(homeCol.frame) - 640.0) <= 1.0);
+                assert(fabs(CGRectGetMidX(homeCol.frame) - 417.0) <= 1.0);
+
+                // 2. iPad Full-Width 26-Key Portrait (834x312) & Landscape (1366x356)
+                CGRect savedHostFrame = hostWindow.frame;
+                CGRect savedVcFrame = vc.view.frame;
+
+                hostWindow.frame = CGRectMake(0, 0, 834.0, 312.0);
+                vc.view.frame = CGRectMake(0, 0, 834.0, 312.0);
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                assert(fabs(CGRectGetHeight(container.bounds) - 312.0) <= 1.0);
+                assert(fabs(CGRectGetHeight(bar.frame) - 54.0) <= 1.0);
+
+                hostWindow.frame = CGRectMake(0, 0, 1366.0, 356.0);
+                vc.view.frame = CGRectMake(0, 0, 1366.0, 356.0);
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                assert(fabs(CGRectGetHeight(container.bounds) - 356.0) <= 1.0);
+                assert(fabs(CGRectGetHeight(bar.frame) - 56.0) <= 1.0);
+                CGRect qRect = keyFrameInGrid(grid, @"key_q");
+                CGRect retRect = keyFrameInGrid(grid, @"key_return");
+                assert(qRect.size.height >= 58.0 && retRect.size.width <= 195.0);
+
+                [proxy reset];
+                typeWord(@"nihaoshijie");
+                tapUIButton(bar, @"cand_expand");
+                assert(!exp.hidden);
+                UIView *expSidebar = [exp valueForKey:@"_sidebar"];
+                assert(expSidebar && CGRectGetWidth(expSidebar.frame) <= 98.0);
+                tapUIButton(bar, @"cand_expand");
+                assert(exp.hidden);
+                {
+                    UIGraphicsImageRendererFormat *kfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    kfmt.scale = 2.0;
+                    kfmt.opaque = YES;
+                    UIGraphicsImageRenderer *kr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:kfmt];
+                    UIImage *kimg = [kr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(kimg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-ipad-26-landscape.png"] atomically:YES]);
+                }
+                tapGridKey(grid, @"key_space");
+                assert([proxy.storage isEqualToString:@"你好世界"]);
+
+                // 3. iPad In-Keyboard Theme Picker centered & aspect-preserved (zero vertical thumbnail cropping!)
+                tapUIButton(bar, @"cand_theme");
+                UIView *ipadPicker = findByID(container, @"kbd_theme_picker");
+                assert(ipadPicker && !ipadPicker.hidden);
+                UIView *firstThemeCell = findByID(ipadPicker, @"in_kbd_theme_default");
+                assert(firstThemeCell != nil);
+                CGFloat cellAspect = CGRectGetWidth(firstThemeCell.frame) / MAX(1.0, CGRectGetHeight(firstThemeCell.frame));
+                assert(cellAspect < 1.65 && CGRectGetMinX(firstThemeCell.frame) > 250.0);
+                {
+                    UIGraphicsImageRendererFormat *pfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    pfmt.scale = 2.0;
+                    pfmt.opaque = YES;
+                    UIGraphicsImageRenderer *pr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:pfmt];
+                    UIImage *pimg = [pr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(pimg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-ipad-theme-picker.png"] atomically:YES]);
+                }
+                tapUIButton(bar, @"cand_theme");
+                assert(findByID(container, @"kbd_theme_picker") == nil);
+
+                // 4. iPad Full-Width 9-Key (T9) Landscape: centered 540pt ergonomic keypad + blank gutter rejection
+                tapUIButton(bar, @"cand_layout");
+                pumpRunLoop(0.02);
+                assert(grid.t9Layout == YES);
+                CGRect t9Key2 = keyFrameInGrid(grid, @"key_t9_2");
+                assert(t9Key2.size.width <= 145.0 && (t9Key2.size.width / MAX(1.0, t9Key2.size.height)) < 2.2);
+                assert(CGRectGetMinX(t9Key2) > 400.0);
+                assert([grid keyIndexAtPoint:CGPointMake(40.0, CGRectGetMidY(t9Key2))] == NSNotFound);
+                assert([grid keyIndexAtPoint:CGPointMake(1320.0, CGRectGetMidY(t9Key2))] == NSNotFound);
+
+                [proxy reset];
+                for (NSUInteger i = 0; i < 11; ++i) {
+                    NSString *d = [@"64426744543" substringWithRange:NSMakeRange(i, 1)];
+                    tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                }
+                pumpRunLoop(0.05);
+                {
+                    UIGraphicsImageRendererFormat *tfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    tfmt.scale = 2.0;
+                    tfmt.opaque = YES;
+                    UIGraphicsImageRenderer *tr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:tfmt];
+                    UIImage *timg = [tr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(timg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-ipad-t9-landscape.png"] atomically:YES]);
+                }
+                tapGridKey(grid, @"key_space");
+                assert([proxy.storage isEqualToString:@"你好世界"]);
+
+                // 5. iPad External Hardware Keyboard: composes 26-key Pinyin even while software layout is 9-Key,
+                // supports Space commit, Digit 1..9 pick, Escape clear, Return raw commit, Chinese punctuation, and restores T9!
+                [proxy reset];
+                NSString *hwSeq = @"nihaoshijie";
+                for (NSUInteger i = 0; i < hwSeq.length; ++i) {
+                    NSString *ch = [hwSeq substringWithRange:NSMakeRange(i, 1)];
+                    BOOL handled = [vc handleHardwareKeyInput:ch modifierFlags:0 keyCode:(UIKeyboardHIDUsage)0];
+                    assert(handled);
+                }
+                pumpRunLoop(0.05);
+                assert([proxy.markedSubstring isEqualToString:@"ni hao shi jie"]);
+                assert([vc handleHardwareKeyInput:@" " modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardSpacebar]);
+                assert([proxy.storage isEqualToString:@"你好世界"] && proxy.markedRange.location == NSNotFound);
+                // Software T9 immediately works right after hardware commit!
+                Session *hwSess = [vc valueForKey:@"_session"];
+                assert(hwSess.t9Mode == YES);
+                for (NSUInteger i = 0; i < 5; ++i) {
+                    NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
+                    tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                }
+                pumpRunLoop(0.05);
+                tapGridKey(grid, @"key_space");
+                assert([proxy.storage isEqualToString:@"你好世界你好"]);
+
+                // Digit '2' selects 2nd candidate; Escape clears composition; Return commits raw ASCII; ',' -> '，'
+                [proxy reset];
+                for (NSUInteger i = 0; i < 3; ++i) {
+                    [vc handleHardwareKeyInput:[@"shi" substringWithRange:NSMakeRange(i, 1)]
+                                 modifierFlags:0
+                                       keyCode:(UIKeyboardHIDUsage)0];
+                }
+                NSString *secondCand = [(UIButton *)findByID(bar, @"cand_1") titleForState:UIControlStateNormal];
+                assert(secondCand.length > 0);
+                assert([vc handleHardwareKeyInput:@"2" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboard2]);
+                assert([proxy.storage isEqualToString:secondCand]);
+
+                [vc handleHardwareKeyInput:@"n" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardN];
+                [vc handleHardwareKeyInput:@"i" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardI];
+                assert(proxy.markedRange.location != NSNotFound);
+                assert([vc handleHardwareKeyInput:@"" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardEscape]);
+                assert(proxy.markedRange.location == NSNotFound && [proxy.storage isEqualToString:secondCand]);
+
+                [vc handleHardwareKeyInput:@"o" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardO];
+                [vc handleHardwareKeyInput:@"k" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardK];
+                assert([vc handleHardwareKeyInput:@"\r" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardReturnOrEnter]);
+                assert([vc handleHardwareKeyInput:@"," modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardComma]);
+                assert([proxy.storage isEqualToString:[secondCand stringByAppendingString:@"ok，"]]);
+
+                // Switch back to 26-key & restore window bounds
+                tapUIButton(bar, @"cand_layout");
+                pumpRunLoop(0.02);
+                assert(!grid.t9Layout);
+                hostWindow.frame = savedHostFrame;
+                vc.view.frame = savedVcFrame;
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                [proxy reset];
+            }
+            printf("20. iPad full-width 26-key/T9, centered 640pt host column, uncropped theme picker & hardware keyboard verified OK\n");
+        }
+
+        // TEST 21: iPhone Duo (iPhone19,4) Foldable Suite — Folded Cover (466x678 & 678x466),
+        // Unfolded Inner Landscape (951x669) Split-Crease 5|5 26-Key + Dual Spacebars + UIViewReservedRegion Crease Clearance,
+        // One-Hand Right/Left Docked T9 ('key_t9_dock'), Split Theme Picker, and Unfolded Inner Portrait (669x951)!
+        {
+            @autoreleasepool {
+                CGRect savedHostFrame = hostWindow.frame;
+                CGRect savedVcFrame = vc.view.frame;
+
+                // 1. Folded Cover Portrait (466 x 678pt -> 256pt keyboard height, barH = 50pt)
+                hostWindow.frame = CGRectMake(0, 0, 466.0, 678.0);
+                vc.view.frame = CGRectMake(0, 678.0 - 256.0, 466.0, 256.0);
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                assert(fabs(CGRectGetHeight(container.bounds) - 256.0) <= 1.0);
+                assert(fabs(CGRectGetHeight(bar.frame) - 50.0) <= 1.0);
+                [proxy reset];
+                typeWord(@"nihao");
+                tapGridKey(grid, @"key_space");
+                assert([proxy.storage isEqualToString:@"你好"]);
+
+                // 2. Folded Cover Landscape (678 x 466pt -> 204pt compact keyboard height)
+                hostWindow.frame = CGRectMake(0, 0, 678.0, 466.0);
+                vc.view.frame = CGRectMake(0, 466.0 - 204.0, 678.0, 204.0);
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                assert(fabs(CGRectGetHeight(container.bounds) - 204.0) <= 1.0);
+
+                // 3. Unfolded Inner Portrait (669 x 951pt -> 286pt mid-tablet keyboard height below horizontal crease)
+                hostWindow.frame = CGRectMake(0, 0, 669.0, 951.0);
+                vc.view.frame = CGRectMake(0, 951.0 - 286.0, 669.0, 286.0);
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                assert(fabs(CGRectGetHeight(container.bounds) - 286.0) <= 1.0);
+
+                // 4. Unfolded Inner Landscape (951 x 669pt -> 266pt keyboard height, Split-Crease 5|5 26-Key + Dual Spacebars)
+                hostWindow.frame = CGRectMake(0, 0, 951.0, 669.0);
+                vc.view.frame = CGRectMake(0, 669.0 - 266.0, 951.0, 266.0);
+                grid.simulatedFoldRegion = CGRectMake(457.5, 0.0, 36.0, 216.0);
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                assert(fabs(CGRectGetHeight(container.bounds) - 266.0) <= 1.0);
+                assert(fabs(CGRectGetHeight(bar.frame) - 50.0) <= 1.0);
+
+                // Verify T (left cluster end) and Y (right cluster start), G and H, V and B, and Left/Right Spacebars
+                // NEVER overlap the central 36pt hinge fold region [457.5 .. 493.5]!
+                CGRect tRect = keyFrameInGrid(grid, @"key_t");
+                CGRect yRect = keyFrameInGrid(grid, @"key_y");
+                CGRect gRect = keyFrameInGrid(grid, @"key_g");
+                CGRect hRect = keyFrameInGrid(grid, @"key_h");
+                CGRect vRect = keyFrameInGrid(grid, @"key_v");
+                CGRect bRect = keyFrameInGrid(grid, @"key_b");
+                CGRect spLeft = keyFrameInGrid(grid, @"key_space");
+                CGRect spRight = keyFrameInGrid(grid, @"key_space_right");
+                assert(CGRectGetMaxX(tRect) <= 457.5 && CGRectGetMinX(yRect) >= 493.5);
+                assert(CGRectGetMaxX(gRect) <= 457.5 && CGRectGetMinX(hRect) >= 493.5);
+                assert(CGRectGetMaxX(vRect) <= 457.5 && CGRectGetMinX(bRect) >= 493.5);
+                assert(CGRectGetMaxX(spLeft) <= 457.5 && CGRectGetMinX(spRight) >= 493.5);
+                // Touch directly on the central fold crease returns NSNotFound (zero accidental key triggers!)
+                assert([grid keyIndexAtPoint:CGPointMake(475.5, CGRectGetMidY(tRect))] == NSNotFound);
+
+                // Verify full sentence typing across Left & Right split clusters AND both Left & Right thumb Spacebars!
+                [proxy reset];
+                typeWord(@"nihao");
+                tapGridKey(grid, @"key_space"); // left thumb spacebar
+                typeWord(@"shijie");
+                {
+                    UIGraphicsImageRendererFormat *dfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    dfmt.scale = 3.0;
+                    dfmt.opaque = YES;
+                    UIGraphicsImageRenderer *dr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:dfmt];
+                    UIImage *dimg = [dr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(dimg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-duo-split-26.png"] atomically:YES]);
+                }
+                tapGridKey(grid, @"key_space_right"); // right thumb spacebar!
+                assert([proxy.storage isEqualToString:@"你好世界"]);
+
+                // Verify Duo Theme Picker splits 2x2 Left | fold gutter | 2x2 Right without crossing center crease!
+                tapUIButton(bar, @"cand_theme");
+                UIView *duoPicker = findByID(container, @"kbd_theme_picker");
+                assert(duoPicker && !duoPicker.hidden);
+                UIView *col1Card = findByID(duoPicker, @"in_kbd_theme_Typewriter"); // col 1 (index 1)
+                UIView *col2Card = findByID(duoPicker, @"in_kbd_theme_Mechanical"); // col 2 (index 2)
+                assert(col1Card && col2Card);
+                assert(CGRectGetMaxX(col1Card.frame) < 475.5 && CGRectGetMinX(col2Card.frame) > 475.5);
+                tapUIButton(bar, @"cand_theme");
+
+                // 5. Unfolded Inner Landscape T9 One-Hand Thumb Dock (Right dock -> flip to Left dock -> flip back)
+                QPSharedConfig.t9DockLeft = NO;
+                tapUIButton(bar, @"cand_layout");
+                pumpRunLoop(0.02);
+                assert(grid.t9Layout == YES);
+                UIButton *dockBtn = (UIButton *)findByID(grid, @"key_t9_dock");
+                assert(dockBtn && !dockBtn.hidden);
+                // Right-hand dock: entire T9 pad sits cleanly to the right of the fold crease (x > 493.5)!
+                CGRect rDockApos = keyFrameInGrid(grid, @"key_page_123");
+                assert(CGRectGetMinX(rDockApos) >= 493.5);
+                {
+                    UIGraphicsImageRendererFormat *tfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    tfmt.scale = 3.0;
+                    tfmt.opaque = YES;
+                    UIGraphicsImageRenderer *tr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:tfmt];
+                    UIImage *timg = [tr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(timg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-duo-docked-t9.png"] atomically:YES]);
+                }
+
+                // Flip to Left-hand dock via 1-tap 'key_t9_dock' button: entire T9 pad moves to left half (maxX <= 457.5)!
+                fireControlEvent(dockBtn, UIControlEventTouchUpInside);
+                pumpRunLoop(0.02);
+                assert(QPSharedConfig.t9DockLeft == YES);
+                CGRect lDockDel = keyFrameInGrid(grid, @"key_backspace");
+                assert(CGRectGetMaxX(lDockDel) <= 457.5);
+                [proxy reset];
+                for (NSUInteger i = 0; i < 5; ++i) {
+                    NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
+                    tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                }
+                tapGridKey(grid, @"key_space");
+                assert([proxy.storage isEqualToString:@"你好"]);
+
+                // Restore defaults & geometry
+                QPSharedConfig.t9DockLeft = NO;
+                grid.simulatedFoldRegion = CGRectZero;
+                tapUIButton(bar, @"cand_layout");
+                pumpRunLoop(0.02);
+                assert(!grid.t9Layout);
+                hostWindow.frame = savedHostFrame;
+                vc.view.frame = savedVcFrame;
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                [proxy reset];
+            }
+            printf("21. iPhone Duo folded cover (466x678), unfolded split-crease 26-key (951x669) & one-hand docked T9 verified OK\n");
+        }
+
         [vc didReceiveMemoryWarning];
         [ranker shutdown];
 #ifdef QINGPIN_TESTING

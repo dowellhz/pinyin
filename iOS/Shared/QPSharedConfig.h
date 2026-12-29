@@ -22,6 +22,7 @@ typedef NS_ENUM(NSInteger, QPKeyboardLayoutMode) {
 @property(class, nonatomic) BOOL predictionsEnabled;
 @property(class, nonatomic, copy) NSString *themeIdentifier;
 @property(class, nonatomic) QPKeyboardLayoutMode keyboardLayoutMode;
+@property(class, nonatomic) BOOL t9DockLeft;
 
 + (nullable LearnedWords *)openLearnedStore;
 + (nullable NSURL *)learnedDatabaseURL;
