@@ -49,6 +49,26 @@ static NSString *namePriorities(NSArray<NSString *> *parts, NSUInteger index) {
     return priority;
 }
 
+static dispatch_source_t createOneShotMainTimer(NSTimeInterval timeout, dispatch_block_t handler) {
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!timer) return nil;
+    int64_t delayNs = (int64_t)(timeout * (double)NSEC_PER_SEC);
+    uint64_t leewayNs = delayNs > (int64_t)(200 * NSEC_PER_MSEC) ? 50 * NSEC_PER_MSEC : 2 * NSEC_PER_MSEC;
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, delayNs), DISPATCH_TIME_FOREVER, leewayNs);
+    dispatch_source_set_event_handler(timer, handler);
+    dispatch_resume(timer);
+    return timer;
+}
+
+static BOOL isPureChineseString(NSString *text) {
+    if (!text.length) return NO;
+    for (NSUInteger i = 0; i < text.length; ++i) {
+        unichar c = [text characterAtIndex:i];
+        if (c < 0x4e00 || c > 0x9fff) return NO;
+    }
+    return YES;
+}
+
 enum { SessionRetiredClients = 8 };
 
 @implementation Session {
@@ -175,20 +195,13 @@ enum { SessionRetiredClients = 8 };
     [self cancelUnresolvedMarkTimer];
     NSTimeInterval timeout = _contextIdleTimeout > 0 ? _contextIdleTimeout : 15.0;
     uint64_t stamp = _unresolvedMarkStamp;
-    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    if (!timer) return;
-    _unresolvedMarkTimer = timer;
-    int64_t delayNs = (int64_t)(timeout * (double)NSEC_PER_SEC);
-    uint64_t leewayNs = delayNs > (int64_t)(200 * NSEC_PER_MSEC) ? 50 * NSEC_PER_MSEC : 2 * NSEC_PER_MSEC;
-    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, delayNs), DISPATCH_TIME_FOREVER, leewayNs);
     __weak Session *weakSelf = self;
-    dispatch_source_set_event_handler(timer, ^{
+    _unresolvedMarkTimer = createOneShotMainTimer(timeout, ^{
         Session *s = weakSelf;
         if (s && s->_unresolvedMarkStamp == stamp) {
             [s clearUnresolvedMark];
         }
     });
-    dispatch_resume(timer);
 }
 - (BOOL)expireUnresolvedMarkIfNeeded {
     if (!_unresolvedMarkClient && !_unresolvedMarkText) return NO;
@@ -267,21 +280,14 @@ enum { SessionRetiredClients = 8 };
     [self cancelContextTimer];
     NSTimeInterval timeout = _contextIdleTimeout > 0 ? _contextIdleTimeout : 15.0;
     uint64_t stamp = _contextStamp;
-    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    if (!timer) return;
-    _contextTimer = timer;
-    int64_t delayNs = (int64_t)(timeout * (double)NSEC_PER_SEC);
-    uint64_t leewayNs = delayNs > (int64_t)(200 * NSEC_PER_MSEC) ? 50 * NSEC_PER_MSEC : 2 * NSEC_PER_MSEC;
-    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, delayNs), DISPATCH_TIME_FOREVER, leewayNs);
     __weak Session *weakSelf = self;
-    dispatch_source_set_event_handler(timer, ^{
+    _contextTimer = createOneShotMainTimer(timeout, ^{
         Session *s = weakSelf;
         if (s && s->_contextStamp == stamp) {
             [s clearUnresolvedMark];
             [s purgeIdleState];
         }
     });
-    dispatch_resume(timer);
 }
 
 - (void)purgeIdleState {
@@ -338,11 +344,7 @@ enum { SessionRetiredClients = 8 };
 }
 
 static NSString *appendingOutput(NSString *context, NSString *text) {
-    if (!text.length) return nil;
-    for (NSUInteger i=0; i<text.length; ++i) {
-        unichar c=[text characterAtIndex:i];
-        if (c<0x4e00 || c>0x9fff) return nil;
-    }
+    if (!isPureChineseString(text)) return nil;
     NSString *combined=[context stringByAppendingString:text];
     return combined.length>64 ? [combined substringFromIndex:combined.length-64] : combined;
 }
@@ -368,12 +370,16 @@ static BOOL containsChineseText(NSString *text) {
     [self scheduleContextExpiry];
 }
 
-- (void)breakPhrase {
-    _chosenKey = nil;
-    _chosenWord = nil;
+- (void)clearPhraseJoinChain {
     _recent = nil;
     _continued = NO;
     _nextLocation = NSNotFound;
+}
+
+- (void)breakPhrase {
+    _chosenKey = nil;
+    _chosenWord = nil;
+    [self clearPhraseJoinChain];
     if (_pendingChoices.count) _pendingJoinBroken = YES;
 }
 
@@ -482,15 +488,11 @@ static BOOL containsChineseText(NSString *text) {
     NSUInteger currentEpoch = _learning.epoch;
     for (NSDictionary *entry in staged) {
         if ([entry[@"epoch"] unsignedIntegerValue] != currentEpoch) {
-            _recent = nil;
-            _continued = NO;
-            _nextLocation = NSNotFound;
+            [self clearPhraseJoinChain];
             continue;
         }
         if ([entry[@"resetRecent"] boolValue]) {
-            _recent = nil;
-            _continued = NO;
-            _nextLocation = NSNotFound;
+            [self clearPhraseJoinChain];
         }
         [self recordChoiceKey:entry[@"key"]
                          word:entry[@"word"]
@@ -499,9 +501,7 @@ static BOOL containsChineseText(NSString *text) {
                  allowPredict:NO];
     }
     if (brokenAfter) {
-        _recent = nil;
-        _continued = NO;
-        _nextLocation = NSNotFound;
+        [self clearPhraseJoinChain];
     }
 }
 
@@ -651,17 +651,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 }
 #endif
 
-- (void)restoreRaw:(NSString *)raw {
-    if (raw.length) {
-#if TARGET_OS_IOS
-        _t9FilterSyllable = nil;
-#endif
-        [self update:[raw copy]];
-        return;
-    }
-    [self cancelRanking];
-    [self endCharacterMode];
-    _rankState = nil;
+- (void)resetCompositionBuffers {
     _shortcut = NO;
     _afterDigit = NO;
     _tip = NO;
@@ -676,23 +666,26 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     _selection = 0;
 }
 
+- (void)restoreRaw:(NSString *)raw {
+    if (raw.length) {
+#if TARGET_OS_IOS
+        _t9FilterSyllable = nil;
+#endif
+        [self update:[raw copy]];
+        return;
+    }
+    [self cancelRanking];
+    [self endCharacterMode];
+    _rankState = nil;
+    [self resetCompositionBuffers];
+}
+
 - (void)clear {
     [self resetContext];
-    _shortcut=NO;
     [self endCharacterMode];
     [self discardPendingChoices];
     [self breakPhrase];
-    _afterDigit = NO;
-    _tip = NO;
-#if TARGET_OS_IOS
-    _t9FilterSyllable = nil;
-    _t9Syllables = @[];
-#endif
-    _raw = @"";
-    _items = @[];
-    _commit = nil;
-    _expanded = NO;
-    _selection = 0;
+    [self resetCompositionBuffers];
 }
 - (NSInteger)pageStart { NSInteger size = _expanded ? GridSize : PageSize; return _selection / size * size; }
 
@@ -866,11 +859,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         index<0 || index>=(NSInteger)_items.count) return NO;
     Candidate *c=_items[index];
     if (c.consumed!=_raw.length || c.text.length>6 || ![_raw isEqual:_raw.lowercaseString]) return NO;
-    for (NSUInteger i=0;i<c.text.length;i++) {
-        unichar ch=[c.text characterAtIndex:i];
-        if (ch<0x4e00 || ch>0x9fff) return NO;
-    }
-    return YES;
+    return isPureChineseString(c.text);
 }
 - (BOOL)manage:(NSInteger)index action:(WordPreference)action {
     if (![self canManage:index] ||

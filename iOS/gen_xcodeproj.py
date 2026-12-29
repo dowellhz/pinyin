@@ -37,6 +37,7 @@ def generate(ios_dir: Path) -> None:
         ("Keyboard/QPKeyGridView.m", "sourcecode.c.objc"),
         ("Keyboard/QPCandidateBarView.m", "sourcecode.c.objc"),
         ("Keyboard/QPExpandedCandidatesView.m", "sourcecode.c.objc"),
+        ("Keyboard/QPThemePickerView.m", "sourcecode.c.objc"),
         ("Keyboard/KeyboardViewController.m", "sourcecode.c.objc"),
     ]
 

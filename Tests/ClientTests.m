@@ -1,25 +1,9 @@
-#import "Client.h"
-#import "InputModes.h"
+#import "Controller.h"
 #import "Layout.h"
 #import <Carbon/Carbon.h>
 
-extern BOOL (*QPTestSecureInputHook)(void);
 static BOOL simulatedSecureInput = NO;
 static BOOL readSimulatedSecureInput(void) { return simulatedSecureInput; }
-
-@interface QingInputController : IMKInputController
-@property(nonatomic, readonly) Session *session;
-@property(nonatomic, readonly) BOOL candidatesVisible;
-@property(nonatomic, readonly, copy) void (^candidateClickHandler)(NSInteger index);
-- (void)setSimulatedFocusedClient:(id<IMKTextInput>)client;
-- (void)recoverBlockedInput:(id)sender;
-- (NSMenu *)menu;
-- (instancetype)initForTestingWithEngine:(Engine *)testEngine
-                                  ranker:(SmartRanker *)testRanker
-                                learning:(LearnedWords *)testLearning
-                                   modes:(InputModes *)testModes
-                                  client:(id<IMKTextInput>)testClient;
-@end
 
 typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
     QueryActionNone = 0,

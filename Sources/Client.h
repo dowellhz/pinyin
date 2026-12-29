@@ -1,6 +1,12 @@
 #import <InputMethodKit/InputMethodKit.h>
 #import "Session.h"
 
+#ifdef QINGPIN_TESTING
+extern BOOL (*QPTestSecureInputHook)(void);
+#endif
+
+BOOL QPIsSecureInputActive(void);
+
 typedef NS_ENUM(NSUInteger, QPMarkReconcileState) {
     QPMarkReconcileIntact = 0,
     QPMarkReconcileGone,
@@ -8,22 +14,21 @@ typedef NS_ENUM(NSUInteger, QPMarkReconcileState) {
     QPMarkReconcileAborted
 };
 
+typedef struct {
+    QPMarkReconcileState state;
+    BOOL orphanHostMark;
+    BOOL foreignHostMark;
+    BOOL unverifiedHostMark;
+    NSRange foreignMarkRange;
+} QPMarkReconcileResult;
+
 // The client owns its document. Only touch the current marked range.
 @interface Session (Client)
 - (BOOL)clearIfSecure:(BOOL)secure inClient:(id<IMKTextInput>)client;
-- (QPMarkReconcileState)reconcileDeferredMarkInClient:(id<IMKTextInput>)client hasOrphanHostMark:(BOOL *)outOrphanMark;
-- (QPMarkReconcileState)reconcileDeferredMarkInClient:(id<IMKTextInput>)client
-                                    hasOrphanHostMark:(BOOL *)outOrphanMark
-                                   hasForeignHostMark:(BOOL *)outForeignMark
-                                     foreignMarkRange:(NSRange *)outForeignRange
-                                      foreignClientID:(NSString **)outForeignClientID
-                                hasUnverifiedHostMark:(BOOL *)outUnverifiedMark;
-- (QPMarkReconcileState)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client
-                                      hasOrphanHostMark:(BOOL *)outOrphanMark
-                                     hasForeignHostMark:(BOOL *)outForeignMark
-                                       foreignMarkRange:(NSRange *)outForeignRange
-                                        foreignClientID:(NSString **)outForeignClientID
-                                  hasUnverifiedHostMark:(BOOL *)outUnverifiedMark;
+- (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client
+                                       foreignClientID:(NSString **)outForeignClientID;
+- (QPMarkReconcileResult)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client
+                                         foreignClientID:(NSString **)outForeignClientID;
 - (QPMarkReconcileState)inspectForeignHostMarkInClient:(id<IMKTextInput>)client
                                              lastRange:(NSRange *)ioRange
                                   lastClientIdentifier:(NSString **)ioClientID;

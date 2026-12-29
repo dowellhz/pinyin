@@ -10,7 +10,7 @@
    - 词库解码（`Engine.{h,m}`、`ShortWords.h`、`ShortEdits.h`）、8M 原生推理与候选重排（`SmartRanker.{h,mm}`、`NativeRanker.hpp`、`CandidateTree.hpp`、`ReadingSearch.hpp`、`Variant*.hpp`）、英文与混输（`English.{h,m}`）、个人词频学习（`Learning.{h,m}`）、快捷短语（`QuickText.{h,m}`）及输入状态机（`Session.{h,m}`）由 **macOS 与 iOS 共同复用**。
    - 核心层仅允许依赖系统底层原生库（`Foundation`、`Accelerate`、`CommonCrypto`、`sqlite3` 及 C11 / C++17 标准库），**严禁引入任何第三方运行时框架或包管理器依赖**（如 CocoaPods、外部推理动态库等）。
 2. **平台前端严格隔离**
-   - **macOS 前端**：`main.m`、`Client.{h,m}`、`Panel.{h,m}`、`Layout.{h,m}`、`InputModes.{h,m}`、`Install.{h,m}`、`Registration.{h,m}` 负责 `InputMethodKit`、`AppKit` 与安装注册逻辑。
+   - **macOS 前端**：`main.m`、`Controller.{h,m}`、`Client.{h,m}`、`Panel.{h,m}`、`Layout.{h,m}`、`InputModes.{h,m}`、`Install.{h,m}`、`Registration.{h,m}` 负责 `InputMethodKit`、`AppKit` 与安装注册逻辑。
    - **iOS 前端（`iOS/`）**：宿主应用与 `UIInputViewController` 键盘扩展只负责 `UIKit` 触控交互、候选栏渲染、App Group 配置同步与系统引导，不复制底层查词或模型推理逻辑。
    - 共享文件中确需区分平台特性时，统一使用 `#include <TargetConditionals.h>` 并以 `#if TARGET_OS_OSX` / `#if TARGET_OS_IOS` 最小化包裹，确保两套平台改动互不破坏。
 
