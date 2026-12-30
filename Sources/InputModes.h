@@ -1,12 +1,22 @@
 #import <Cocoa/Cocoa.h>
 
+typedef NS_OPTIONS(NSUInteger, QPPagingKeys) {
+    QPPageOriginal = 0,
+    QPPageCommaPeriod = 1 << 0,
+    QPPageBrackets = 1 << 1,
+    QPPageArrows = 1 << 2,
+    QPPageTab = 1 << 3,
+    QPPageSogou = QPPageCommaPeriod | QPPageBrackets | QPPageArrows
+};
+
 static inline BOOL QPIsTerminal(NSString *identifier) {
     return [identifier isEqual:@"com.apple.Terminal"] || [identifier isEqual:@"com.googlecode.iterm2"] ||
            [identifier isEqual:@"dev.warp.Warp-Stable"] || [identifier isEqual:@"com.mitchellh.ghostty"];
 }
 
-// Language preferences belong to QingPin and are shared across input sessions.
+// Preferences are shared across input sessions.
 @interface InputModes : NSObject
+@property(nonatomic) QPPagingKeys pagingKeys;
 @property(nonatomic) BOOL remember;
 @property(nonatomic) BOOL tapEnabled;
 @property(nonatomic) BOOL useEnglish;

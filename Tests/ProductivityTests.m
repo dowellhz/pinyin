@@ -57,6 +57,11 @@ static void checkModes(void) {
     NSString *name=NSUUID.UUID.UUIDString;
     NSUserDefaults *prefs=[[NSUserDefaults alloc] initWithSuiteName:name];
     InputModes *m=[[InputModes alloc] initWithDefaults:prefs];
+    assert(m.pagingKeys == QPPageSogou && !(m.pagingKeys & QPPageTab));
+    m.pagingKeys = QPPageOriginal;
+    assert([[InputModes alloc] initWithDefaults:prefs].pagingKeys == QPPageOriginal);
+    m.pagingKeys = QPPageArrows | QPPageTab;
+    assert([[InputModes alloc] initWithDefaults:prefs].pagingKeys == (QPPageArrows | QPPageTab));
     assert(!m.remember && m.tapEnabled);
     [m enter:@"com.apple.Terminal"];
     assert(!m.useEnglish);
@@ -83,6 +88,81 @@ static void checkModes(void) {
     assert(![again shouldRestore:@"com.apple.Terminal" current:@"com.apple.keylayout.ABC" secure:NO]);
     [prefs removePersistentDomainForName:name];
 }
+@interface LimitedEngine : Engine
+@property(nonatomic) NSUInteger limit;
+@end
+@implementation LimitedEngine
+- (NSArray<Candidate *> *)lookup:(NSString *)input {
+    NSArray *items = [super lookup:input];
+    return [items subarrayWithRange:NSMakeRange(0, MIN(items.count, _limit))];
+}
+@end
+
+static void checkPaging(NSString *path) {
+    LimitedEngine *engine = [[LimitedEngine alloc] initWithPath:path];
+    engine.limit = GridSize + 1;
+    Session *s = [[Session alloc] initWithEngine:engine];
+    s.pagingKeys = QPPageSogou;
+    type(s, @"shi");
+    assert(s.items.count == GridSize + 1);
+    NSString *tenth = s.items[9].text;
+    assert([s key:kVK_DownArrow characters:@"" flags:NSEventModifierFlagFunction | NSEventModifierFlagNumericPad]);
+    assert(s.expanded && s.selection == PageSize && !s.commit);
+    type(s, @"2");
+    assert([s.commit isEqual:tenth]);
+
+    type(s, @"shi,");
+    assert(!s.selection && !s.commit);
+    type(s, @".");
+    assert(s.pageStart == PageSize && !s.expanded);
+    type(s, @"]");
+    assert(s.pageStart == 2 * PageSize);
+    type(s, @"[");
+    assert(s.pageStart == PageSize);
+    type(s, @",");
+    assert(!s.selection && !s.commit);
+    type(s, @"=.");
+    assert(s.selection == 2 * PageSize);
+    assert([s key:kVK_DownArrow characters:@"" flags:0]);
+    assert(s.selection == GridSize && s.pageStart == GridSize);
+    type(s, @".]2");
+    assert(s.selection == GridSize && !s.commit);
+    assert([s key:kVK_UpArrow characters:@"" flags:0]);
+    assert(s.selection == 2 * PageSize && !s.pageStart && s.expanded);
+    type(s, @".");
+    assert(s.selection == GridSize);
+    assert([s key:kVK_Escape characters:@"" flags:0]);
+    assert(!s.expanded && s.selection == GridSize);
+    type(s, @"-");
+    assert(s.selection == 2 * PageSize);
+    [s clear];
+
+    engine.limit = PageSize + 1;
+    type(s, @"shi");
+    assert([s key:kVK_RightArrow characters:@"" flags:0]);
+    assert([s key:kVK_DownArrow characters:@"" flags:0]);
+    assert(s.selection == PageSize && s.expanded);
+    assert([s key:kVK_UpArrow characters:@"" flags:0] && !s.selection);
+    assert([s key:kVK_UpArrow characters:@"" flags:0] && !s.expanded);
+    s.pagingKeys = QPPageTab;
+    assert([s key:kVK_Tab characters:@"\t" flags:0] && s.selection == PageSize);
+    assert([s key:kVK_Tab characters:@"\t" flags:NSEventModifierFlagShift] && !s.selection);
+    type(s, @".");
+    assert([s.commit hasSuffix:@"。"]);
+    assert(![s key:kVK_Tab characters:@"\t" flags:0]);
+    s.pagingKeys = QPPageSogou;
+    type(s, @"shi");
+    assert(![s key:0 characters:@"." flags:NSEventModifierFlagCommand]);
+    assert(!s.selection && !s.commit);
+    assert([s key:0 characters:@">" flags:NSEventModifierFlagShift] && [s.commit hasSuffix:@"》"]);
+    engine.limit = PageSize;
+    type(s, @"shi,");
+    assert([s.commit hasSuffix:@"，"]);
+    type(s, @"shi]");
+    assert([s.commit hasSuffix:@"】"]);
+    assert(![s key:0 characters:@"1" flags:0] && ![s key:0 characters:@"." flags:0]);
+}
+
 @interface FakeBoard : NSObject
 @property(nonatomic) NSInteger changeCount;
 @property(nonatomic,copy) NSString *value;
@@ -175,6 +255,7 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         assert(argc==2);
         checkModes();
+        checkPaging(@(argv[1]));
         Engine *e=[[Engine alloc] initWithPath:@(argv[1])];
         assert(e);
         checkMixedWords(e);

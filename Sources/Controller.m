@@ -578,6 +578,26 @@ enum { NilFocusDisplacedCap = 8 };
     [self hidePalettes];
 }
 
+- (void)useSogouPaging:(id)sender { (void)sender; self.activeModes.pagingKeys = QPPageSogou; }
+- (void)useOriginalPaging:(id)sender { (void)sender; self.activeModes.pagingKeys = QPPageOriginal; }
+- (void)toggleCommaPaging:(id)sender { (void)sender; self.activeModes.pagingKeys ^= QPPageCommaPeriod; }
+- (void)toggleBracketPaging:(id)sender { (void)sender; self.activeModes.pagingKeys ^= QPPageBrackets; }
+- (void)toggleArrowPaging:(id)sender { (void)sender; self.activeModes.pagingKeys ^= QPPageArrows; }
+- (void)toggleTabPaging:(id)sender { (void)sender; self.activeModes.pagingKeys ^= QPPageTab; }
+
+- (NSMenu *)pagingMenu {
+    QPPagingKeys keys = self.activeModes.pagingKeys;
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"候选翻页"];
+    [self addOption:@"搜狗习惯（默认）" menu:menu action:@selector(useSogouPaging:) checked:keys == QPPageSogou];
+    [self addOption:@"字在原操作" menu:menu action:@selector(useOriginalPaging:) checked:keys == QPPageOriginal];
+    [menu addItem:NSMenuItem.separatorItem];
+    [self addOption:@"逗号 / 句号翻页" menu:menu action:@selector(toggleCommaPaging:) checked:(keys & QPPageCommaPeriod) != 0];
+    [self addOption:@"中括号 [ / ] 翻页" menu:menu action:@selector(toggleBracketPaging:) checked:(keys & QPPageBrackets) != 0];
+    [self addOption:@"↑ / ↓ 直接切换候选行" menu:menu action:@selector(toggleArrowPaging:) checked:(keys & QPPageArrows) != 0];
+    [self addOption:@"⇧Tab / Tab 翻页（替代改字和逐字选词）" menu:menu action:@selector(toggleTabPaging:) checked:(keys & QPPageTab) != 0];
+    return menu;
+}
+
 - (NSMenu *)menu {
     InputModes *activeModes = self.activeModes;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"字在输入法"];
@@ -590,6 +610,7 @@ enum { NilFocusDisplacedCap = 8 };
                     action:@selector(changeLanguage:)
              keyEquivalent:@""].target = self;
     [self addOption:@"轻点 Shift 切换中英文" menu:menu action:@selector(toggleShift:) checked:activeModes.tapEnabled];
+    [menu addItemWithTitle:@"候选翻页" action:nil keyEquivalent:@""].submenu = [self pagingMenu];
     [self addOption:@"中文模式下推荐英文单词" menu:menu action:@selector(toggleEnglish:) checked:!gEngine.disableEnglish];
     [self addOption:@"按应用记住中英文" menu:menu action:@selector(toggleApps:) checked:activeModes.remember];
     if (activeModes.remember) {
@@ -1269,6 +1290,7 @@ enum { NilFocusDisplacedCap = 8 };
                 return NO;
             }
         }
+        _session.pagingKeys = activeModes.pagingKeys;
         if (![_session key:key characters:event.characters flags:flags]) {
             if (orphanHostMark && !hasCmdOptCtrl) [_session retractOrphanMarkInClient:sender];
             if (hadPrediction) [self hidePalettes];

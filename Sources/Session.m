@@ -1,6 +1,5 @@
 #import "Session.h"
 #if TARGET_OS_OSX
-#import "InputModes.h"
 #import <Carbon/Carbon.h>
 #else
 static inline BOOL QPIsTerminal(NSString *bundleIdentifier) { (void)bundleIdentifier; return NO; }
@@ -1052,6 +1051,19 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     if (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
                  NSEventModifierFlagControl | NSEventModifierFlagCapsLock)) { [self breakPhrase]; return NO; }
     unichar c = characters.length == 1 ? [characters characterAtIndex:0] : 0;
+    BOOL directRows = NO;
+#if TARGET_OS_OSX
+    // Keep punctuation and editing keys available for a single row and special modes.
+    if (_pagingKeys && _raw.length && !_shortcut && !_parts && !_revision && _items.count > PageSize) {
+        BOOL shift = (flags & NSEventModifierFlagShift) != 0;
+        if (key == kVK_Tab && (_pagingKeys & QPPageTab))
+            return _commitPaused || [self turnPage:shift ? -1 : 1];
+        if (!shift && (((_pagingKeys & QPPageCommaPeriod) && (c == ',' || c == '.')) ||
+                       ((_pagingKeys & QPPageBrackets) && (c == '[' || c == ']'))))
+            return _commitPaused || [self turnPage:(c == ',' || c == '[') ? -1 : 1];
+        directRows = !shift && (_pagingKeys & QPPageArrows);
+    }
+#endif
     if (key==kVK_Tab && (flags & NSEventModifierFlagShift) && _raw.length) {
         if (_revision) [self update:_raw];
         else if (![self beginRevision]) {
@@ -1178,16 +1190,18 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     }
     if (_raw.length) {
         if (key == kVK_Escape && _expanded) { _expanded = NO; return YES; }
-        if (key == kVK_DownArrow && !_expanded && _items.count > PageSize) {
-            _expanded = YES;
-            return YES;
-        }
-        if (_expanded && (key == kVK_UpArrow || key == kVK_DownArrow)) {
+        if ((key == kVK_UpArrow || key == kVK_DownArrow) &&
+            (_expanded || directRows || (key == kVK_DownArrow && _items.count > PageSize))) {
+            if (directRows && _commitPaused) return YES;
             if (key == kVK_UpArrow) {
-                if (_selection < self.pageStart+PageSize) _expanded = NO;
+                NSInteger firstRow = directRows ? 0 : self.pageStart;
+                if (_selection < firstRow + PageSize) _expanded = NO;
                 else _selection -= PageSize;
-            } else if ((_selection/PageSize+1)*PageSize < (NSInteger)_items.count) {
-                _selection = MIN(_selection+PageSize,(NSInteger)_items.count-1);
+            } else {
+                BOOL move = _expanded || directRows;
+                _expanded = YES;
+                if (move && (_selection/PageSize+1)*PageSize < (NSInteger)_items.count)
+                    _selection = MIN(_selection+PageSize,(NSInteger)_items.count-1);
             }
             return YES;
         }

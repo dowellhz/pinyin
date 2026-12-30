@@ -41,11 +41,18 @@
 - (instancetype)initWithDefaults:(NSUserDefaults *)settings {
     if ((self=[super init])) {
         _settings=settings;
+        NSNumber *paging = [settings objectForKey:@"CandidatePagingKeys"];
+        _pagingKeys = [paging isKindOfClass:NSNumber.class]
+            ? paging.unsignedIntegerValue & (QPPageSogou | QPPageTab) : QPPageSogou;
         _tapEnabled=![settings boolForKey:@"DisableShiftTap"];
         _remember=[settings boolForKey:@"RememberApps"];
         _saved=[[settings dictionaryForKey:@"ApplicationModes"] mutableCopy] ?: [NSMutableDictionary dictionary];
     }
     return self;
+}
+- (void)setPagingKeys:(QPPagingKeys)value {
+    _pagingKeys = value;
+    [_settings setInteger:value forKey:@"CandidatePagingKeys"];
 }
 - (void)setTapEnabled:(BOOL)value {
     _tapEnabled=value;

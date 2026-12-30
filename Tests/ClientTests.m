@@ -781,6 +781,42 @@ static void checkController(Engine *engine) {
     QPTestSecureInputHook = readSimulatedSecureInput;
     simulatedSecureInput = NO;
 
+    // Navigation changes the panel only. Switching the preset must reach the same controller.
+    {
+        Document *doc = [Document new];
+        doc.text = @"";
+        InputModes *modes = [[InputModes alloc] initWithDefaults:nil];
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                 ranker:(SmartRanker *)[StubRanker new]
+                                                                               learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                  modes:modes
+                                                                                 client:(id<IMKTextInput>)doc];
+        [ctl activateServer:doc];
+        NSMenu *menu = [[ctl menu] itemWithTitle:@"候选翻页"].submenu;
+        assert([menu itemWithTitle:@"搜狗习惯（默认）"].state == NSControlStateValueOn);
+        controllerType(ctl, doc, @"shi");
+        assert(ctl.session.items.count > PageSize + 1);
+        NSString *tenth = ctl.session.items[PageSize + 1].text;
+        NSUInteger marks = doc.setMarkedCalls;
+        controllerType(ctl, doc, @".,][");
+        assert(!ctl.session.selection && !doc.insertCalls && doc.setMarkedCalls == marks);
+        assert([ctl handleEvent:keyDownEvent(kVK_DownArrow, @"", 0, gSimEventClock + 0.01) client:doc]);
+        assert(ctl.session.selection == PageSize && doc.setMarkedCalls == marks);
+        controllerType(ctl, doc, @"2");
+        assert([doc.text isEqual:tenth] && !doc.marked.length && doc.insertCalls == 1);
+
+        NSMenuItem *original = [menu itemWithTitle:@"字在原操作"];
+        assert(original.target == ctl && original.action);
+        void (*selectPreset)(id, SEL, id) = (void (*)(id, SEL, id))[ctl methodForSelector:original.action];
+        selectPreset(ctl, original.action, original);
+        assert(modes.pagingKeys == QPPageOriginal);
+        controllerType(ctl, doc, @"shi");
+        assert([ctl handleEvent:keyDownEvent(kVK_DownArrow, @"", 0, gSimEventClock + 0.01) client:doc]);
+        assert(ctl.session.expanded && !ctl.session.selection);
+        controllerType(ctl, doc, @".");
+        assert([doc.text hasSuffix:@"。"] && !doc.marked.length);
+    }
+
     // 1. Controller-level secure input: whole-word & partial preedit, direct blur vs click-then-blur,
     // cross-field non-clearing, and first-key recovery upon returning to the original editor.
     for (int partial = 0; partial <= 1; ++partial) {
@@ -4209,8 +4245,9 @@ static void checkController(Engine *engine) {
                         for (int postBlur = 0; postBlur <= 1; ++postBlur) {
                             // action: 0 = Space full commit, 1 = Mouse click full commit,
                             //         2 = Digit 1 full commit, 3 = Punctuation ',' full commit,
-                            //         4 = Partial 1-char pick via Digit key, 5 = Partial 1-char pick via Mouse click
-                            for (int action = 0; action < 6; ++action) {
+                            //         4 = Partial 1-char pick via Digit key, 5 = Partial 1-char pick via Mouse click,
+                            //         6 = Punctuation '!' full commit with default paging enabled
+                            for (int action = 0; action < 7; ++action) {
                                 Document *mDoc = [Document new];
                                 mDoc.text = @"行尾";
                                 mDoc.clientIdentifier = @"window-1";
@@ -4222,10 +4259,12 @@ static void checkController(Engine *engine) {
                                     mClient = (id<IMKTextInput>)mProxy;
                                 }
                                 LearnedWords *mLearn = [[LearnedWords alloc] initWithPath:@":memory:"];
+                                InputModes *modes = [[InputModes alloc] initWithDefaults:nil];
+                                if (action == 3) modes.pagingKeys = QPPageOriginal;
                                 QingInputController *mCtl = [[QingInputController alloc] initForTestingWithEngine:engine
                                                                                                            ranker:(SmartRanker *)[StubRanker new]
                                                                                                          learning:mLearn
-                                                                                                            modes:nil
+                                                                                                            modes:modes
                                                                                                            client:mClient];
                                 [mCtl activateServer:mClient];
                                 for (NSString *ch in @[@"d", @"a", @"n", @"d", @"u"]) {
@@ -4291,8 +4330,9 @@ static void checkController(Engine *engine) {
                                     clickHandler(0);
                                 } else if (action == 2) {
                                     assert(![mCtl handleEvent:keyDownEvent(0, @"1", 0, gSimEventClock + 0.05) client:mClient]);
-                                } else if (action == 3) {
-                                    assert(![mCtl handleEvent:keyDownEvent(0, @",", 0, gSimEventClock + 0.05) client:mClient]);
+                                } else if (action == 3 || action == 6) {
+                                    NSString *punctuation = action == 3 ? @"," : @"!";
+                                    assert(![mCtl handleEvent:keyDownEvent(0, punctuation, 0, gSimEventClock + 0.05) client:mClient]);
                                 } else if (action == 4) {
                                     NSString *digit = [NSString stringWithFormat:@"%ld", (long)(partialIdx + 1)];
                                     assert(![mCtl handleEvent:keyDownEvent(0, digit, 0, gSimEventClock + 0.05) client:mClient]);

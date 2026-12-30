@@ -1,4 +1,5 @@
 #import "Panel.h"
+#import <Carbon/Carbon.h>
 #import <mach/mach.h>
 #import <objc/runtime.h>
 
@@ -32,7 +33,26 @@ int main(int argc, char **argv) {
                 assert(NSContainsRect(NSScreen.mainScreen.visibleFrame, panel.frame));
             }
         }
-        puts("NSView layout dispatch and candidate resizing OK");
+        [s clear];
+        s.pagingKeys = QPPageSogou;
+        for (NSString *ch in @[@"s", @"h", @"i"]) assert([s key:0 characters:ch flags:0]);
+        assert(s.items.count > GridSize);
+        NSRect visible = panel ? NSScreen.mainScreen.visibleFrame : NSMakeRect(0,0,840,600);
+        NSRect caret = NSMakeRect(NSMaxX(visible)-4, NSMinY(visible)+4, 1, 20);
+        for (NSNumber *key in @[@(kVK_DownArrow), @(kVK_ANSI_Period), @(kVK_UpArrow), @(kVK_Escape)]) {
+            NSUInteger code = key.unsignedIntegerValue;
+            assert([s key:code characters:code == kVK_ANSI_Period ? @"." : @"" flags:0]);
+            assert(!s.commit && s.selection >= s.pageStart && s.selection < (NSInteger)s.items.count);
+            NSRect rect = [strip prepare:s inFrame:visible near:caret];
+            assert(NSContainsRect(visible, rect));
+            if (panel) {
+                [panel show:s near:caret onClick:nil];
+                [panel display];
+                assert(NSContainsRect(visible, panel.frame));
+            }
+        }
+        assert(!s.expanded && s.selection == 2 * PageSize);
+        puts("NSView layout dispatch, paging and candidate resizing OK");
         if (!panel) { puts("SKIP visible NSPanel: no active display"); return 0; }
         [panel orderOut:nil];
         struct task_vm_info info;

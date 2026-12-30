@@ -1,6 +1,6 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
-#import <Cocoa/Cocoa.h>
+#import "InputModes.h"
 #else
 #import <Foundation/Foundation.h>
 typedef NS_OPTIONS(NSUInteger, NSEventModifierFlags) {
@@ -62,6 +62,9 @@ enum { MaxInlinePrefix = 128 };
 @property(nonatomic,copy) NSString *application;
 @property(nonatomic,readonly) BOOL terminal;
 @property(nonatomic) BOOL predictionsEnabled;
+#if TARGET_OS_OSX
+@property(nonatomic) QPPagingKeys pagingKeys;
+#endif
 #if TARGET_OS_IOS
 @property(nonatomic) BOOL t9Mode;
 @property(nonatomic, readonly) NSArray<NSString *> *t9Syllables;
