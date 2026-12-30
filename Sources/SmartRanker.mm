@@ -761,31 +761,21 @@ static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *
 
     std::array<qp_native::Halves, qp_native::maxLayers> beamKV;
     net.temp.reserve(maxTreeNodes, net.d, net.f);
-    size_t shared = (!cLen && channel->index.rootKV[0].size() >= net.kvStride)
-                        ? 0
-                        : (net.prefix ? net.prefix->shared(tree) : 0);
-    if (!cLen && !shared) {
-        // Fast copy precomputed <bos> root KV from channel->index.rootKV when uncontextualized & net.prefix differs
-        for (size_t l = 0; l < net.numLayers; ++l) {
-            beamKV[l].resize(net.kvStride * maxTreeNodes);
-            if (channel->index.rootKV[l].size() >= net.kvStride) {
-                std::copy_n(channel->index.rootKV[l].begin(), net.kvStride, beamKV[l].begin());
-                shared = 1;
-            }
-        }
-        if (shared == 1 && !net.update(tree, 0, &beamKV)) return @[];
+    for (size_t l = 0; l < net.numLayers; ++l)
+        beamKV[l].reserve(net.kvStride * maxTreeNodes);
+    if (!cLen) {
+        // The channel prepares both the first-token scores and the matching root KV.
+        beamKV = channel->index.rootKV;
     } else {
+        const size_t shared = net.prefix ? net.prefix->shared(tree) : 0;
         if (shared) {
             std::copy_n(net.prefix->hidden.begin(), shared * net.d, net.temp.attention.begin());
             for (size_t l = 0; l < net.numLayers; ++l) {
-                beamKV[l].resize(net.kvStride * maxTreeNodes);
-                const size_t avail = std::min(net.prefix->kv[l].size(), net.kvStride * shared);
-                std::copy_n(net.prefix->kv[l].begin(), avail, beamKV[l].begin());
+                const auto &kv = net.prefix->kv[l];
+                beamKV[l].assign(kv.begin(), kv.begin() + net.kvStride * shared);
             }
         }
-        if (shared < prefCount) {
-            if (!net.update(tree, shared, &beamKV)) return @[];
-        }
+        if (shared < prefCount && !net.update(tree, shared, &beamKV)) return @[];
     }
 
     struct LatticeHyp {
@@ -798,7 +788,7 @@ static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *
         unichar chars[16]{};
     };
 
-    std::vector<LatticeHyp> kept(1);
+    std::vector<LatticeHyp> kept(1), nextCands, pruned;
     kept[0].parentNode = uint16_t(prefCount - 1);
 
     for (size_t t = 0; t < length; ++t) {
@@ -823,7 +813,7 @@ static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *
                 h.parentNode = uint16_t(found);
             }
             if (tree.nodes.size() > oldNodes) {
-                if (!net.update(tree, oldNodes, &beamKV)) return @[];
+                if (!net.update(tree, oldNodes, &beamKV, !cLen)) return @[];
             }
         }
 
@@ -831,7 +821,7 @@ static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *
         const auto &allowedChars = channel->index.tokens.at(fullParts[t]);
         const size_t charLim = std::min<size_t>(allowedChars.size(), (t == 0) ? 16 : 12);
 
-        std::vector<LatticeHyp> nextCands;
+        nextCands.clear();
         nextCands.reserve(kept.size() * (charLim + spansAt[t].size()));
 
         for (const auto &h : kept) {
@@ -891,7 +881,7 @@ static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *
         });
 
         const size_t effCap = (t == 0) ? 12 : kBeam;
-        std::vector<LatticeHyp> pruned;
+        pruned.clear();
         pruned.reserve(effCap);
         auto isDupHyp = [&](const LatticeHyp &cand) {
             for (const auto &ex : pruned) {
@@ -905,21 +895,20 @@ static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *
 
         size_t wordCommitted = 0, freeBoundary = 0;
         const bool isLastStep = (t + 1 == length);
+        // The first member of each class has its highest score.
+        float bestWord = -INFINITY, bestFree = -INFINITY;
+        for (const auto &h : nextCands) {
+            float &best = h.remWord ? bestWord : bestFree;
+            if (best == -INFINITY) best = h.score;
+            if (bestWord != -INFINITY && bestFree != -INFINITY) break;
+        }
         for (const auto &cand : nextCands) {
             if (isLastStep && cand.remWord != 0) continue;
             if (isDupHyp(cand)) continue;
             if (pruned.size() + 2 >= effCap && !isLastStep) {
                 // Reserve diversity so active multi-char word commitments and free word boundaries never starve each other
-                if (cand.remWord == 0 && wordCommitted < 3) {
-                    bool hasMoreWords = false;
-                    for (const auto &rem : nextCands) if (rem.remWord > 0 && rem.score >= cand.score - 1.4f) { hasMoreWords = true; break; }
-                    if (hasMoreWords) continue;
-                }
-                if (cand.remWord > 0 && freeBoundary < 2) {
-                    bool hasMoreFree = false;
-                    for (const auto &rem : nextCands) if (rem.remWord == 0 && rem.score >= cand.score - 1.4f) { hasMoreFree = true; break; }
-                    if (hasMoreFree) continue;
-                }
+                if (!cand.remWord && wordCommitted < 3 && bestWord >= cand.score - 1.4f) continue;
+                if (cand.remWord && freeBoundary < 2 && bestFree >= cand.score - 1.4f) continue;
             }
             pruned.push_back(cand);
             if (cand.remWord > 0) ++wordCommitted;
@@ -927,7 +916,7 @@ static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *
             if (pruned.size() >= effCap) break;
         }
         if (pruned.empty()) return @[];
-        kept = std::move(pruned);
+        kept.swap(pruned);
     }
 
     NSMutableArray<NSString *> *novels = [NSMutableArray arrayWithCapacity:4];
@@ -2195,6 +2184,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
             if (state->owner!=self->_model) {
                 state->owner=self->_model;
                 state->prefix.count=0;
+#if TARGET_OS_OSX
+                state->prefix.rows.clear();
+#endif
                 state->search.reset();
             }
             net->prefix=&state->prefix;

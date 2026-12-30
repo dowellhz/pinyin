@@ -1086,6 +1086,7 @@ inline NSArray<Candidate *> *rankJoint(const Channel &channel, Model &net, Local
 
     // When a strong 1-edit keyboard/phonetic repair exists on an unparseable typo, cap mixed paths to 2 (or 1)
     // so 3rd-path mixed hallucinations neither slow down typos nor overwrite valid 1-edit repairs!
+    if (cancelled()) return base;
     if (hasStrongEditKind && paths.size() > 2) paths.resize(2);
 
     // Detect pure initial-only abbreviation paths (even when containing 'a'/'e'/'o' like ojyzznsb or wmxagm)!
@@ -1680,6 +1681,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                 }
             }
         }
+        if (cancelled()) return base;
         // Tier-3 fallback: exact 2-edit classic phonetic sentence candidate from Engine.m.
         if (!parseable || hasLongCorrected || (first.sentencePrefixLength > 0 && (!original || parseOrigCost >= int(original.length) * 295))) {
             bool hasPhonOpt = false;
@@ -1706,11 +1708,13 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         }
     }
 
+    if (cancelled()) return base;
     if (hasStrongEditKind && paths.size() > 2) paths.resize(2);
     if (!paths.empty() && localModel && localModel.pairs) {
         const double beamBase = hasStrongEditKind ? 0.65 : 0.85;
         qp_readings::Transitions table(localModel.pairs);
         for (size_t pi = 0; pi < paths.size(); ++pi) {
+            if (cancelled()) return base;
             const auto &p = paths[pi];
             const float sr = pathFullSylRatio(p.second);
             if (pi < 3 && p.second.size() >= 4 && p.second.size() <= 14) {
@@ -1783,7 +1787,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         return sp;
     };
 
-    if (!putScores(words.array, v1UseEos)) return base;
+    if (!putScores(words.array, v1UseEos) || cancelled()) return base;
 
     NSUInteger refLen = original ? original.length : 8;
     for (const auto &item : options) {
@@ -1918,6 +1922,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
             beamCands.push_back({s, float(score), cost, pathRatios[pi]});
             if (v1UseEos && !hasScore(s) && novelBeam.count < 24) [novelBeam addObject:s];
         });
+        if (cancelled()) return base;
         if (v1UseEos && novelBeam.count) {
             putScores(novelBeam.array, true);
         }

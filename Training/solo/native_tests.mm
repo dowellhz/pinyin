@@ -101,6 +101,74 @@ static void prefixTest() {
     assert(!saved.shared(single) && saved.shared(pair)==2 && saved.shared(triple)==1);
 }
 
+#if TARGET_OS_OSX
+static void rowCacheTest() {
+    using namespace qp_native;
+    RowCache cache;
+    std::array<Halves,maxLayers> kv;
+    Floats hidden;
+    auto check=[&](const Tree &tree,size_t offset,size_t expected,bool cancel=false,bool prepared=false) {
+        const size_t n=tree.nodes.size();
+        hidden.resize(offset);
+        hidden.resize(n);
+        for (size_t l=0;l<2;++l) {
+            kv[l].resize(offset);
+            kv[l].resize(n);
+        }
+        size_t computed=0;
+        auto run=[&](const Tree &batch,size_t start) {
+            computed+=n-start;
+            for (size_t i=start;i<n;++i) {
+                const auto p=batch.parents[i];
+                assert(p<Tree::Id(i));
+                const float parent=p<0 ? 0.f : float(kv[0][p]);
+                hidden[i]=parent*3+batch.nodes[i]+batch.positions[i];
+                for (size_t l=0;l<2;++l) kv[l][i]=Half(hidden[i]+l);
+                if (cancel) return false;
+            }
+            return true;
+        };
+        assert(cache.update(tree,offset,1,1,2,hidden,kv,run,prepared)==!cancel);
+        assert(computed==expected);
+        if (cancel) return;
+        for (size_t i=0;i<n;++i) {
+            const auto p=tree.parents[i];
+            const float value=(p<0 ? 0.f : hidden[p])*3+tree.nodes[i]+tree.positions[i];
+            assert(hidden[i]==value && kv[0][i]==value && kv[1][i]==value+1);
+        }
+    };
+    Tree tree;
+    tree.nodes={2,5,7,6,7};
+    tree.parents={-1,0,1,0,3};
+    tree.positions={0,1,2,1,2};
+    check(tree,0,5);
+    check(tree,0,0);
+    kv[1][0]+=1;
+    bool fallback=false;
+    assert(cache.update(tree,1,1,1,2,hidden,kv,[&](const Tree &,size_t start) {
+        fallback=true;
+        return start==1;
+    }));
+    assert(fallback);
+    kv[1][0]-=1;
+    check(tree,1,4,false,true);
+    check(tree,1,0,false,true);
+    check(tree,4,1);
+    tree.nodes[4]++;
+    check(tree,0,2); // Leave two rows in a batch when only one is new.
+    tree.nodes[4]--;
+    tree.nodes[1]=8; // Same child token under a different parent, then a cached branch.
+    check(tree,1,2,true);
+    check(tree,1,2);
+    std::swap(tree.nodes[1],tree.nodes[3]);
+    check(tree,0,0);
+    tree.positions[1]++;
+    check(tree,0,2);
+    cache.clear();
+    check(tree,0,5);
+}
+#endif
+
 static void reuseTest(NSString *folder) {
     using namespace qp_native;
     QPNativeRank *model=[[QPNativeRank alloc] initWithFolder:folder];
@@ -238,6 +306,9 @@ int main(int argc,char **argv) {
     @autoreleasepool {
         decodeTest();
         prefixTest();
+#if TARGET_OS_OSX
+        rowCacheTest();
+#endif
         if (argc>1) reuseTest(@(argv[1]));
         pairTest();
         dualCombinationTest();

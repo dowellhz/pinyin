@@ -583,7 +583,7 @@ struct Search {
             check(n <= rootNodes + maxPos0Beam + (maxParts - 1) * beamWidth && (!pos || n - old == prev.size()));
             if (pos) {
                 net.temp.reserve(n, net.d, net.f);
-                if (!net.update(tree, old, &kv)) return false;
+                if (!net.update(tree, old, &kv, rootNodes == 1)) return false;
             }
             struct Hit { float score; uint16_t parent, token; };
             const auto &allowed = index.tokens.at(parts[pos]);

@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 // Standalone Apple Silicon runtime supporting both v1 character LMs
 // (QPCAUS01/QPCAUS04) and v2 joint Pinyin+Hanzi LMs (QPCAUS02/QPCAUS05).
@@ -99,12 +100,21 @@ struct Buffer {
     std::vector<uint8_t> work;
     bool forceFp32MatMul = false;
     void reserve(size_t count, size_t d, size_t h) {
+        const size_t width = std::max({h, 2 * h, 3 * d});
+        const size_t active = count * width;
+#if TARGET_OS_OSX
+        // Beam steps alternate small and large batches. Keep workspace at its
+        // high-water mark, while zeroing the BNNS guard at each active end.
+        if (state.size() >= count * d && b.size() >= active + bnnsPad) {
+            std::memset(a.data() + active, 0, bnnsPad * sizeof(Half));
+            std::memset(b.data() + active, 0, bnnsPad * sizeof(Half));
+            return;
+        }
+#endif
         state.resize(count * d);
         state0.resize(count * d);
         attention.resize(count * d);
         v0.resize(count * std::max<size_t>(64, d / 2));
-        const size_t width = std::max({h, 2 * h, 3 * d});
-        const size_t active = count * width;
         fa.resize(active);
         fb.resize(active);
         a.resize(active + bnnsPad);
@@ -609,8 +619,128 @@ struct RopeTable {
     float sin[modernPositions][16]{};
 };
 
+#if TARGET_OS_OSX
+// Each causal row depends only on the complete parent chain, token and
+// position. Keep this index in the composition, never on the shared model.
+struct RowCache {
+    static constexpr size_t limit = 1024;
+    static constexpr size_t missing = SIZE_MAX;
+    std::unordered_map<uint64_t, size_t> ids;
+    std::array<Halves, maxLayers> kv;
+    Floats hidden;
+
+    template<class Compute>
+    bool update(const Tree &tree, size_t offset, size_t d, size_t stride, size_t depth,
+                Floats &states, std::array<Halves, maxLayers> &saved, Compute compute, bool preparedRoot = false) {
+        const size_t n = tree.nodes.size();
+        // A one-row matrix can use a different accumulation order. Keep
+        // singleton work separate from batched rows, including the prepared BOS.
+        if (n > Tree::maxNodes || n - offset == 1 || (preparedRoot && !offset)) return compute(tree, offset);
+        if (ids.size() == limit && !offset) clear();
+        // Parent IDs are local to this index. Both remaining fields fit in 16 bits.
+        static_assert(jointVocab <= UINT16_MAX && Tree::maxNodes <= UINT16_MAX);
+        std::array<size_t, Tree::maxNodes> rows, order;
+        auto key = [&](size_t i) {
+            const auto parent = tree.parents[i];
+            const size_t chain = parent < 0 ? 0 : rows[size_t(parent)] + 1;
+            return (uint64_t(chain) << 32) | (uint64_t(tree.positions[i]) << 16) | uint64_t(tree.nodes[i]);
+        };
+        size_t hits = offset, lastHit = 0;
+        if (preparedRoot) {
+            rows[0] = limit; // Reserved parent ID for the channel's one-row BOS.
+            order[0] = 0;
+        }
+        for (size_t i = preparedRoot ? 1 : 0; i < n; ++i) {
+            const auto parent = tree.parents[i];
+            if (parent < 0 || rows[size_t(parent)] != missing) {
+                auto it = ids.find(key(i));
+                if (it != ids.end()) {
+                    // The caller may have extended its own tree a row at a
+                    // time. Never mix descendants of differently rounded KV.
+                    if (i < offset) for (size_t l = 0; l < depth; ++l) {
+                        if (std::memcmp(kv[l].data() + it->second * stride, saved[l].data() + i * stride,
+                                        stride * sizeof(Half))) return compute(tree, offset);
+                    }
+                    rows[i] = it->second;
+                    order[i] = i < offset ? i : hits++;
+                    lastHit = i;
+                    continue;
+                }
+            }
+            if (i < offset) return compute(tree, offset);
+            rows[i] = missing;
+        }
+        if (n - hits == 1) {
+            rows[lastHit] = missing;
+            --hits;
+        }
+        if (hits > offset) for (size_t l = 0; l < depth; ++l) {
+            if (saved[l].size() < hits * stride) saved[l].resize(hits * stride);
+            for (size_t i = offset; i < n; ++i) if (rows[i] != missing)
+                std::copy_n(kv[l].data() + rows[i] * stride, stride, saved[l].data() + order[i] * stride);
+        }
+        if (hits < n) {
+            // Move hits before misses, preserving the topological order of both.
+            size_t next = hits;
+            bool moved = false;
+            for (size_t i = offset; i < n; ++i) if (rows[i] == missing) {
+                order[i] = next++;
+                moved |= order[i] != i;
+            }
+            if (!moved) {
+                if (!compute(tree, hits)) return false;
+            } else {
+                Tree packed;
+                packed.nodes.resize(n);
+                packed.parents.resize(n);
+                packed.positions.resize(n);
+                for (size_t i = 0; i < n; ++i) {
+                    packed.nodes[order[i]] = tree.nodes[i];
+                    packed.positions[order[i]] = tree.positions[i];
+                    const auto p = tree.parents[i];
+                    packed.parents[order[i]] = p < 0 ? -1 : Tree::Id(order[size_t(p)]);
+                }
+                if (!compute(packed, hits)) return false;
+            }
+        }
+        if (ids.empty()) {
+            hidden.reserve(limit * d);
+            for (size_t l = 0; l < depth; ++l) kv[l].reserve(limit * stride);
+        }
+        // Misses move left or stay put. Restoring in input order cannot
+        // overwrite an unread miss. Hits always come from the separate cache.
+        for (size_t i = offset; i < n; ++i) {
+            const bool cached = rows[i] != missing;
+            const size_t src = cached ? rows[i] : order[i];
+            if (cached || order[i] != i)
+                std::copy_n((cached ? hidden : states).data() + src * d, d, states.data() + i * d);
+            if (order[i] != i) for (size_t l = 0; l < depth; ++l)
+                std::copy_n((cached ? kv[l] : saved[l]).data() + src * stride, stride, saved[l].data() + i * stride);
+            if (cached || ids.size() == limit) continue;
+            auto [it, added] = ids.emplace(key(i), ids.size());
+            rows[i] = it->second;
+            if (!added) continue;
+            hidden.insert(hidden.end(), states.data() + i * d, states.data() + (i + 1) * d);
+            for (size_t l = 0; l < depth; ++l) {
+                kv[l].insert(kv[l].end(), saved[l].data() + i * stride, saved[l].data() + (i + 1) * stride);
+            }
+        }
+        return true;
+    }
+
+    void clear() {
+        ids.clear();
+        hidden.clear();
+        for (auto &layer : kv) layer.clear();
+    }
+};
+#endif
+
 // Incremental prefix KV cache across keystrokes (96 nodes fits 32 context + 63 key + <sep>).
 struct Prefix {
+#if TARGET_OS_OSX
+    RowCache rows;
+#endif
     static constexpr size_t limit = 96;
     std::array<int64_t, limit> ids{}, parents{}, positions{};
     size_t count = 0;
@@ -1583,7 +1713,20 @@ struct Model {
         return scoreTokens(tree);
     }
 
-    bool update(const Tree &tree, size_t offset, std::array<Halves, maxLayers> *search = nullptr) {
+    bool update(const Tree &tree, size_t offset, std::array<Halves, maxLayers> *search = nullptr,
+                [[maybe_unused]] bool preparedRoot = false) {
+#if TARGET_OS_OSX
+        if (modern && prefix && (search || tree.nodes.size() <= Prefix::limit)) {
+            if (prefix->abandoned.load(std::memory_order_relaxed)) return false;
+            return prefix->rows.update(tree, offset, d, kvStride, numLayers, temp.attention,
+                                       search ? *search : prefix->kv,
+                                       [&](const Tree &batch, size_t start) { return updateRows(batch, start, search); }, preparedRoot);
+        }
+#endif
+        return updateRows(tree, offset, search);
+    }
+
+    bool updateRows(const Tree &tree, size_t offset, std::array<Halves, maxLayers> *search) {
 #pragma clang fp reassociate(on)
         static thread_local bool blasSingle = false;
         if (!blasSingle) {

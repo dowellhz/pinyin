@@ -278,6 +278,13 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
         NSView *sidebar = [[QPSidebar alloc] initWithFrame:NSMakeRect(0,0,200,626)];
         [window.contentView addSubview:sidebar];
         label(sidebar,@"字在输入法",NSMakeRect(66,546,132,29),19,YES);
+        NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+        if (version.length) {
+            NSString *text = build.length ? [NSString stringWithFormat:@"版本 %@（%@）",version,build]
+                                          : [@"版本 " stringByAppendingString:version];
+            label(sidebar,text,NSMakeRect(28,22,160,18),12,NO);
+        }
         NSMutableArray *buttons = [NSMutableArray array];
         for (NSString *title in @[@"常规",@"候选与翻页",@"语言与标点",@"词库",@"快捷短语",@"拼音方案",@"更多"]) {
             NSButton *item = button(sidebar,title,NSMakeRect(14,482-48*(NSInteger)buttons.count,172,41),self,@selector(changePage:));
