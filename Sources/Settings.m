@@ -614,7 +614,7 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
 - (void)importFile:(NSButton *)sender {
     QPUserEntries *target = _entries;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.message = target.phrases ? @"选择系统文本替换 .plist、搜狗单行短语（hf,1=内容）或字在短语文本。"
+    panel.message = target.phrases ? @"选择系统文本替换 .plist、带序号的单行短语（hf,1=内容）或字在短语文本。"
         : @"选择逐字拼音词表（汉字、制表符、逐字拼音）或每行一个汉字词的 .txt 文件。暂不支持专有备份。";
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
         if (result != NSModalResponseOK || self->_entries != target) return;

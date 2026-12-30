@@ -251,7 +251,7 @@ static BOOL validShortcut(NSString *code) {
     if (!data) return nil;
     if (data.length > 1024*1024) return invalidEntry(error,@"文件过大。");
     BOOL plist = [ext isEqual:@"plist"];
-    BOOL sogou = NO;
+    BOOL numberedPhrases = NO;
     NSArray *records;
     if (plist) {
         if (!_phrases) return invalidEntry(error,@"请在「快捷短语」页导入系统文本替换。");
@@ -268,13 +268,13 @@ static BOOL validShortcut(NSString *code) {
         if ([text hasPrefix:@"\uFEFF"]) text = [text substringFromIndex:1];
         text = [[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
                       stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
-        sogou = _phrases && [text rangeOfString:@"(?m)^[A-Za-z]{1,24},[0-9]+=" options:NSRegularExpressionSearch].location != NSNotFound;
+        numberedPhrases = _phrases && [text rangeOfString:@"(?m)^[A-Za-z]{1,24},[0-9]+=" options:NSRegularExpressionSearch].location != NSNotFound;
         BOOL plain = !_phrases && [ext isEqual:@"txt"] && ![text containsString:@"\t"];
-        if (!sogou && !plain) {
+        if (!numberedPhrases && !plain) {
             preview.format = _phrases ? @"字在短语" : @"逐字拼音词表";
             return text;
         }
-        preview.format = sogou ? @"搜狗单行短语" : @"纯汉字词表（自动注音）";
+        preview.format = numberedPhrases ? @"带序号的单行短语" : @"纯汉字词表（自动注音）";
         records = [text componentsSeparatedByString:@"\n"];
     }
     if (records.count > 10000) return invalidEntry(error,@"一次最多预览 10,000 行，请拆分文件。");
@@ -293,7 +293,7 @@ static BOOL validShortcut(NSString *code) {
         } else {
             NSString *line = row;
             if (!line.length || [line hasPrefix:@"#"] || [line hasPrefix:@";"]) continue;
-            if (!sogou) {
+            if (!numberedPhrases) {
                 NSString *word = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
                 if (!word.length) continue;
                 NSString *py = [QPUserEntries suggestedPinyinForWord:word];
@@ -326,7 +326,7 @@ static BOOL validShortcut(NSString *code) {
             if (issues.count < 8) [issues addObject:@(i+1).stringValue];
         }
     }
-    if (sogou) [phrases sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+    if (numberedPhrases) [phrases sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
         return [a[0] compare:b[0]];
     }];
     for (NSArray *phrase in phrases) [lines addObject:phrase[1]];

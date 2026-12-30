@@ -844,7 +844,7 @@ static void checkController(Engine *engine) {
                                                                                  client:(id<IMKTextInput>)doc];
         [ctl activateServer:doc];
         NSMenu *menu = [[ctl menu] itemWithTitle:@"候选翻页"].submenu;
-        assert([menu itemWithTitle:@"搜狗习惯（默认）"].state == NSControlStateValueOn);
+        assert([menu itemWithTitle:@"快捷翻页（默认）"].state == NSControlStateValueOn);
         controllerType(ctl, doc, @"shi");
         assert(ctl.session.items.count > PageSize + 1);
         NSString *tenth = ctl.session.items[PageSize + 1].text;

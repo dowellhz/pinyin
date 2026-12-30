@@ -628,7 +628,7 @@ enum { NilFocusDisplacedCap = 8 };
     [self hidePalettes];
 }
 
-- (void)useSogouPaging:(id)sender { (void)sender; self.activeModes.pagingKeys = QPPageSogou; }
+- (void)useDefaultPaging:(id)sender { (void)sender; self.activeModes.pagingKeys = QPPageDefault; }
 - (void)useOriginalPaging:(id)sender { (void)sender; self.activeModes.pagingKeys = QPPageOriginal; }
 - (void)toggleCommaPaging:(id)sender { (void)sender; self.activeModes.pagingKeys ^= QPPageCommaPeriod; }
 - (void)toggleBracketPaging:(id)sender { (void)sender; self.activeModes.pagingKeys ^= QPPageBrackets; }
@@ -638,7 +638,7 @@ enum { NilFocusDisplacedCap = 8 };
 - (NSMenu *)pagingMenu {
     QPPagingKeys keys = self.activeModes.pagingKeys;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"候选翻页"];
-    [self addOption:@"搜狗习惯（默认）" menu:menu action:@selector(useSogouPaging:) checked:keys == QPPageSogou];
+    [self addOption:@"快捷翻页（默认）" menu:menu action:@selector(useDefaultPaging:) checked:keys == QPPageDefault];
     [self addOption:@"字在原操作" menu:menu action:@selector(useOriginalPaging:) checked:keys == QPPageOriginal];
     [menu addItem:NSMenuItem.separatorItem];
     [self addOption:@"逗号 / 句号翻页" menu:menu action:@selector(toggleCommaPaging:) checked:(keys & QPPageCommaPeriod) != 0];

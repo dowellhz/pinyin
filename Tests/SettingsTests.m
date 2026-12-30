@@ -97,7 +97,7 @@ static void checkDisplay(Engine *engine) {
     assert(modes.candidateCount == 8 && modes.candidateFontSize == 16);
     assert(modes.punctuationShortcut && !modes.pairPunctuation);
     Session *s = [[Session alloc] initWithEngine:engine];
-    s.pagingKeys = QPPageSogou;
+    s.pagingKeys = QPPageDefault;
     CandidateStrip *strip = [[CandidateStrip alloc] initWithFrame:NSZeroRect];
     for (NSNumber *n in @[@5,@7,@8]) {
         NSInteger count = n.integerValue;
@@ -354,7 +354,7 @@ static void checkPreviewAndPaging(QPSettings *settings, InputModes *modes, Engin
             [s clear];
         }
     }
-    assert(modes.pagingKeys == QPPageSogou);
+    assert(modes.pagingKeys == QPPageDefault);
     puts("PASS 36 preview combinations, reset, 4 paging toggles and key behavior");
 }
 
@@ -600,7 +600,7 @@ static void checkImport(QPSettings *settings, Engine *engine, NSURL *folder, Qui
     writeFile(@"aa 外部修改",target.file);
     clickPage(settings,@"撤销导入");
     assert([[NSString stringWithContentsOfURL:target.file encoding:NSUTF8StringEncoding error:nil] isEqual:@"aa 外部修改"]);
-    puts("PASS text vocabulary, Sogou phrases, XML/binary text replacements, preview, cancel, undo, conflicts");
+    puts("PASS text vocabulary, numbered shortcuts, XML/binary text replacements, preview, cancel, undo, conflicts");
 }
 
 static void checkSpelling(QPSettings *settings, InputModes *modes, Engine *engine) {

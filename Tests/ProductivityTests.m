@@ -57,7 +57,7 @@ static void checkModes(void) {
     NSString *name=NSUUID.UUID.UUIDString;
     NSUserDefaults *prefs=[[NSUserDefaults alloc] initWithSuiteName:name];
     InputModes *m=[[InputModes alloc] initWithDefaults:prefs];
-    assert(m.pagingKeys == QPPageSogou && !(m.pagingKeys & QPPageTab));
+    assert(m.pagingKeys == QPPageDefault && !(m.pagingKeys & QPPageTab));
     m.pagingKeys = QPPageOriginal;
     assert([[InputModes alloc] initWithDefaults:prefs].pagingKeys == QPPageOriginal);
     m.pagingKeys = QPPageArrows | QPPageTab;
@@ -161,7 +161,7 @@ static void checkPaging(NSString *path) {
     LimitedEngine *engine = [[LimitedEngine alloc] initWithPath:path];
     engine.limit = GridSize + 1;
     Session *s = [[Session alloc] initWithEngine:engine];
-    s.pagingKeys = QPPageSogou;
+    s.pagingKeys = QPPageDefault;
     type(s, @"shi");
     assert(s.items.count == GridSize + 1);
     NSString *tenth = s.items[9].text;
@@ -209,7 +209,7 @@ static void checkPaging(NSString *path) {
     type(s, @".");
     assert([s.commit hasSuffix:@"。"]);
     assert(![s key:kVK_Tab characters:@"\t" flags:0]);
-    s.pagingKeys = QPPageSogou;
+    s.pagingKeys = QPPageDefault;
     type(s, @"shi");
     assert(![s key:0 characters:@"." flags:NSEventModifierFlagCommand]);
     assert(!s.selection && !s.commit);

@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
             }
         }
         [s clear];
-        s.pagingKeys = QPPageSogou;
+        s.pagingKeys = QPPageDefault;
         for (NSString *ch in @[@"s", @"h", @"i"]) assert([s key:0 characters:ch flags:0]);
         assert(s.items.count > GridSize);
         NSRect visible = panel ? NSScreen.mainScreen.visibleFrame : NSMakeRect(0,0,840,600);

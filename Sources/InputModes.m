@@ -56,7 +56,7 @@
         _pairPunctuation = [settings boolForKey:@"PairPunctuation"];
         NSNumber *paging = [settings objectForKey:@"CandidatePagingKeys"];
         _pagingKeys = [paging isKindOfClass:NSNumber.class]
-            ? paging.unsignedIntegerValue & (QPPageSogou | QPPageTab) : QPPageSogou;
+            ? paging.unsignedIntegerValue & (QPPageDefault | QPPageTab) : QPPageDefault;
         _tapEnabled=![settings boolForKey:@"DisableShiftTap"];
         _remember=[settings boolForKey:@"RememberApps"];
         _englishPunctuation = [settings boolForKey:@"EnglishPunctuation"];
