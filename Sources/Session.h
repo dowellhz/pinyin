@@ -34,6 +34,7 @@ enum {
 @property(nonatomic, readonly) NSInteger pageStart;
 @optional
 #if TARGET_OS_OSX
+@property(nonatomic, readonly) BOOL vertical;
 @property(nonatomic, readonly) NSInteger candidateCount;
 @property(nonatomic, readonly) NSInteger candidateFontSize;
 #endif
@@ -71,6 +72,12 @@ enum { MaxInlinePrefix = 128 };
 @property(nonatomic) QPSpelling spelling;
 @property(nonatomic) NSUInteger fuzzySounds;
 @property(nonatomic) BOOL quickPick;
+@property(nonatomic) QPTypingOptions typingOptions;
+@property(nonatomic, readonly) BOOL vertical;
+- (BOOL)canSaveCandidate:(NSInteger)index;
+@property(nonatomic, readonly) NSInteger spacingClass;
+- (NSInteger)spacingForText:(NSString *)text;
+- (void)recordSpacing:(NSInteger)kind endingAt:(NSUInteger)end;
 @property(nonatomic) NSInteger candidateCount;
 @property(nonatomic) NSInteger candidateFontSize;
 @property(nonatomic) BOOL pairPunctuation;

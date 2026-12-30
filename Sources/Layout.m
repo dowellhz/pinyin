@@ -1,13 +1,14 @@
 #import "Layout.h"
 
-CandidateLayout layoutCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
+static CandidateLayout arrangeCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
                                    NSInteger start, NSInteger total, CGFloat leading,
-                                   BOOL expanded, NSInteger columns, CGFloat fontSize) {
+                                   BOOL expanded, NSInteger columns, CGFloat fontSize, BOOL vertical) {
     CandidateLayout result = {0};
     if (start < 0 || start >= total) return result;
     if (columns != 5 && columns != 7) columns = PageSize;
     CGFloat pitch = 32 + MAX(0, fontSize - 16);
     NSInteger capacity = expanded ? columns * 3 : columns;
+    if (vertical) columns = 1;
     result.count = MIN(capacity, total-start);
     NSInteger rows = (result.count + columns-1)/columns;
     result.canGoBack = start > 0;
@@ -40,6 +41,10 @@ CandidateLayout layoutCandidates(NSRect visible, NSRect caret, const CGFloat *wi
         }
         width = MAX(width,x+3+controls);
     }
+    if (vertical) {
+        for (NSInteger i = 0; i < result.count; ++i)
+            result.choices[i].size.width = width - controls - leading - 10;
+    }
     if (controls) {
         result.previous = NSMakeRect(width-51, 4+(rows-1)*pitch/2, 24, pitch);
         result.next = NSMakeRect(width-27, 4+(rows-1)*pitch/2, 24, pitch);
@@ -50,6 +55,18 @@ CandidateLayout layoutCandidates(NSRect visible, NSRect caret, const CGFloat *wi
     bottom = MAX(NSMinY(visible), MIN(bottom, NSMaxY(visible)-height));
     result.frame = NSMakeRect(round(left), round(bottom), width, height);
     return result;
+}
+
+CandidateLayout layoutVerticalCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
+                                          NSInteger start, NSInteger total, CGFloat leading,
+                                          NSInteger count, CGFloat fontSize) {
+    return arrangeCandidates(visible,caret,widths,start,total,leading,NO,count,fontSize,YES);
+}
+
+CandidateLayout layoutCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
+                                  NSInteger start, NSInteger total, CGFloat leading,
+                                  BOOL expanded, NSInteger columns, CGFloat fontSize) {
+    return arrangeCandidates(visible,caret,widths,start,total,leading,expanded,columns,fontSize,NO);
 }
 
 CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *widths,

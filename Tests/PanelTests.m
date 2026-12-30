@@ -14,6 +14,18 @@ int main(int argc, char **argv) {
         CandidateStrip *strip = [[CandidateStrip alloc] initWithFrame:NSMakeRect(0,0,220,40)];
         Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
         Session *s = [[Session alloc] initWithEngine:engine];
+        CGFloat widths[PageSize] = {70,110,420,12,80,16,42,30};
+        NSRect secondScreen = NSMakeRect(-1100,0,980,510);
+        for (NSInteger i=5; i<=8; ++i) {
+            if (i==6) continue;
+            CandidateLayout layout = layoutVerticalCandidates(secondScreen,NSMakeRect(-130,20,1,22),widths,i,24,30,i,24);
+            assert(layout.count==i && NSContainsRect(secondScreen,layout.frame));
+            for (NSInteger j=0; j<i; ++j) {
+                NSRect r = layout.choices[j];
+                assert(choiceAtPoint(layout,NSMakePoint(NSMidX(r),NSMidY(r)))==j);
+                if (j) assert(NSMaxY(r)<=NSMinY(layout.choices[j-1]));
+            }
+        }
         Panel *panel = NSScreen.mainScreen ? [Panel new] : nil;
         for (NSString *text in @[@"nihao", @"shi", @"zhongguoren", @"pinyinshurufa", @"jintiantianqihenhao"]) {
             [s clear];

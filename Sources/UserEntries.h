@@ -24,3 +24,12 @@
 - (BOOL)save:(NSString *)contents error:(NSError **)error;
 - (BOOL)exportTo:(NSURL *)url error:(NSError **)error;
 @end
+
+@class InputModes;
+@interface QPUserBackup : NSObject
+@property(nonatomic,readonly) NSString *summary;
+- (instancetype)initWithModes:(InputModes *)modes vocabulary:(NSURL *)words phrases:(NSURL *)phrases;
+- (BOOL)exportTo:(NSURL *)url error:(NSError **)error;
+- (BOOL)preview:(NSURL *)url error:(NSError **)error;
+- (BOOL)restore:(NSError **)error;
+@end

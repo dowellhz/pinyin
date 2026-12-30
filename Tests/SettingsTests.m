@@ -190,13 +190,22 @@ static void checkGeneral(QPSettings *settings, QingInputController *ctl, SmartRa
                     }
                     break;
                 }
-                case 2:
+                case 2: {
                     assert(reloaded.remember == on);
+                    NSButton *restore = findButton([settings valueForKey:@"page"],@"从 ABC 自动切回字在");
+                    assert(restore.enabled == on && restore.state == NSControlStateValueOff);
+                    if (on) {
+                        [restore performClick:nil];
+                        assert(modes.restoreFromABC && [[InputModes alloc] initWithDefaults:saved].restoreFromABC);
+                        [restore performClick:nil];
+                        assert(!modes.restoreFromABC && ![[InputModes alloc] initWithDefaults:saved].restoreFromABC);
+                    }
                     [modes enter:@"com.apple.Terminal"];
                     assert(modes.useEnglish == on);
                     [modes enter:@"example.editor"];
                     assert(!modes.useEnglish);
                     break;
+                }
                 case 3:
                     assert(smart.enabled == on);
                     [smart warmUp];
@@ -549,6 +558,110 @@ static void checkReload(QPSettings *settings, Engine *engine, QuickText *quick) 
 - (void)confirmImport:(QPImportPreview *)preview;
 @end
 
+@interface NSWindow (TemplateTests)
+- (NSData *)templateData;
+@end
+
+static void checkFormatGuide(QPSettings *settings, QPUserEntries *target, NSURL *folder) {
+    clickPage(settings,@"格式与模板…");
+    NSWindow *guide = settings.window.attachedSheet;
+    assert(guide);
+    NSSegmentedControl *formats = nil;
+    for (NSView *v in guide.contentView.subviews)
+        if ([v isKindOfClass:NSSegmentedControl.class]) formats = (NSSegmentedControl *)v;
+    assert(formats && formats.segmentCount == 3 && formats.selectedSegment == 0);
+    for (NSInteger i = 0; i < 3; ++i) {
+        NSString *ext = @[@"csv",@"txt",@"tsv"][i];
+        formats.selectedSegment = i;
+        assert([formats sendAction:formats.action to:formats.target]);
+        NSString *title = [NSString stringWithFormat:@"保存 %@ 模板…",ext.uppercaseString];
+        assert(findButton(guide.contentView,title).enabled);
+        if (getenv("QP_SETTINGS_PREVIEW"))
+            preview(guide,[NSString stringWithFormat:@"build/settings-guide-%@.png",ext]);
+        NSURL *file = [folder URLByAppendingPathComponent:[@"template" stringByAppendingPathExtension:ext]];
+        assert([guide.templateData writeToURL:file atomically:YES]);
+        QPImportPreview *p = [[target snapshotForPreview] previewFile:file error:nil];
+        assert(p.added == 4 && !p.duplicates && !p.invalid && [p.contents containsString:@"绿茶\tlv cha"]);
+        if (i == 0) assert([p.contents containsString:@"绿茶\tlv cha\t900000"] &&
+                           [p.contents containsString:@"输入法\tshu ru fa\t1000000"]);
+    }
+    [findButton(guide.contentView,@"完成") performClick:nil];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.35]];
+    assert(!settings.window.attachedSheet && !target.rows.count);
+    for (NSString *ext in @[@"csv",@"tsv"]) {
+        NSURL *file = [folder URLByAppendingPathComponent:[@"blank-weight" stringByAppendingPathExtension:ext]];
+        NSString *rows = @"银行,yin hang\r\n西安,xi an,\r\n绿茶,lv cha,  \r\n输入法,shu ru fa,0\r\n";
+        writeFile([ext isEqual:@"csv"] ? rows : [rows stringByReplacingOccurrencesOfString:@"," withString:@"\t"],file);
+        QPImportPreview *p = [[target snapshotForPreview] previewFile:file error:nil];
+        assert(p.added == 4 && !p.invalid);
+        QPUserEntries *words = [[QPUserEntries alloc] initWithFile:[folder URLByAppendingPathComponent:
+            [@"normalized" stringByAppendingPathExtension:ext]] phrases:NO engine:nil];
+        assert([words reload:nil] && [words save:p.contents error:nil] && [words reload:nil]);
+        for (NSUInteger i = 0; i < 4; i++) assert([words.rows[i][2] isEqual:i == 3 ? @"0" : @"1000000"]);
+    }
+    puts("PASS format guide and CSV/TXT/TSV template round trips");
+}
+
+static void checkCSV(QPSettings *settings, Engine *engine, QPUserEntries *target, NSURL *folder) {
+    checkFormatGuide(settings,target,folder);
+    NSURL *file = [folder URLByAppendingPathComponent:@"words.CSV"];
+    writeFile(@"\uFEFF\"词语\",\"拼音\",\"权重\"\r\n"
+              @"\"输入法\", \"shu ru fa\", 2000000\r\n绿茶,,\r\n输入法,srf,8\r\n"
+              @"银行,yin hang,42\r\n西安,xi'an\r\n绿茶,lǜ chá\r\n"
+              @"无效,wu xiao,-1\r\n\"词,语\",ci yu\r\n\"换行\n示例\n内容\",,\r\n"
+              @"多列,duo lie,1,2\r\n错误,abc,9\r\n超限,,1000000000\r\n",file);
+    NSError *error = nil;
+    QPImportPreview *result = [[target snapshotForPreview] previewFile:file error:&error];
+    assert(result && !error && [result.format containsString:@"CSV"]);
+    assert(result.added == 4 && result.duplicates == 2 && result.invalid == 6);
+    assert([result.details containsString:@"8、9、10、13、14、15"]);
+    assert([result.details containsString:@"第 8 行"] && [result.details containsString:@"权重"]);
+    assert([result.contents isEqual:@"输入法\tshu ru fa\t2000000\n绿茶\tlv cha\t1000000\n银行\tyin hang\t42\n西安\txi an\t1000000"]);
+    assert(!target.rows.count && !engine.vocabularyCount);
+    [settings confirmImport:result];
+    dismissAlert(settings,NSAlertSecondButtonReturn);
+    assert(!target.rows.count && !engine.vocabularyCount);
+    [settings confirmImport:result];
+    dismissAlert(settings,NSAlertFirstButtonReturn);
+    assert(target.rows.count == 4 && [engine lookup:@"lvcha"].firstObject.customWord);
+    NSTableView *table = [settings valueForKey:@"table"];
+    assert([table.tableColumns[0].title isEqual:@"词语"] && [table.tableColumns[1].title isEqual:@"拼音"]);
+    assert([[table.dataSource tableView:table objectValueForTableColumn:table.tableColumns[0] row:0] isEqual:@"输入法"]);
+    assert([[table.dataSource tableView:table objectValueForTableColumn:table.tableColumns[1] row:0] isEqual:@"shu ru fa"]);
+    if (getenv("QP_SETTINGS_PREVIEW")) preview(settings.window,@"build/settings-imported.png");
+    assert([engine lookup:@"yinhang"].firstObject.customWord);
+    result = [target previewFile:file error:&error];
+    assert(result && !result.added && result.duplicates == 6);
+    clickPage(settings,@"撤销导入");
+    assert(!target.rows.count && !engine.vocabularyCount);
+
+    writeFile(@"输入法,shurufa,1\n绿茶\n字在,,0\n",file);
+    result = [target previewFile:file error:&error];
+    assert(result.added == 3 && [result.contents containsString:@"字在\tzi zai\t0"]);
+    writeFile(@"词语,拼音\n重,zhong\n重,chong\n重,ZHONG\n",file);
+    QPUserEntries *source = [target snapshotForPreview];
+    dispatch_sync(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        QPImportPreview *readings = [source previewFile:file error:nil];
+        assert(readings.added == 2 && readings.duplicates == 1 && !readings.invalid);
+    });
+    assert([@"Word,Weight\r\n绿茶,999999999" writeToURL:file atomically:YES encoding:NSUTF16StringEncoding error:nil]);
+    result = [target previewFile:file error:&error];
+    assert(result.added == 1 && [result.contents isEqual:@"绿茶\tlv cha\t999999999"]);
+    writeFile(@"word,pinyin,weight\n\"绿茶\",\"lv cha\",\"10\"\n\"词\"\"条\",ci tiao,3",file);
+    result = [target previewFile:file error:&error];
+    assert(result.added == 1 && result.invalid == 1 && [result.contents isEqual:@"绿茶\tlv cha\t10"]);
+    writeFile(@"绿茶\n\"未结束\n输入法",file);
+    assert(![target previewFile:file error:&error] && [error.localizedDescription containsString:@"第 2 行"]);
+    writeFile(@"绿茶，lv cha，900000",file);
+    assert([[target previewFile:file error:nil].details containsString:@"英文逗号"]);
+    writeFile(@"lv cha,绿茶,900000",file);
+    assert([[target previewFile:file error:nil].details containsString:@"第一列"]);
+    writeFile([@"" stringByPaddingToLength:10001 withString:@"\n" startingAtIndex:0],file);
+    assert(![target previewFile:file error:&error] && [error.localizedDescription containsString:@"10,000"]);
+    assert(!target.rows.count && !engine.vocabularyCount);
+    puts("PASS CSV vocabulary headers, quotes, readings, weights, invalid rows, duplicate handling, merge and undo");
+}
+
 static void checkImport(QPSettings *settings, Engine *engine, NSURL *folder, QuickText *quick) {
     NSSegmentedControl *tabs = [settings valueForKey:@"tabs"];
     for (NSInteger page=3; page<=4; ++page) {
@@ -556,6 +669,7 @@ static void checkImport(QPSettings *settings, Engine *engine, NSURL *folder, Qui
         assert([tabs sendAction:tabs.action to:tabs.target]);
         QPUserEntries *target = [settings valueForKey:@"entries"];
         assert(!target.rows.count);
+        if (page == 3) checkCSV(settings,engine,target,folder);
         NSURL *file = [folder URLByAppendingPathComponent:@"new.txt"];
         if (page==3) writeFile(@"绿茶\r\n绿茶\r\n非汉字123\r\n",file);
         else assert([@"hf,3=第三条\nhf,1=第一条=a\nhf,2=第二条\nhf,2=第二条\nrq,1=保留缩写\nbad,1=$year"
@@ -691,6 +805,118 @@ static void checkSpelling(QPSettings *settings, InputModes *modes, Engine *engin
     puts("PASS spelling preferences, quick picks, shuangpin offsets and 9 fuzzy pairs");
 }
 
+static void checkNewControls(QPSettings *settings, InputModes *modes) {
+    NSSegmentedControl *tabs = [settings valueForKey:@"tabs"];
+    NSArray *names = @[@"竖排候选",@"直接输入缩写显示快捷短语",@"自动识别邮箱和网址",
+                       @"中英文连续上屏时加空格",@"直角引号「」和『』",@"左右键移动拼音光标"];
+    NSInteger pages[] = {1,0,2,2,2,1};
+    for (NSUInteger i=0; i<names.count; ++i) {
+        tabs.selectedSegment = pages[i];
+        assert([tabs sendAction:tabs.action to:tabs.target]);
+        NSUInteger prior = modes.typingOptions;
+        clickPage(settings,names[i]);
+        InputModes *again = [[InputModes alloc] initWithDefaults:modes.settings];
+        assert(again.typingOptions == (prior ^ (1u<<i)));
+        if (i==0 && getenv("QP_SETTINGS_PREVIEW")) preview(settings.window,@"build/settings-vertical.png");
+        clickPage(settings,names[i]);
+        assert(modes.typingOptions == prior);
+    }
+    tabs.selectedSegment = 5;
+    assert([tabs sendAction:tabs.action to:tabs.target]);
+    clickPage(settings,@"键位图…");
+    assert(settings.window.attachedSheet);
+    if (getenv("QP_SETTINGS_PREVIEW")) preview(settings.window.attachedSheet,@"build/settings-map.png");
+    dismissAlert(settings,NSAlertFirstButtonReturn);
+    tabs.selectedSegment = 6;
+    assert([tabs sendAction:tabs.action to:tabs.target]);
+    NSPopUpButton *picker = menuFor(settings,@"关闭");
+    choose(picker,24);
+    assert([modes.shortcuts[0] isEqual:@"x"]);
+    choose(picker,0);
+    assert(!modes.shortcuts[0].length);
+    puts("PASS six typing options, key chart, shortcut assignment and disable");
+}
+
+static void checkBackup(Engine *engine, NSURL *folder, InputModes *modes) {
+    NSURL *file = [folder URLByAppendingPathComponent:@"test.plist"];
+    NSURL *words = [folder URLByAppendingPathComponent:@"manual.tsv"];
+    NSURL *phrases = [folder URLByAppendingPathComponent:@"manual.txt"];
+    writeFile(@"输入法\tshu ru fa\n",words);
+    writeFile(@"hf 已收到\nhf 稍后回复\n",phrases);
+    modes.spelling = QPNatural;
+    modes.typingOptions = QPAllOptions;
+    modes.shortcuts = @[@"x",@"d",@""];
+    modes.shortcuts = @[@"x",@"x",@""];
+    assert([modes.shortcuts[1] isEqual:@"d"]);
+    modes.appLanguage = QPLanguageEnglish;
+    modes.restoreFromABC = YES;
+    NSDictionary *original = modes.backupSettings;
+    QPUserBackup *backup = [[QPUserBackup alloc] initWithModes:modes vocabulary:words phrases:phrases];
+    assert(![backup exportTo:words error:nil]);
+    assert([backup exportTo:file error:nil]);
+    modes.restoreFromABC = NO;
+    modes.typingOptions = 0;
+    modes.appLanguage = QPLanguageChinese;
+    writeFile(@"",words);
+    assert([backup preview:file error:nil]);
+    writeFile(@"hf 改动",phrases);
+    assert(![backup restore:nil] && modes.typingOptions == 0);
+    assert([backup preview:file error:nil] && [backup restore:nil]);
+    assert([original isEqual:modes.backupSettings] && modes.appLanguage == QPLanguageEnglish);
+    assert(modes.restoreFromABC);
+    NSMutableDictionary *legacy = original.mutableCopy;
+    [legacy removeObjectForKey:@"restoreFromABC"];
+    modes.restoreFromABC = NO;
+    assert([modes restoreSettings:legacy apply:YES] && !modes.restoreFromABC);
+    legacy[@"unexpected"] = @YES;
+    assert(![modes restoreSettings:legacy apply:YES]);
+    [legacy removeObjectForKey:@"unexpected"];
+    legacy[@"restoreFromABC"] = @2;
+    assert(![modes restoreSettings:legacy apply:YES] && !modes.restoreFromABC);
+    assert([modes restoreSettings:original apply:YES] && modes.restoreFromABC);
+    assert([[NSString stringWithContentsOfURL:words encoding:NSUTF8StringEncoding error:nil] hasPrefix:@"输入法"]);
+    assert(![backup restore:nil]);
+    writeFile(@"bad",file);
+    assert(![backup preview:file error:nil]);
+    NSMutableDictionary *bad = original.mutableCopy;
+    bad[@"count"] = @(-2);
+    assert(![modes restoreSettings:bad apply:YES] && [modes.backupSettings isEqual:original]);
+    Session *session = [[Session alloc] initWithEngine:engine];
+    session.quickText = [[QuickText alloc] initWithFile:phrases];
+    [session restoreRaw:@"hf"];
+    NSString *top = session.items.firstObject.text;
+    [session.quickText preparePhrases];
+    session.typingOptions = QPDirectPhrases;
+    [session restoreRaw:@"hf"];
+    assert([session.items.firstObject.text isEqual:top] && [session.items[1].text isEqual:@"已收到"]);
+    assert(![session canSaveCandidate:1] && [session choose:1] && [session.commit isEqual:@"已收到"]);
+    [session restoreRaw:@";hf"];
+    assert([session.items.firstObject.text isEqual:@"已收到"]);
+    assert(![session.quickText directPhrases:@"jt"]);
+    [session restoreRaw:@"shi"];
+    NSArray *ordinary = [session.items valueForKey:@"text"];
+    NSInteger index = (NSInteger)ordinary.count - 1;
+    while (index >= 8 && ![session canSaveCandidate:index]) --index;
+    assert(index >= 8);
+    NSString *later = ordinary[index];
+    writeFile([NSString stringWithFormat:@"shi %@\nshi 短语用例\nshi %@\nshi 第四条\n",later,ordinary.firstObject],phrases);
+    [session.quickText invalidatePhrases];
+    [session restoreRaw:@"shi"];
+    NSMutableArray *ordered = ordinary.mutableCopy;
+    [ordered removeObject:later];
+    [ordered insertObject:later atIndex:1];
+    [ordered insertObject:@"短语用例" atIndex:2];
+    assert([[session.items valueForKey:@"text"] isEqual:ordered]);
+    assert([session canSaveCandidate:0] && ![session canSaveCandidate:1]);
+    assert([session choose:1] && [session.commit isEqual:later] && !session.raw.length);
+    [session restoreRaw:@";shi"];
+    assert(session.items.count == 4 && [session.items.lastObject.text isEqual:@"第四条"]);
+    session.typingOptions = 0;
+    [session restoreRaw:@"shi"];
+    assert([[session.items valueForKey:@"text"] isEqual:ordinary]);
+    puts("PASS backup, changed files, invalid settings, direct phrases and reserved shortcuts");
+}
+
 static void checkWindow(Engine *engine, NSURL *folder, NSString *resources) {
     NSString *suite = NSUUID.UUID.UUIDString;
     InputModes *modes = [[InputModes alloc] initWithDefaults:[[NSUserDefaults alloc] initWithSuiteName:suite]];
@@ -757,7 +983,22 @@ static void checkWindow(Engine *engine, NSURL *folder, NSString *resources) {
     checkPhraseEditor(settings,shortcuts);
     checkReload(settings,engine,shortcuts);
     checkSpelling(settings,modes,engine);
+    if (getenv("QP_SETTINGS_PREVIEW")) preview(settings.window,@"build/settings-5.png");
     checkImport(settings,engine,folder,shortcuts);
+    tabs.selectedSegment = 6;
+    assert([tabs sendAction:tabs.action to:tabs.target]);
+    assert(findButton([settings valueForKey:@"page"],@"导出备份…"));
+    if (getenv("QP_SETTINGS_PREVIEW")) preview(settings.window,@"build/settings-6.png");
+    [settings addText:@"输入法" abbreviation:@"srf" asPhrase:YES from:ctl];
+    assert([[[settings valueForKey:@"text"] string] isEqual:@"输入法"]);
+    assert([[[settings valueForKey:@"code"] stringValue] isEqual:@"srf"]);
+    [findButton(settings.window.attachedSheet.contentView,@"取消") performClick:nil];
+    [settings addText:@"输入法" abbreviation:@"srf" asPhrase:NO from:ctl];
+    assert([[[settings valueForKey:@"word"] stringValue] isEqual:@"输入法"]);
+    assert([[[settings valueForKey:@"code"] stringValue] isEqual:@"shu ru fa"]);
+    [findButton(settings.window.attachedSheet.contentView,@"取消") performClick:nil];
+    checkNewControls(settings,modes);
+    checkBackup(engine,folder,modes);
     [settings close];
     [smart shutdown];
     [modes.settings removePersistentDomainForName:suite];

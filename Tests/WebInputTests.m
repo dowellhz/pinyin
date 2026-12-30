@@ -1,5 +1,6 @@
 #import "Controller.h"
 #import <WebKit/WebKit.h>
+#import <Carbon/Carbon.h>
 
 static void spin(void) {
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
@@ -42,7 +43,8 @@ static void type(QingInputController *ctl, WebEditor *editor, NSString *keys) {
         NSString *ch = [keys substringWithRange:NSMakeRange(i, 1)];
         NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
             timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:0 context:nil characters:ch
-            charactersIgnoringModifiers:ch isARepeat:NO keyCode:0];
+            charactersIgnoringModifiers:ch isARepeat:NO keyCode:[ch isEqual:@"\uf702"] ? kVK_LeftArrow :
+                [ch isEqual:@"\x7f"] ? kVK_Delete : 0];
         assert([ctl handleEvent:event client:editor]);
     }
 }
@@ -105,6 +107,77 @@ int main(int argc, char **argv) {
             type(ctl, editor, @"nihao ");
             assert([evaluate(web, script) isEqual:@"单独你好世界（你好）"]);
             assert([evaluate(web, @"starts===4 && ends===4") boolValue]);
+            modes.typingOptions |= QPEditPinyin | QPVertical;
+            type(ctl,editor,@"nixao\uf702\uf702\x7fh");
+            assert([evaluate(web,script) hasSuffix:@"nihao"]);
+            type(ctl,editor,@" name@example.com dandu1");
+            assert([evaluate(web,script) hasSuffix:@"你好name@example.com单独"] && !editor.hasMarkedText);
+            assert([evaluate(web, @"starts===7 && ends===7") boolValue]);
+            type(ctl,editor,@"nihao@\x7f ");
+            assert([evaluate(web,script) hasSuffix:@"单独你好"] && !editor.hasMarkedText);
+            assert([evaluate(web, @"starts===8 && ends===8") boolValue]);
+            [ctl deactivateServer:editor];
+        }
+        // The web process can finish composition before IMK delivers its
+        // session-end callback. Never insert the old raw spelling in the new field.
+        [ctl setSimulatesServerClientTracking:YES];
+        for (int deactivate = 0; deactivate < 2; ++deactivate) {
+            evaluate(web, @"plain.value='B:';rich.textContent='';rich.focus();true");
+            [ctl activateServer:editor];
+            type(ctl,editor,@"dandu");
+            assert([evaluate(web,@"rich.textContent") isEqual:@"dandu"]);
+            void (^oldClick)(NSInteger) = ctl.candidateClickHandler;
+            assert(oldClick);
+            evaluate(web,@"plain.focus();plain.setSelectionRange(2,2);true");
+            spin();
+            if (deactivate) {
+                [ctl deactivateServer:editor];
+                [ctl activateServer:editor];
+            } else {
+                [ctl commitComposition:editor];
+            }
+            oldClick(0);
+            assert([evaluate(web,@"plain.value") isEqual:@"B:"]);
+            type(ctl,editor,@"nihao ");
+            assert([evaluate(web,@"plain.value") isEqual:@"B:你好"]);
+            [ctl deactivateServer:editor];
+        }
+        // The bridge receives no focus callback and exposes no marked range.
+        // Simulate the system click counter independently of web content.
+        for (int action = 0; action < 5; ++action) {
+            evaluate(web, @"plain.value='B:';rich.textContent='';rich.focus();true");
+            [ctl activateServer:editor];
+            ctl.simulatedMouseDownCount = UINT32_MAX;
+            type(ctl,editor,@"dandu");
+            void (^click)(NSInteger) = ctl.candidateClickHandler;
+            assert(click);
+            if (action == 0) {
+                ++ctl.simulatedMouseDownCount;
+                click(0);
+                assert([evaluate(web,@"rich.textContent") isEqual:@"单独"]);
+            } else {
+                ++ctl.simulatedMouseDownCount;
+                evaluate(web,@"plain.focus();plain.setSelectionRange(2,2);true");
+                spin();
+                if (action == 1) {
+                    type(ctl,editor,@"n");
+                    assert([evaluate(web,@"plain.value") isEqual:@"B:n"]);
+                } else if (action == 2) {
+                    ++ctl.simulatedMouseDownCount;
+                    click(0);
+                } else {
+                    BOOL space = action == 3;
+                    NSString *key = space ? @" " : @"\x1b";
+                    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:0 context:nil
+                        characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:space ? kVK_Space : kVK_Escape];
+                    assert(![ctl handleEvent:event client:editor]);
+                }
+                if (action != 1) assert([evaluate(web,@"plain.value") isEqual:@"B:"]);
+                click(0);
+                type(ctl,editor,action == 1 ? @"ihao " : @"nihao ");
+                assert([evaluate(web,@"plain.value") isEqual:@"B:你好"]);
+            }
             [ctl deactivateServer:editor];
         }
         puts("WebKit input and contenteditable: composition, space, digit, click and stale click OK");

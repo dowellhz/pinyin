@@ -48,13 +48,15 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     NSRect _lastCaret;
     NSInteger _lastTotal;
     NSInteger _lastStart;
-    BOOL _lastExpanded;
+    BOOL _lastExpanded, _vertical;
 }
 - (NSRect)prepare:(id<CandidateSource>)session inFrame:(NSRect)visible near:(NSRect)caret changed:(BOOL *)outChanged {
     self.candidateMenu=nil;
     BOOL predicting = [session respondsToSelector:@selector(predicting)] && session.predicting;
     NSInteger start = session.pageStart;
     BOOL expanded = [session respondsToSelector:@selector(expanded)] && session.expanded;
+    BOOL vertical = [session respondsToSelector:@selector(vertical)] && session.vertical;
+    if (vertical) expanded = NO;
     NSInteger total = (NSInteger)session.items.count;
     NSInteger columns = [session respondsToSelector:@selector(candidateCount)] ? session.candidateCount : PageSize;
     if (columns != 5 && columns != 7) columns = PageSize;
@@ -74,7 +76,7 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     }
 
     NSFont *font = _wordStyle[NSFontAttributeName];
-    if (_labels && _columns == columns && font.pointSize == size && _predicting == predicting && _selected == sel &&
+    if (_labels && _vertical == vertical && _columns == columns && font.pointSize == size && _predicting == predicting && _selected == sel &&
         _lastStart == start && _lastTotal == total && _lastExpanded == expanded &&
         NSEqualRects(_lastVisible, visible) && NSEqualRects(_lastCaret, caret) &&
         ((_syllableLabel == syl) || (_syllableLabel && syl && [_syllableLabel isEqualToString:syl])) &&
@@ -89,6 +91,7 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     _lastStart = start;
     _lastTotal = total;
     _lastExpanded = expanded;
+    _vertical = vertical;
 
     _columns = columns;
     if (font.pointSize != size) _wordStyle = @{NSFontAttributeName:[NSFont systemFontOfSize:size]};
@@ -107,7 +110,8 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     if (_syllableLabel.length) {
         leading = ceil([_syllableLabel sizeWithAttributes:sylMeasureStyle].width)+23;
     }
-    _geometry = layoutCandidates(visible, caret, widths, start, total, leading, expanded, columns, size);
+    _geometry = vertical ? layoutVerticalCandidates(visible, caret, widths, start, total, leading, columns, size)
+                         : layoutCandidates(visible, caret, widths, start, total, leading, expanded, columns, size);
     self.labels = labels;
     self.selected = sel;
     if (outChanged) *outChanged = YES;

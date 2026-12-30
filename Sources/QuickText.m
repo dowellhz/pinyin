@@ -120,7 +120,21 @@
     if (!value.length || value.length > 2000) return nil;
     return @[[line substringToIndex:r.location].lowercaseString, value];
 }
-- (void)invalidatePhrases { _modified = nil; }
+- (void)invalidatePhrases {
+    _modified = nil;
+    if (_phrases) [self preparePhrases];
+}
+- (void)preparePhrases {
+    [self refresh];
+    if (!_phrases) _phrases = @{};
+}
+- (NSArray<NSString *> *)directPhrases:(NSString *)code {
+    if (!code.length || code.length > 24 || [code hasPrefix:@"xm"] ||
+        [@[@"dy",@"jt",@"rq",@"sj"] containsObject:code]) return nil;
+    // No file lookups on the ordinary pinyin path.
+    NSOrderedSet *group = _phrases[code];
+    return group.count > 3 ? [group objectsAtIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,3)]] : group.array;
+}
 #endif
 - (void)refresh {
     NSDictionary *attr=[NSFileManager.defaultManager attributesOfItemAtPath:_file.path error:nil];

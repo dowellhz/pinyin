@@ -4,6 +4,8 @@ import Cocoa
 import Carbon
 
 let store = CommandLine.arguments.contains("--store")
+let traceSwitch = CommandLine.arguments.contains("--imk-switch")
+let traceIMK = traceSwitch || CommandLine.arguments.contains("--imk")
 let bundleID = store ? "com.linlu.zizai.inputmethod.ZiZai" : "local.inputmethod.QingPin"
 func sourceID(_ item: TISInputSource) -> String {
     guard let value = TISGetInputSourceProperty(item, kTISPropertyInputSourceID) else { return "" }
@@ -79,11 +81,60 @@ func waitForCandidatePanel(visible: Bool) -> Bool {
     return false
 }
 
+// Fresh process per run. Only the test view receives events. No registration,
+// explicit context activation, committed text or logging of editor contents.
+func traceWakeup(_ text: NSTextView, _ window: NSWindow, _ original: TISInputSource,
+                 _ sources: [TISInputSource]) -> Int32 {
+    func ready(_ expected: TISInputSource) -> Bool {
+        guard NSApp.isActive, window.isKeyWindow, window.firstResponder === text,
+              !IsSecureEventInputEnabled(),
+              let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return false }
+        return sourceID(source) == sourceID(expected)
+    }
+    guard sourceID(original) == bundleID + ".pinyin", ready(original) else {
+        print("Select ZiZai in Chinese mode before running the IMK probe")
+        return 77
+    }
+    if traceSwitch {
+        guard let abc = sources.first(where: { sourceID($0) == "com.apple.keylayout.ABC" }) else { return 77 }
+        NSLog("IMK probe: selecting ABC")
+        guard TISSelectInputSource(abc) == noErr else { return 21 }
+        waitForInput(0.22)
+        guard ready(abc) else { NSLog("IMK probe: interrupted, check input source"); return 22 }
+        NSLog("IMK probe: restoring original source")
+        let status = TISSelectInputSource(original)
+        NSLog("IMK probe: restore returned %d", status)
+        guard status == noErr else { return 23 }
+        waitForInput(0.35)
+    }
+    for round in 1...3 {
+        for (code, mark) in [(UInt16(45), true), (UInt16(53), false)] {
+            guard ready(original),
+                  let cg = CGEvent(keyboardEventSource:nil, virtualKey:code, keyDown:true) else { return 24 }
+            cg.flags = []
+            guard let event = NSEvent(cgEvent:cg), let context = text.inputContext else { return 25 }
+            NSLog("IMK probe: round %d begin %@", round, mark ? "composition" : "cancel")
+            let start = ProcessInfo.processInfo.systemUptime
+            let handled = context.handleEvent(event)
+            let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
+            NSLog("IMK probe: returned in %.2f ms, handled %d", ms, handled ? 1 : 0)
+            waitForInput(0.09)
+            guard handled, text.hasMarkedText() == mark, text.string == (mark ? "n" : "") else {
+                NSLog("IMK probe: unexpected editor state")
+                return 26
+            }
+        }
+    }
+    guard ready(original) else { return 27 }
+    NSLog("IMK probe: PASS, original source verified")
+    return 0
+}
+
 func test() -> Int32 {
     let app = NSApplication.shared
     guard let screen = NSScreen.main else { print("No visible screen"); return 77 }
     guard !IsSecureEventInputEnabled() else { print("Secure input active. No keyboard changes made."); return 77 }
-    if !store {
+    if !store && !traceIMK {
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Input Methods/QingPin.app")
         let status = TISRegisterInputSource(url as CFURL)
         if status != noErr { print("Registration returned", status) }
@@ -116,14 +167,14 @@ func test() -> Int32 {
         if app.isActive && window.isKeyWindow { break }
     }
     defer {
-        if let now = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), sourceID(now) == sourceID(pinyin) {
+        if !traceIMK, let now = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), sourceID(now) == sourceID(pinyin) {
             print("Restored input source", TISSelectInputSource(original))
         }
         window.orderOut(nil)
         if app.isActive { previous?.activate(options: []) }
     }
     guard app.isActive, window.isKeyWindow else { print("Test window inactive"); return 3 }
-    text.inputContext?.activate()
+    if traceIMK { return traceWakeup(text, window, original, sources) }
     let result = TISSelectInputSource(pinyin)
     guard result == noErr else { print("Unable to select IME", result); return 4 }
     waitForInput(0.6)

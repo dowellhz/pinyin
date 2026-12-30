@@ -6,6 +6,7 @@
 NSURL *QPVocabularyFileURL(void);
 
 @interface QingInputController : IMKInputController
+- (void)applyRestoredSettings;
 - (void)showPreferences:(id)sender;
 + (void)configureSharedEngine:(Engine *)engine
                        ranker:(SmartRanker *)ranker
@@ -17,6 +18,7 @@ NSURL *QPVocabularyFileURL(void);
 @property(nonatomic, readonly) Session *session;
 @property(nonatomic, readonly) BOOL candidatesVisible;
 @property(nonatomic, readonly, copy) void (^candidateClickHandler)(NSInteger index);
+@property(nonatomic) uint32_t simulatedMouseDownCount;
 - (void)setSimulatedFocusedClient:(id<IMKTextInput>)client;
 - (void)setSimulatesServerClientTracking:(BOOL)enabled;
 - (void)recoverBlockedInput:(id)sender;

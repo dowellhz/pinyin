@@ -33,6 +33,23 @@
 }
 @end
 
+static BOOL validKeys(NSArray *keys) {
+    if (![keys isKindOfClass:NSArray.class] || keys.count != QPShortcutCount) return NO;
+    NSMutableSet *used = [NSMutableSet set];
+    for (NSString *key in keys) {
+        if (![key isKindOfClass:NSString.class]) return NO;
+        if (!key.length) continue;
+        if (key.length != 1 || [key characterAtIndex:0] < 'a' || [key characterAtIndex:0] > 'z' ||
+            [used containsObject:key]) return NO;
+        [used addObject:key];
+    }
+    return YES;
+}
+
+@interface InputModes ()
+@property(nonatomic) NSUInteger restoreGeneration;
+@end
+
 @implementation InputModes {
     NSUserDefaults *_settings;
     NSMutableDictionary *_saved;
@@ -40,6 +57,7 @@
     NSStatusItem *_indicator;
     BOOL _selected;
     BOOL _manual;
+    QPSpelling _lastDouble;
 }
 - (instancetype)initWithDefaults:(NSUserDefaults *)settings {
     if ((self=[super init])) {
@@ -47,6 +65,11 @@
         NSInteger layout = [settings integerForKey:@"SpellingLayout"];
         _spelling = layout == QPFlypy || layout == QPNatural ? layout : QPFullPinyin;
         _fuzzySounds = [settings integerForKey:@"FuzzySounds"] & QPFuzzyMask;
+        _lastDouble = _spelling ?: ([settings integerForKey:@"LastDouble"] == QPNatural ? QPNatural : QPFlypy);
+        _typingOptions = [settings objectForKey:@"TypingOptions"] ?
+            [settings integerForKey:@"TypingOptions"] & QPAllOptions : QPSmartASCII;
+        NSArray *keys = [settings arrayForKey:@"TypingShortcuts"];
+        _shortcuts = validKeys(keys) ? keys : @[@"p",@"",@""];
         _quickPick = [settings boolForKey:@"QuickPick"];
         NSInteger width = [settings integerForKey:@"CandidateCount"];
         _candidateCount = width == 5 || width == 7 ? width : 8;
@@ -59,6 +82,9 @@
             ? paging.unsignedIntegerValue & (QPPageDefault | QPPageTab) : QPPageDefault;
         _tapEnabled=![settings boolForKey:@"DisableShiftTap"];
         _remember=[settings boolForKey:@"RememberApps"];
+        // Before the two options were separated, remembering apps also restored ABC.
+        _restoreFromABC = [settings objectForKey:@"RestoreFromABC"] ?
+            [settings boolForKey:@"RestoreFromABC"] : _remember;
         _englishPunctuation = [settings boolForKey:@"EnglishPunctuation"];
         _showStatus = ![settings boolForKey:@"HideInputStatus"];
         _saved=[[settings dictionaryForKey:@"ApplicationModes"] mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -69,8 +95,90 @@
 }
 - (void)setSpelling:(QPSpelling)layout {
     if (layout < QPFullPinyin || layout > QPNatural) return;
+    if (layout) {
+        _lastDouble = layout;
+        [_settings setInteger:layout forKey:@"LastDouble"];
+    }
     _spelling = layout;
     [_settings setInteger:layout forKey:@"SpellingLayout"];
+}
+- (void)toggleSpelling { self.spelling = _spelling ? QPFullPinyin : _lastDouble; }
+- (void)setTypingOptions:(QPTypingOptions)value {
+    _typingOptions = value & QPAllOptions;
+    [_settings setInteger:_typingOptions forKey:@"TypingOptions"];
+}
+- (void)setShortcuts:(NSArray<NSString *> *)keys {
+    if (!validKeys(keys)) return;
+    _shortcuts = keys.copy;
+    [_settings setObject:_shortcuts forKey:@"TypingShortcuts"];
+}
+
+- (NSDictionary *)backupSettings {
+    return @{@"layout":@(_spelling), @"double":@(_lastDouble), @"sounds":@(_fuzzySounds),
+             @"pick":@(_quickPick), @"size":@(_candidateFontSize), @"count":@(_candidateCount),
+             @"options":@(_typingOptions), @"keys":_shortcuts, @"paging":@(_pagingKeys),
+             @"tap":@(_tapEnabled), @"status":@(_showStatus), @"remember":@(_remember),
+             @"restoreFromABC":@(_restoreFromABC),
+             @"marks":@(_englishPunctuation), @"pair":@(_pairPunctuation), @"toggle":@(_punctuationShortcut),
+             @"languages":_languages.copy, @"punctuation":_punctuation.copy,
+             @"DisableSmartRanking":@([_settings boolForKey:@"DisableSmartRanking"]),
+             @"DisableCorrections":@([_settings boolForKey:@"DisableCorrections"]),
+             @"DisableEnglish":@([_settings boolForKey:@"DisableEnglish"]),
+             @"PredictNext":@([_settings boolForKey:@"PredictNext"])};
+}
+- (BOOL)restoreSettings:(NSDictionary *)values apply:(BOOL)apply {
+    NSDictionary *schema = self.backupSettings;
+    if (![values isKindOfClass:NSDictionary.class] || !validKeys(values[@"keys"])) return NO;
+    // Older backups have no source preference. Keep the local choice in that case.
+    BOOL legacy = !values[@"restoreFromABC"];
+    if (values.count + legacy != schema.count) return NO;
+    NSDictionary *limits = @{@"layout":@(QPNatural), @"double":@(QPNatural), @"sounds":@(QPFuzzyMask),
+        @"size":@24, @"count":@8, @"options":@(QPAllOptions), @"paging":@(QPPageDefault | QPPageTab)};
+    for (NSString *key in schema) {
+        id value = values[key];
+        if ([key isEqual:@"keys"] || (legacy && [key isEqual:@"restoreFromABC"])) continue;
+        if ([schema[key] isKindOfClass:NSDictionary.class]) {
+            if (![value isKindOfClass:NSDictionary.class] || [value count] > 4096) return NO;
+            NSInteger max = [key isEqual:@"languages"] ? QPLanguageEnglish : QPPunctuationEnglish;
+            for (NSString *app in value) {
+                NSNumber *mode = value[app];
+                if (![app isKindOfClass:NSString.class] || !app.length || app.length > 255 ||
+                    ![mode isKindOfClass:NSNumber.class] || mode.integerValue < 1 ||
+                    mode.integerValue > max || ![mode isEqual:@(mode.integerValue)]) return NO;
+            }
+        } else if (![value isKindOfClass:NSNumber.class] || [value integerValue] < 0 ||
+                   [value integerValue] > [limits[key] ?: @1 integerValue] ||
+                   ![value isEqual:@([value integerValue])]) return NO;
+    }
+    if (![values[@"double"] integerValue] || [values[@"size"] integerValue] < 13 ||
+        ![@[@5,@7,@8] containsObject:values[@"count"]]) return NO;
+    if (!apply) return YES;
+    self.spelling = [values[@"double"] integerValue];
+    self.spelling = [values[@"layout"] integerValue];
+    self.fuzzySounds = [values[@"sounds"] integerValue];
+    self.quickPick = [values[@"pick"] boolValue];
+    self.candidateFontSize = [values[@"size"] integerValue];
+    self.candidateCount = [values[@"count"] integerValue];
+    self.typingOptions = [values[@"options"] integerValue];
+    self.shortcuts = values[@"keys"];
+    self.pagingKeys = [values[@"paging"] integerValue];
+    self.tapEnabled = [values[@"tap"] boolValue];
+    self.showStatus = [values[@"status"] boolValue];
+    self.remember = [values[@"remember"] boolValue];
+    if (!legacy) self.restoreFromABC = [values[@"restoreFromABC"] boolValue];
+    self.englishPunctuation = [values[@"marks"] boolValue];
+    self.pairPunctuation = [values[@"pair"] boolValue];
+    self.punctuationShortcut = [values[@"toggle"] boolValue];
+    _languages = [values[@"languages"] mutableCopy];
+    _punctuation = [values[@"punctuation"] mutableCopy];
+    [_settings setObject:_languages forKey:@"ApplicationLanguages"];
+    [_settings setObject:_punctuation forKey:@"ApplicationPunctuation"];
+    for (NSString *key in @[@"DisableSmartRanking",@"DisableCorrections",@"DisableEnglish",@"PredictNext"])
+        [_settings setBool:[values[key] boolValue] forKey:key];
+    NSString *current = _application;
+    _application = nil;
+    [self enter:current];
+    return YES;
 }
 - (void)setFuzzySounds:(NSUInteger)mask {
     _fuzzySounds = mask & QPFuzzyMask;
@@ -174,6 +282,7 @@
 }
 - (void)setAppLanguage:(QPAppLanguage)value {
     if (!_application.length || value < QPLanguageInherit || value > QPLanguageEnglish) return;
+    ++_restoreGeneration;
     _appLanguage = value;
     _languages[_application] = value ? @(value) : nil;
     [_settings setObject:_languages forKey:@"ApplicationLanguages"];
@@ -181,13 +290,22 @@
     else [self applyLanguage];
 }
 - (void)setRemember:(BOOL)value {
+    ++_restoreGeneration;
+    // Persist the independent choice before changing the legacy key.
+    [_settings setBool:_restoreFromABC forKey:@"RestoreFromABC"];
     _remember=value;
     [_settings setBool:value forKey:@"RememberApps"];
     if (_appLanguage == QPLanguageInherit) [self applyLanguage];
 }
+- (void)setRestoreFromABC:(BOOL)value {
+    ++_restoreGeneration;
+    _restoreFromABC = value;
+    [_settings setBool:value forKey:@"RestoreFromABC"];
+}
 - (void)enter:(NSString *)identifier {
     if ([identifier isEqual:_application] ||
         [identifier isEqual:NSBundle.mainBundle.bundleIdentifier]) return;
+    ++_restoreGeneration;
     _application = identifier.length ? identifier.copy : nil;
     NSNumber *language = _application ? _languages[_application] : nil;
     NSNumber *marks = _application ? _punctuation[_application] : nil;
@@ -198,6 +316,7 @@
     [self applyLanguage];
 }
 - (void)setUseEnglish:(BOOL)value {
+    ++_restoreGeneration;
     _useEnglish=value;
     if (self.remembersLanguage && _application.length) {
         _saved[_application]=@(value);
@@ -206,6 +325,7 @@
     [self refreshIndicator];
 }
 - (void)forget {
+    ++_restoreGeneration;
     [_saved removeAllObjects];
     [_settings removeObjectForKey:@"ApplicationModes"];
 }
@@ -213,11 +333,24 @@
     return [self shouldRestore:identifier current:source secure:secure sourceChanged:NO];
 }
 - (BOOL)shouldRestore:(NSString *)identifier current:(NSString *)source secure:(BOOL)secure sourceChanged:(BOOL)changed {
-    return self.remembersLanguage && !_useEnglish && !secure && !changed && [identifier isEqual:_application] &&
+    return _remember && _restoreFromABC && self.remembersLanguage && !_useEnglish &&
+           !secure && !changed && [identifier isEqual:_application] &&
            [source isEqual:@"com.apple.keylayout.ABC"] && [_saved[identifier] isKindOfClass:NSNumber.class] &&
            ![_saved[identifier] boolValue];
 }
 @end
+
+static BOOL canRestoreABC(InputModes *modes, NSString *identifier, NSUInteger ticket) {
+    if (!modes.remember || !modes.restoreFromABC || modes.useEnglish ||
+        ticket != modes.restoreGeneration || (NSEvent.modifierFlags & NSEventModifierFlagCapsLock)) return NO;
+    TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+    if (!source) return NO;
+    NSString *current = (__bridge NSString *)TISGetInputSourceProperty(source,kTISPropertyInputSourceID);
+    BOOL restore = [modes shouldRestore:identifier current:current secure:IsSecureEventInputEnabled()
+                         sourceChanged:ticket != modes.restoreGeneration];
+    CFRelease(source);
+    return restore;
+}
 
 // No polling, focus changes, synthetic key events or global keyboard hooks.
 // Restore only a Chinese preference explicitly saved by Shift or the menu.
@@ -225,41 +358,28 @@ void ObserveInputApps(InputModes *modes) {
     NSWorkspace *workspace=NSWorkspace.sharedWorkspace;
     [modes enter:workspace.frontmostApplication.bundleIdentifier];
     [modes updateSelectedSource];
-    __block NSUInteger generation=0;
-    __block NSUInteger sourceGeneration=0;
-    __block BOOL selectingSource=NO;
     [NSDistributedNotificationCenter.defaultCenter addObserverForName:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
         (void)notification;
-        if (!selectingSource) ++sourceGeneration;
+        // A manual change can arrive alongside the notification for our own selection.
+        ++modes.restoreGeneration;
         dispatch_async(dispatch_get_main_queue(), ^{ [modes updateSelectedSource]; });
     }];
     [workspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
         NSRunningApplication *app=notification.userInfo[NSWorkspaceApplicationKey];
         NSString *identifier=app.bundleIdentifier;
-        NSUInteger ticket=++generation;
-        NSUInteger sourceTicket=sourceGeneration;
         [modes enter:identifier];
-        if (!modes.remember || !identifier.length || IsSecureEventInputEnabled()) return;
+        NSUInteger ticket = ++modes.restoreGeneration;
+        if (!identifier.length || !app.isActive || !canRestoreABC(modes,identifier,ticket)) return;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-            if (ticket!=generation || !app.isActive || !modes.remember ||
-                (NSEvent.modifierFlags & NSEventModifierFlagCapsLock)) return;
-            TISInputSourceRef source=TISCopyCurrentKeyboardInputSource();
-            if (!source) return;
-            NSString *current=(__bridge NSString *)TISGetInputSourceProperty(source,kTISPropertyInputSourceID);
-            BOOL restore=[modes shouldRestore:identifier current:current secure:IsSecureEventInputEnabled()
-                                sourceChanged:(sourceTicket!=sourceGeneration)];
-            CFRelease(source);
-            if (!restore) return;
+            if (ticket != modes.restoreGeneration || !app.isActive) return;
             NSString *modeID=[NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".pinyin"];
             if (!modeID) return;
             NSDictionary *filter=@{(__bridge NSString *)kTISPropertyInputSourceID:modeID};
             NSArray *list=CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter,false));
-            if (list.count && app.isActive) {
-                selectingSource=YES;
+            if (list.count && app.isActive && canRestoreABC(modes,identifier,ticket)) {
                 TISSelectInputSource((__bridge TISInputSourceRef)list.firstObject);
-                dispatch_async(dispatch_get_main_queue(), ^{ selectingSource=NO; });
             }
         });
     }];

@@ -2,6 +2,8 @@
 #import "Settings.h"
 #import <Carbon/Carbon.h>
 
+enum { QPAddWord = -11, QPAddPhrase = -12 };
+
 static Engine *gEngine;
 static Panel *gPanel;
 static SmartRanker *gSmart;
@@ -18,7 +20,7 @@ NSURL *QPVocabularyFileURL(void) {
     return [dir URLByAppendingPathComponent:@"QingPin/vocabulary.tsv"];
 }
 
-static void showModeTip(NSRect caret, BOOL hasCaret, BOOL useEnglish) {
+static void showModeTip(NSRect caret, BOOL hasCaret, NSString *title) {
     static NSPanel *tip;
     static NSUInteger stamp;
     if (!hasCaret || NSHeight(caret) <= 0) caret.origin = NSEvent.mouseLocation;
@@ -43,15 +45,19 @@ static void showModeTip(NSRect caret, BOOL hasCaret, BOOL useEnglish) {
         tip.contentView.layer.backgroundColor = [NSColor colorWithSRGBRed:0.90 green:0.97 blue:0.93 alpha:1].CGColor;
         [tip.contentView addSubview:label];
     }
-    [(NSTextField *)tip.contentView.subviews.firstObject setStringValue:useEnglish ? @"英" : @"中"];
-    NSRect frame = NSMakeRect(NSMinX(caret), NSMinY(caret) - 39, 44, 34);
+    NSTextField *label = (NSTextField *)tip.contentView.subviews.firstObject;
+    label.stringValue = title;
+    CGFloat width = MAX(44,ceil(label.intrinsicContentSize.width)+22);
+    label.frame = NSMakeRect(0,6,width,23);
+    NSRect frame = NSMakeRect(NSMinX(caret), NSMinY(caret) - 39, width, 34);
     for (NSScreen *screen in NSScreen.screens) {
         if (NSPointInRect(caret.origin, screen.frame)) frame = [tip constrainFrameRect:frame toScreen:screen];
     }
     [tip setFrame:frame display:YES];
     [tip orderFrontRegardless];
     NSUInteger current = ++stamp;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 540 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    int64_t duration = title.length > 4 ? 2000 : 540;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, duration * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (current == stamp) [tip orderOut:nil];
     });
 }
@@ -98,6 +104,7 @@ enum { NilFocusDisplacedCap = 8 };
     __weak id<IMKTextInput> _weakBoundClient;
     __weak id<IMKTextInput> _activeServerClient;
     const void *_foreignMarkClientPtr;
+    NSUInteger _blockedKeys;
     QPTargetSnapshot _foreignGuardedTarget;
     QPForeignEndSignal _foreignEndSignal;
     QPTargetSnapshot _foreignEndTarget;
@@ -106,7 +113,8 @@ enum { NilFocusDisplacedCap = 8 };
     BOOL _boundClientHadFocus;
     BOOL _deferredUnderNilFocus;
     NSRect _caret;
-    BOOL _hasCaret;
+    BOOL _hasCachedCaret;
+    uint32_t _markMouseDownCount;
     BOOL _handlingEvent;
     BOOL _hasIMKServer;
     BOOL _tracksServerClient;
@@ -132,6 +140,7 @@ enum { NilFocusDisplacedCap = 8 };
     gModes = modes;
     modes.openSettings = ^{ [[QingInputController new] showPreferences:nil]; };
     gShortcuts = shortcuts;
+    if (modes.typingOptions & QPDirectPhrases) [shortcuts preparePhrases];
     gPredictions = predictions;
 }
 
@@ -167,13 +176,22 @@ enum { NilFocusDisplacedCap = 8 };
     _foreignEndTarget = QPTargetSnapshotNone();
 }
 
+- (void)noteBlockedKey:(NSEvent *)event {
+    if (_blockedKeys >= 3 || !canStartCompositionEvent(event, self.activeModes.useEnglish) ||
+        event.isARepeat || QPIsSecureInputActive()) return;
+    if (++_blockedKeys == 3 && !self.isHeadlessTest)
+        showModeTip(NSZeroRect, NO, @"请按 Esc 结束选词，再点回输入框");
+}
+
 - (void)clearForeignMarkTracking {
+    _blockedKeys = 0;
     _foreignMarkClientPtr = NULL;
     _foreignGuardedTarget = QPTargetSnapshotNone();
     [self clearForeignEndAuthorization];
 }
 
 - (void)updateForeignMarkGuardForClientPtr:(const void *)ptr target:(QPTargetSnapshot)target {
+    if (ptr != _foreignMarkClientPtr) _blockedKeys = 0;
     _foreignMarkClientPtr = ptr;
     _foreignGuardedTarget = target;
     _foreignGuardedTarget.switchedDuringRead = NO;
@@ -380,7 +398,7 @@ enum { NilFocusDisplacedCap = 8 };
         _testClient = sender;
     }
 #endif
-    _hasCaret = NO;
+    _hasCachedCaret = NO;
     const void *senderPtr = (__bridge const void *)sender;
     _boundClientPtr = senderPtr;
     _weakBoundClient = sender;
@@ -420,7 +438,8 @@ enum { NilFocusDisplacedCap = 8 };
 
 - (void)changeLanguageForClient:(id<IMKTextInput>)tipClient {
     NSRect savedCaret = _caret;
-    BOOL hadCaret = _hasCaret;
+    BOOL hadCaret = _hasCachedCaret && tipClient && tipClient == _weakBoundClient &&
+                    _boundClientHadFocus && !_deferredUnderNilFocus;
     id<IMKTextInput> target = tipClient ?: [self currentClient];
     if (_session.hasActiveComposition) {
         BOOL verifyMark = _deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus;
@@ -433,10 +452,8 @@ enum { NilFocusDisplacedCap = 8 };
     InputModes *activeModes = self.activeModes;
     activeModes.useEnglish = !activeModes.useEnglish;
     if (!self.isHeadlessTest) {
-        NSRect caret = hadCaret ? savedCaret : NSZeroRect;
-        BOOL resolved = hadCaret;
-        if (!resolved && tipClient) resolved = [_session queryCaretRect:&caret inClient:tipClient];
-        showModeTip(caret, resolved, activeModes.useEnglish);
+        // An optional tip must never wait for a synchronous host geometry query.
+        showModeTip(savedCaret, hadCaret, activeModes.useEnglish ? @"英" : @"中");
     }
 }
 
@@ -649,11 +666,20 @@ enum { NilFocusDisplacedCap = 8 };
 }
 
 - (void)showPreferences:(id)sender {
+    [self.preferences presentFrom:self];
     (void)sender;
+}
+
+- (QPSettings *)preferences {
     static QPSettings *settings;
     if (!settings) settings = [[QPSettings alloc] initWithModes:self.activeModes engine:gEngine
         learning:gLearning shortcuts:gShortcuts vocabulary:QPVocabularyFileURL()];
-    [settings presentFrom:self];
+    return settings;
+}
+
+- (void)newVocabularyWord:(id)sender {
+    (void)sender;
+    if (!QPIsSecureInputActive()) [self.preferences addText:@"" abbreviation:@"" asPhrase:NO from:self];
 }
 
 - (NSMenu *)menu {
@@ -665,6 +691,7 @@ enum { NilFocusDisplacedCap = 8 };
         [menu addItem:NSMenuItem.separatorItem];
     }
     [menu addItemWithTitle:@"字在设置…" action:@selector(showPreferences:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"新增词条…" action:@selector(newVocabularyWord:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:activeModes.statusText action:nil keyEquivalent:@""];
     [menu addItemWithTitle:activeModes.useEnglish ? @"切到中文" : @"切到英文"
                     action:@selector(changeLanguage:)
@@ -709,6 +736,15 @@ enum { NilFocusDisplacedCap = 8 };
     return menu;
 }
 
+- (void)applyRestoredSettings {
+    NSUserDefaults *settings = self.activeModes.settings;
+    gSmart.enabled = ![settings boolForKey:@"DisableSmartRanking"];
+    gEngine.disableEnglish = [settings boolForKey:@"DisableEnglish"];
+    gEngine.disableCorrections = [settings boolForKey:@"DisableCorrections"];
+    gPredictions = [settings boolForKey:@"PredictNext"];
+    _session.predictionsEnabled = gPredictions;
+    [self resetLanguageContext];
+}
 - (void)toggleSmart:(id)sender {
     (void)sender;
     if (_session.predicting) [self hidePalettes];
@@ -753,7 +789,7 @@ enum { NilFocusDisplacedCap = 8 };
 - (void)hidePalettes {
     [_session cancelRanking];
     [_session dismissPrediction];
-    _hasCaret = NO;
+    _hasCachedCaret = NO;
 #ifdef QINGPIN_TESTING
     _candidatesVisible = NO;
     _candidateClickHandler = nil;
@@ -846,8 +882,8 @@ enum { NilFocusDisplacedCap = 8 };
         [self hidePalettes];
         return QPDeferredOwnershipBlocked;
     }
-    if (rec.state == QPMarkReconcileUnknown) {
-        if (focusedNow || _boundClientHadFocus) {
+    if (rec.state == QPMarkReconcileRetryActive || rec.state == QPMarkReconcileUnknown) {
+        if (rec.state == QPMarkReconcileUnknown && (focusedNow || _boundClientHadFocus)) {
             _deferredUnderNilFocus = YES;
         }
         [self hidePalettes];
@@ -897,6 +933,12 @@ enum { NilFocusDisplacedCap = 8 };
         return;
     }
     NSUInteger index = [_session.items indexOfObjectIdenticalTo:sender.representedObject];
+    if (index != NSNotFound && (sender.tag == QPAddWord || sender.tag == QPAddPhrase) && [_session canSaveCandidate:index]) {
+        Candidate *item = _session.items[index];
+        NSString *code = [_session.raw substringToIndex:MIN(item.consumed,_session.raw.length)];
+        [self.preferences addText:item.text abbreviation:code asPhrase:sender.tag == QPAddPhrase from:self];
+        return;
+    }
     if (index == NSNotFound || ![_session manage:index action:sender.tag]) { NSBeep(); return; }
     [self showCandidates:current queryCaret:NO];
 }
@@ -919,14 +961,23 @@ enum { NilFocusDisplacedCap = 8 };
                                                   focused:focusedNow] != QPDeferredOwnershipVerified) {
         return nil;
     }
-    if (![_session canManage:index]) return nil;
+    if (![_session canSaveCandidate:index]) return nil;
     NSMenu *menu = [NSMenu new];
     NSArray *titles = @[@"置顶", @"降低排序", @"恢复默认排序", @"删除这条学习记录"];
     WordPreference actions[] = {WordPin, WordLower, WordDefault, WordForget};
-    for (NSUInteger i = 0; i < titles.count; i++) {
+    BOOL manage = [_session canManage:index];
+    for (NSUInteger i = 0; manage && i < titles.count; i++) {
         NSMenuItem *entry = [menu addItemWithTitle:titles[i] action:@selector(manageWord:) keyEquivalent:@""];
         entry.target = self;
         entry.tag = actions[i];
+        entry.representedObject = _session.items[index];
+    }
+    if (manage) [menu addItem:NSMenuItem.separatorItem];
+    for (NSInteger i = 0; i < 2; ++i) {
+        NSMenuItem *entry = [menu addItemWithTitle:i ? @"存为快捷短语…" : @"添加到扩展词库…"
+                                            action:@selector(manageWord:) keyEquivalent:@""];
+        entry.target = self;
+        entry.tag = i ? QPAddPhrase : QPAddWord;
         entry.representedObject = _session.items[index];
     }
     return menu;
@@ -939,37 +990,101 @@ enum { NilFocusDisplacedCap = 8 };
     [self hidePalettes];
 }
 
+- (uint32_t)mouseDownCount {
+#ifdef QINGPIN_TESTING
+    if (_headlessTest) return self.simulatedMouseDownCount;
+#endif
+    return CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState, kCGEventLeftMouseDown);
+}
+
+// An outside click invalidates a blind composition, but never authorizes a
+// replacement. Reuse the normal empty-mark probe before accepting a fresh key.
+- (BOOL)discardAfterOutsideClickInClient:(id<IMKTextInput>)client panelClick:(BOOL)panelClick {
+    if (![_session hasUnlocatedMarkInClient:client]) return NO;
+    uint32_t current = [self mouseDownCount];
+    uint32_t delta = current - _markMouseDownCount;
+    if (!delta) return NO;
+    if (panelClick && delta == 1) {
+        _markMouseDownCount = current;
+        return NO;
+    }
+    [self abandonForPossibleFocusChange:client];
+    return YES;
+}
+
+- (void)abandonForPossibleFocusChange:(id<IMKTextInput>)client {
+    [self discardAndPurgeSessionState:NO];
+    [self updateForeignMarkGuardForClientPtr:(__bridge const void *)client target:QPTargetSnapshotNone()];
+    _deferredUnderNilFocus = NO;
+    [_shift cancel];
+    [self hidePalettes];
+}
+
+- (BOOL)cacheCaretInClient:(id<IMKTextInput>)client {
+    if (_hasCachedCaret) return YES;
+    NSUInteger generation = _session.clientGeneration;
+    NSRect queried = NSZeroRect;
+    if (![_session queryCaretRect:&queried inClient:client] ||
+        ![_session isBoundToClient:client] || _session.clientGeneration != generation || !_session.items.count) {
+        if (!_session.clientActive || [_session matchesBoundClient:client]) {
+            [_session clear];
+            [_session resetClientState];
+        }
+        [self hidePalettes];
+        return NO;
+    }
+    if (QPIsSecureInputActive()) {
+        [self purgeForSecureInput:client];
+        return NO;
+    }
+    // Cache an empty rect too. The panel can fall back to the mouse.
+    _caret = queried;
+    _hasCachedCaret = YES;
+    return YES;
+}
+
+- (BOOL)deliverSelectionTo:(id<IMKTextInput>)client generation:(NSUInteger)generation
+               passThrough:(BOOL *)passThrough {
+    if (!_session.clientMarked && _session.preedit.length) {
+        _markMouseDownCount = [self mouseDownCount];
+        if ([_session shouldLocateBeforeMarkInClient:client]) {
+            if (![self cacheCaretInClient:client]) return NO;
+            if (_markMouseDownCount != [self mouseDownCount]) {
+                [self abandonForPossibleFocusChange:client];
+                return NO;
+            }
+        }
+    }
+    QPDeliveryFailure failure;
+    BOOL delivered = [_session deliverTo:client failure:&failure];
+    BOOL current = _session.clientGeneration == generation && [_session isBoundToClient:client];
+    if (delivered && current) return YES;
+    if (passThrough) *passThrough = failure == QPDeliveryTargetChanged || failure == QPDeliveryForeignMark;
+    if (!current) return NO;
+    if (failure == QPDeliveryForeignMark) {
+        [self recordForeignMarkForClient:client];
+        [self clearNilFocusDisplaced];
+    }
+    if (failure == QPDeliveryWriteUncertain && !self.isHeadlessTest && !QPIsSecureInputActive())
+        showModeTip(_caret, _hasCachedCaret, @"请检查输入框，确认文字是否写入");
+    [_session clear];
+    [_session resetClientState];
+    [self hidePalettes];
+    return NO;
+}
+
 - (void)showCandidates:(id<IMKTextInput>)client queryCaret:(BOOL)allowQuery {
     if (QPIsSecureInputActive()) {
         [self purgeForSecureInput:client];
         return;
     }
     if (!_session.clientActive || ![_session matchesBoundClient:client] ||
-        !_session.items.count || (!client && !_hasCaret)) {
+        !_session.items.count || (!client && !_hasCachedCaret)) {
         [self hidePalettes];
         return;
     }
-    const NSUInteger caretGen = _session.clientGeneration;
-    if (allowQuery && !_hasCaret && client) {
-        NSRect queried = NSZeroRect;
-        if (![_session queryCaretRect:&queried inClient:client] ||
-            !_session.clientActive || _session.clientGeneration != caretGen ||
-            ![_session matchesBoundClient:client] || !_session.items.count) {
-            if (!_session.clientActive || [_session matchesBoundClient:client]) {
-                [_session clear];
-                [_session resetClientState];
-            }
-            [self hidePalettes];
-            return;
-        }
-        if (QPIsSecureInputActive()) {
-            [self purgeForSecureInput:client];
-            return;
-        }
-        _caret = queried;
-        _hasCaret = NSHeight(_caret) > 0;
-    }
-    NSRect caret = _hasCaret ? _caret : NSZeroRect;
+    if (allowQuery && client && ![self cacheCaretInClient:client]) return;
+    NSRect caret = _hasCachedCaret ? _caret : NSZeroRect;
     if (gOwner != self) [gOwner hidePalettes];
     gOwner = self;
     // An IMK controller can present another set of candidates before an old click returns.
@@ -999,6 +1114,7 @@ enum { NilFocusDisplacedCap = 8 };
             [controller hidePalettes];
             return;
         }
+        if ([controller discardAfterOutsideClickInClient:clickClient panelClick:YES]) return;
         const NSUInteger clickGen = s.clientGeneration;
         const BOOL wasPostBlur = controller->_deferredUnderNilFocus;
         BOOL focusedNow = ([controller currentClient] == clickClient);
@@ -1037,23 +1153,10 @@ enum { NilFocusDisplacedCap = 8 };
         } else if (![s choose:s.pageStart + index]) {
             return;
         } else {
-            if (![s deliverTo:clickClient] || !s.clientActive ||
-                s.clientGeneration != clickGen || ![s matchesBoundClient:clickClient]) {
-                BOOL foreignMark = NO;
-                if ([s consumeLastDeliveryTargetSwitch:&foreignMark] && foreignMark) {
-                    [controller recordForeignMarkForClient:clickClient];
-                    [controller clearNilFocusDisplaced];
-                }
-                if (!s.clientActive || [s matchesBoundClient:clickClient]) {
-                    [s clear];
-                    [s resetClientState];
-                }
-                [controller hidePalettes];
-                return;
-            }
+            if (![controller deliverSelectionTo:clickClient generation:clickGen passThrough:NULL]) return;
             finished = !s.clientMarked;
         }
-        if (finished) controller->_hasCaret = NO;
+        if (finished) controller->_hasCachedCaret = NO;
         [controller showCandidates:clickClient queryCaret:finished];
     };
 #ifdef QINGPIN_TESTING
@@ -1088,6 +1191,11 @@ enum { NilFocusDisplacedCap = 8 };
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if (!sender || _handlingEvent || _session.deliveringClient) return NO;
     if (_tracksServerClient) {
+        // Validate against the previous binding before the sender becomes current.
+        // After a spurious deactivate the last client may resume without activate.
+        if (![_session matchesBoundClient:sender] &&
+            (_session.clientActive || [_session isRetiredClient:sender])) return NO;
+        if (!_session.clientActive && event.type != NSEventTypeKeyDown) return NO;
         _activeServerClient = sender;
     }
     id<IMKTextInput> focused = [self currentClient];
@@ -1156,7 +1264,7 @@ enum { NilFocusDisplacedCap = 8 };
 #ifdef QINGPIN_TESTING
         if (_headlessTest && !_manualFocusOverride) _testClient = sender;
 #endif
-        _hasCaret = NO;
+        _hasCachedCaret = NO;
         [_shift cancel];
         [self hidePalettes];
     }
@@ -1167,6 +1275,10 @@ enum { NilFocusDisplacedCap = 8 };
         if (QPIsSecureInputActive()) {
             [self purgeForSecureInput:sender];
             return NO;
+        }
+        if ([self discardAfterOutsideClickInClient:sender panelClick:NO]) {
+            if (!canStartCompositionEvent(event, self.activeModes.useEnglish)) return NO;
+            needDeferredReconcile = NO;
         }
         if (_foreignMarkClientPtr == senderPtr && !_session.hasActiveComposition) {
             if (event.type == NSEventTypeFlagsChanged) {
@@ -1194,20 +1306,15 @@ enum { NilFocusDisplacedCap = 8 };
                 [self hidePalettes];
                 return NO;
             }
-            if (probe.targetChangedDuringProbe || probe.state == QPHostMarkProbePresent) {
-                // Mid-probe target switch or positive live mark overrides any prior signal.
+            BOOL ended = probe.state == QPHostMarkProbeUnverified &&
+                         _foreignEndSignal != QPForeignEndSignalNone &&
+                         QPTargetSnapshotConfirmsSame(_foreignEndTarget, probe.target);
+            if (probe.targetChangedDuringProbe || (probe.state != QPHostMarkProbeConfirmedEmpty && !ended)) {
                 [self updateForeignMarkGuardForClientPtr:senderPtr target:probe.target];
                 [self hidePalettes];
+                // Retries are not proof of ownership. Keep probing on the next key.
+                [self noteBlockedKey:event];
                 return NO;
-            }
-            if (probe.state != QPHostMarkProbeConfirmedEmpty) {
-                BOOL unlockedByEndSignal = (_foreignEndSignal != QPForeignEndSignalNone) &&
-                                           QPTargetSnapshotConfirmsSame(_foreignEndTarget, probe.target);
-                if (!unlockedByEndSignal) {
-                    [self updateForeignMarkGuardForClientPtr:senderPtr target:probe.target];
-                    [self hidePalettes];
-                    return NO;
-                }
             }
             verifiedTarget = probe.target;
             [self clearForeignMarkTracking];
@@ -1217,8 +1324,6 @@ enum { NilFocusDisplacedCap = 8 };
             [_session clearActiveTargetOwnership];
         }
         BOOL orphanHostMark = NO;
-        BOOL markUnconfirmed = NO;
-        BOOL unconfirmedContinuousTyping = NO;
         if (!_session.hasActiveComposition && [_session hasUnresolvedMarkForClient:sender]) {
             QPMarkReconcileResult uRec = [_session reconcileUnresolvedMarkInClient:sender];
             if (uRec.state == QPMarkReconcileAborted ||
@@ -1233,6 +1338,7 @@ enum { NilFocusDisplacedCap = 8 };
                 return NO;
             }
             if (uRec.state == QPMarkReconcileUnknown && uRec.unverifiedHostMark) {
+                [self noteBlockedKey:event];
                 return NO;
             }
             if (uRec.state == QPMarkReconcileIntact ||
@@ -1251,23 +1357,29 @@ enum { NilFocusDisplacedCap = 8 };
             }
         }
 
+        QPDeferredOwnershipState ownership = QPDeferredOwnershipVerified;
         if (needDeferredReconcile) {
-            QPDeferredOwnershipState state = [self verifyDeferredOwnershipForClient:sender
-                                                                         generation:eventGen
-                                                                            focused:(focused != nil)
-                                                                        wasPostBlur:wasPostBlurReconcile
-                                                                allowContinuousEdit:YES
-                                                                     orphanHostMark:&orphanHostMark];
-            if (state == QPDeferredOwnershipBlocked) return NO;
-            if (state == QPDeferredOwnershipPausePostBlur) markUnconfirmed = YES;
-            else if (state == QPDeferredOwnershipPauseContinuous) unconfirmedContinuousTyping = YES;
+            ownership = [self verifyDeferredOwnershipForClient:sender
+                                                    generation:eventGen
+                                                       focused:(focused != nil)
+                                                   wasPostBlur:wasPostBlurReconcile
+                                           allowContinuousEdit:YES
+                                                orphanHostMark:&orphanHostMark];
         } else if (_session.hasActiveComposition) {
-            QPDeferredOwnershipState state = [self verifyActiveTargetOwnershipForClient:sender
-                                                                             generation:eventGen
-                                                                                focused:(focused != nil)];
-            if (state == QPDeferredOwnershipBlocked) return NO;
+            ownership = [self verifyActiveTargetOwnershipForClient:sender
+                                                        generation:eventGen
+                                                           focused:(focused != nil)];
+            if (ownership == QPDeferredOwnershipCleared &&
+                !canStartCompositionEvent(event, self.activeModes.useEnglish)) return NO;
         }
-
+        if (ownership == QPDeferredOwnershipBlocked) {
+            if ([_session isBoundToClient:sender] && _session.clientGeneration == eventGen)
+                [self noteBlockedKey:event];
+            return NO;
+        }
+        BOOL markUnconfirmed = ownership == QPDeferredOwnershipPausePostBlur;
+        BOOL unconfirmedContinuousTyping = ownership == QPDeferredOwnershipPauseContinuous;
+        _blockedKeys = 0;
         InputModes *activeModes = self.activeModes;
         if (event.type == NSEventTypeFlagsChanged) {
             if (!markUnconfirmed && !unconfirmedContinuousTyping && activeModes.tapEnabled &&
@@ -1294,6 +1406,27 @@ enum { NilFocusDisplacedCap = 8 };
             return NO;
         }
 
+        if (!_session.hasActiveComposition && !orphanHostMark && !markUnconfirmed &&
+            !unconfirmedContinuousTyping && focused && (flags & NSEventModifierFlagDeviceIndependentFlagsMask)
+                == (NSEventModifierFlagControl | NSEventModifierFlagShift)) {
+            NSString *letter = event.charactersIgnoringModifiers.lowercaseString;
+            NSUInteger action = letter.length == 1 ? [activeModes.shortcuts indexOfObject:letter] : NSNotFound;
+            if (action != NSNotFound) {
+                if (event.isARepeat) return YES;
+                if (action == QPToggleSpelling) [activeModes toggleSpelling];
+                else activeModes.typingOptions ^= action == QPToggleOrientation ? QPVertical : QPDirectPhrases;
+                if (action == QPTogglePhrases && (activeModes.typingOptions & QPDirectPhrases))
+                    [gShortcuts preparePhrases];
+                if (!self.isHeadlessTest) {
+                    NSString *title = action == QPToggleSpelling ? @[@"全拼",@"小鹤双拼",@"自然码双拼"][activeModes.spelling]
+                        : action == QPToggleOrientation ? (activeModes.typingOptions & QPVertical ? @"竖排" : @"横排")
+                        : (activeModes.typingOptions & QPDirectPhrases ? @"直接短语开" : @"直接短语关");
+                    showModeTip(_caret, _hasCachedCaret, title);
+                }
+                [self resetLanguageContext];
+                return YES;
+            }
+        }
         if (activeModes.punctuationShortcut && !_session.hasActiveComposition && !orphanHostMark &&
             !markUnconfirmed && !unconfirmedContinuousTyping && focused &&
             (flags & NSEventModifierFlagDeviceIndependentFlagsMask) == NSEventModifierFlagControl &&
@@ -1318,7 +1451,7 @@ enum { NilFocusDisplacedCap = 8 };
                     [_session clear];
                     _deferredUnderNilFocus = NO;
                     [_session deliverTo:sender];
-                    _hasCaret = NO;
+                    _hasCachedCaret = NO;
                     [self clearNilFocusDisplaced];
                     [self hidePalettes];
                     return YES;
@@ -1327,7 +1460,7 @@ enum { NilFocusDisplacedCap = 8 };
                     [self discardAndPurgeSessionState:NO];
                     _deferredUnderNilFocus = NO;
                     markUnconfirmed = NO;
-                    _hasCaret = NO;
+                    _hasCachedCaret = NO;
                 } else {
                     if (isCommitTriggerKey(key, chars, ch, YES)) {
                         if (_session.items.count) [self showCandidates:sender queryCaret:NO];
@@ -1341,7 +1474,7 @@ enum { NilFocusDisplacedCap = 8 };
                     _session.inlinePrefix = nil;
                     [_session clear];
                     [_session deliverTo:sender];
-                    _hasCaret = NO;
+                    _hasCachedCaret = NO;
                     [self hidePalettes];
                     return YES;
                 }
@@ -1382,6 +1515,7 @@ enum { NilFocusDisplacedCap = 8 };
             _session.pairPunctuation = activeModes.pairPunctuation;
         }
         if (!_session.hasActiveComposition) {
+            _session.typingOptions = activeModes.typingOptions;
             _session.spelling = activeModes.spelling;
             _session.fuzzySounds = activeModes.fuzzySounds;
             _session.quickPick = activeModes.quickPick;
@@ -1394,22 +1528,9 @@ enum { NilFocusDisplacedCap = 8 };
             [_session resetContext];
             return NO;
         }
-        if (![_session deliverTo:sender] || !_session.clientActive ||
-            _session.clientGeneration != eventGen || ![_session isBoundToClient:sender]) {
-            BOOL foreignMark = NO;
-            BOOL switchedTarget = [_session consumeLastDeliveryTargetSwitch:&foreignMark];
-            if (switchedTarget && foreignMark) {
-                [self recordForeignMarkForClient:sender];
-                [self clearNilFocusDisplaced];
-            }
-            if (!_session.clientActive || [_session matchesBoundClient:sender]) {
-                [_session clear];
-                [_session resetClientState];
-            }
-            [self hidePalettes];
-            return switchedTarget ? NO : YES;
-        }
-        if (!_session.clientMarked) _hasCaret = NO;
+        BOOL passThrough = NO;
+        if (![self deliverSelectionTo:sender generation:eventGen passThrough:&passThrough]) return !passThrough;
+        if (!_session.clientMarked) _hasCachedCaret = NO;
         if (!_session.hasActiveComposition) [self clearNilFocusDisplaced];
         [self showCandidates:sender queryCaret:YES];
         return YES;

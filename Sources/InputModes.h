@@ -26,6 +26,20 @@ typedef NS_ENUM(NSInteger, QPSpelling) {
 };
 enum { QPFuzzyCount = 9, QPFuzzyMask = (1 << QPFuzzyCount) - 1 };
 
+typedef NS_OPTIONS(NSUInteger, QPTypingOptions) {
+    QPVertical = 1 << 0,
+    QPDirectPhrases = 1 << 1,
+    QPSmartASCII = 1 << 2,
+    QPAutoSpace = 1 << 3,
+    QPCornerQuotes = 1 << 4,
+    QPEditPinyin = 1 << 5,
+    QPAllOptions = (1 << 6) - 1
+};
+
+typedef NS_ENUM(NSInteger, QPShortcut) {
+    QPToggleSpelling, QPToggleOrientation, QPTogglePhrases, QPShortcutCount
+};
+
 // Preferences are shared across input sessions.
 @interface InputModes : NSObject
 @property(nonatomic, readonly) NSUserDefaults *settings;
@@ -34,11 +48,17 @@ enum { QPFuzzyCount = 9, QPFuzzyMask = (1 << QPFuzzyCount) - 1 };
 @property(nonatomic) QPSpelling spelling;
 @property(nonatomic) NSUInteger fuzzySounds;
 @property(nonatomic) BOOL quickPick;
+@property(nonatomic) QPTypingOptions typingOptions;
+@property(nonatomic,copy) NSArray<NSString *> *shortcuts;
+- (void)toggleSpelling;
+- (NSDictionary *)backupSettings;
+- (BOOL)restoreSettings:(NSDictionary *)values apply:(BOOL)apply;
 @property(nonatomic) NSInteger candidateCount;
 @property(nonatomic) NSInteger candidateFontSize;
 @property(nonatomic) BOOL punctuationShortcut;
 @property(nonatomic) BOOL pairPunctuation;
 @property(nonatomic) BOOL remember;
+@property(nonatomic) BOOL restoreFromABC;
 @property(nonatomic, readonly) BOOL hasRememberedLanguages;
 @property(nonatomic) BOOL tapEnabled;
 @property(nonatomic) BOOL useEnglish;

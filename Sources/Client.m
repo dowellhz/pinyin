@@ -63,6 +63,7 @@ typedef struct {
     NSUInteger startGen;
     BOOL startActive;
     BOOL turnedSecure;
+    QPDeliveryFailure *failure;
 } QPRPCGuard;
 
 static inline QPRPCGuard qpMakeRPCGuard(Session *session, id<IMKTextInput> client, BOOL startActive) {
@@ -197,8 +198,6 @@ static inline QPTargetBinding qpEmptyTargetBinding(void) {
     QPTargetBinding _unresolved;
     QPTargetBinding _context;
     QPTargetBinding _orphan;
-    BOOL _lastDeliveryTargetSwitched;
-    BOOL _lastDeliveryForeignMark;
 }
 @end
 
@@ -658,6 +657,7 @@ typedef struct {
     BOOL rangeSupported;
     BOOL hadMarkOnClient;
     BOOL allowCaretOutsideAsGone;
+    BOOL continuous;
 } QPMarkExpectation;
 
 static inline BOOL isIgnorableMarkSeparator(unichar c) {
@@ -721,6 +721,12 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
         return res;
     }
     if (ev == QPHostMarkEvidenceConfirmedEmpty || ev == QPHostMarkEvidenceEmptyUnverified) {
+        // A client that previously exposed this mark now positively reports it gone.
+        // Never infer this from a single empty range or a failed IPC call.
+        if (exp->continuous && exp->rangeSupported && ev == QPHostMarkEvidenceConfirmedEmpty) {
+            res.state = QPMarkReconcileGone;
+            return res;
+        }
         if (exp->rangeSupported && exp->allowCaretOutsideAsGone && exp->expectedLoc != NSNotFound) {
             NSRange sel = kEmptyRange;
             if (!qpRPCReadSelection(g, &sel)) {
@@ -751,6 +757,9 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
         if (nowMarked.length != expectedLen) {
             res.foreignHostMark = YES;
             res.state = QPMarkReconcileGone;
+        } else if (exp->continuous && nowMarked.location == exp->expectedLoc) {
+            res.state = QPMarkReconcileIntact;
+            res.resolvedLoc = nowMarked.location;
         } else {
             res.unverifiedHostMark = YES;
         }
@@ -859,6 +868,30 @@ static BOOL resolveMarkedLocationIfNeeded(QPRPCGuard *g, NSUInteger fullMarkedLe
     return YES;
 }
 
+// Some IMK clients report only a selection. resolveMarkedLocationIfNeeded
+// distinguishes a caret pinned to the start from one advancing with the mark.
+static BOOL selectionFitsMark(Session *s, NSRange selection) {
+    if (selection.location == NSNotFound || selection.length > s.markedClientSelection.length) return NO;
+    NSUInteger start = s.markedClientLocation;
+    if (start == NSNotFound || start == s.markedClientFallbackCursor)
+        return selection.location == s.markedClientFallbackCursor;
+    return selection.location == start + s.markedClientText.length ||
+           selection.location == start + s.markedClientSelection.location;
+}
+
+static BOOL checkFallbackSelection(QPRPCGuard *guard, QPTargetMatchState *match) {
+    NSRange first, second;
+    if (!qpRPCReadSelection(guard, &first)) return NO;
+    if (selectionFitsMark(guard->session, first)) return YES;
+    // A web process can lag one keystroke. Only a stable, readable change
+    // establishes movement. An IPC failure never authorizes a replacement.
+    if (!qpRPCReadSelection(guard, &second)) return NO;
+    if (!selectionFitsMark(guard->session, second))
+        *match = second.location != NSNotFound && NSEqualRanges(first, second)
+            ? QPTargetMatchSwitched : QPTargetMatchUnverified;
+    return YES;
+}
+
 // Pass an NSAttributedString with explicit underline and clause attributes so
 // AppKit, WebKit and Chromium render standard IME underlines instead of falling
 // back to markedTextAttributes background highlighting on bare NSString values.
@@ -904,7 +937,25 @@ static void applyCommittedContext(Session *session, id<IMKTextInput> client, NSS
     }
 }
 
+// Only a first, reversible preedit can be attempted again. An insert may
+// already have reached the document even when its reply never arrived.
+static BOOL canRetryInitialMark(QPRPCGuard *g, QPTargetSnapshot original) {
+    Session *s = g->session;
+    if (s.clientMarked || s.inlinePrefix.length || s.commit.length || s.raw.length != 1 ||
+        ![s isBoundToClient:g->client] || qpRPCAborted(g)) return NO;
+    if (qpProbeHostMark(g, YES, NULL) != QPHostMarkEvidenceConfirmedEmpty) return NO;
+    NSRange selection = kEmptyRange;
+    if (!qpRPCReadSelection(g, &selection) || selection.location == NSNotFound || selection.length) return NO;
+    QPTargetSnapshot current = QPTargetSnapshotNone();
+    if (!qpRPCReadTarget(g, &current) || qpRPCAborted(g)) return NO;
+    return QPTargetSnapshotConfirmsSame(original, current) ||
+           (original.status == QPTargetIDNone && current.status == QPTargetIDNone &&
+            !original.switchedDuringRead && !current.switchedDuringRead &&
+            qpIsEphemeralIMKSessionClient(s, g->client));
+}
+
 static BOOL writeInlineMarkToClient(QPRPCGuard *g,
+                                    QPTargetSnapshot target,
                                     NSString *prefix,
                                     NSString *pending,
                                     NSRange subSel,
@@ -914,14 +965,17 @@ static BOOL writeInlineMarkToClient(QPRPCGuard *g,
     NSRange fullSel = NSMakeRange(prefix.length + subSel.location, subSel.length);
     if (outFullMarked) *outFullMarked = fullMarked;
     if (outFullSel) *outFullSel = fullSel;
-    @try {
-        [g->client setMarkedText:markedPreedit(prefix, pending, subSel)
-                  selectionRange:fullSel
-                replacementRange:kEmptyRange];
-    } @catch (NSException *exception) {
-        [g->session clear];
-        [g->session resetClientState];
-        return NO;
+    NSAttributedString *mark = markedPreedit(prefix, pending, subSel);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        @try {
+            [g->client setMarkedText:mark selectionRange:fullSel replacementRange:kEmptyRange];
+            break;
+        } @catch (NSException *exception) {
+            if (!attempt && canRetryInitialMark(g,target)) continue;
+            if (g->failure) *g->failure = QPDeliveryWriteUncertain;
+            cleanAfterAbort(g->session,g->client);
+            return NO;
+        }
     }
     if (qpRPCAborted(g)) {
         qpCleanAbortedRPC(g, YES, NO, NO);
@@ -965,17 +1019,14 @@ static BOOL qpSettleSwitchedTargetForUnresolvedMark(QPRPCGuard *g, QPMarkReconci
 
 static BOOL qpAbortDeliveryOnTargetSwitch(QPRPCGuard *g) {
     Session *s = g->session;
-    QPMacTargetTracker *tr = qpTargetTracker(s, YES);
     QPHostMarkEvidence ev = qpProbeHostMark(g, YES, NULL);
     qpClearActiveTarget(s);
     if (ev == QPHostMarkEvidenceAborted) {
         qpCleanAbortedRPC(g, NO, YES, YES);
         return NO;
     }
-    if (tr) {
-        tr->_lastDeliveryTargetSwitched = YES;
-        tr->_lastDeliveryForeignMark = !qpEvidenceConfirmsNoForeignMark(ev);
-    }
+    if (g->failure) *g->failure = qpEvidenceConfirmsNoForeignMark(ev)
+        ? QPDeliveryTargetChanged : QPDeliveryForeignMark;
     [s discardPendingChoices];
     [s clear];
     [s resetClientState];
@@ -1148,19 +1199,6 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
     qpClearOrphanTarget(self);
 }
 
-- (BOOL)consumeLastDeliveryTargetSwitch:(BOOL *)outForeignHostMark {
-    QPMacTargetTracker *tr = qpTargetTracker(self, NO);
-    if (!tr || !tr->_lastDeliveryTargetSwitched) {
-        if (outForeignHostMark) *outForeignHostMark = NO;
-        return NO;
-    }
-    BOOL foreign = tr->_lastDeliveryForeignMark;
-    tr->_lastDeliveryTargetSwitched = NO;
-    tr->_lastDeliveryForeignMark = NO;
-    if (outForeignHostMark) *outForeignHostMark = foreign;
-    return YES;
-}
-
 - (void)calibrateTargetIDForClient:(id<IMKTextInput>)client {
     if (self.deliveringClient || !client || QPIsSecureInputActive() ||
         ![(id)client respondsToSelector:@selector(uniqueClientIdentifierString)] ||
@@ -1241,6 +1279,10 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
         report.state = QPMarkReconcileIntact;
         return report;
     }
+    if (expTarget.status == QPTargetIDNone && self.markedClientRangeSupported &&
+        qpIsEphemeralIMKSessionClient(self, client)) {
+        return [self reconcileMarkInClient:client continuous:YES];
+    }
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
     QPTargetSnapshot nowTarget = QPTargetSnapshotNone();
     QPTargetMatchState match = QPTargetMatchConfirmed;
@@ -1255,6 +1297,18 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
             qpClearActiveTarget(self);
             qpCleanAbortedRPC(&guard, [self ownsMarkInClient:client], YES, YES);
             return report;
+        }
+        if (match == QPTargetMatchConfirmed && expTarget.status == QPTargetIDNone &&
+            !self.markedClientRangeSupported && self.markedClientFallbackCursor != NSNotFound &&
+            qpIsEphemeralIMKSessionClient(self, client)) {
+            if (!checkFallbackSelection(&guard, &match)) {
+                qpCleanAbortedRPC(&guard, YES, YES, YES);
+                return report;
+            }
+            if (match == QPTargetMatchUnverified) {
+                report.state = QPMarkReconcileRetryActive;
+                return report;
+            }
         }
         if (match == QPTargetMatchSwitched) {
             qpSettleSwitchedTargetForActiveSession(&guard, &report);
@@ -1277,6 +1331,10 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
 }
 
 - (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client {
+    return [self reconcileMarkInClient:client continuous:NO];
+}
+
+- (QPMarkReconcileResult)reconcileMarkInClient:(id<IMKTextInput>)client continuous:(BOOL)continuous {
     QPMarkReconcileResult report = {
         .state = QPMarkReconcileAborted,
         .orphanHostMark = NO,
@@ -1303,6 +1361,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
         .rangeSupported = self.markedClientRangeSupported,
         .hadMarkOnClient = [self ownsMarkInClient:client],
         .allowCaretOutsideAsGone = YES,
+        .continuous = continuous,
     };
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
     QPMarkInspection ins;
@@ -1359,7 +1418,10 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
         self.deliveringClient = NO;
     }
 
-    report.state = ins.state;
+    // Both target reads agreed. A failed mark probe during continuous input
+    // must not enter post-blur recovery, which can start a new composition.
+    report.state = continuous && ins.state == QPMarkReconcileUnknown
+        ? QPMarkReconcileRetryActive : ins.state;
     report.foreignHostMark = ins.foreignHostMark;
     report.unverifiedHostMark = ins.unverifiedHostMark;
 
@@ -1611,6 +1673,19 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
     return ok;
 }
 
+- (BOOL)shouldLocateBeforeMarkInClient:(id<IMKTextInput>)client {
+    // Some IMK clients end the inline session while calculating its geometry.
+    // At index zero with no mark, IMK returns the current selection instead.
+    return !self.terminal && !self.clientMarked && !self.commit.length && self.items.count &&
+           self.preedit.length && qpIsAppleEphemeralIMKClient(client);
+}
+
+- (BOOL)hasUnlocatedMarkInClient:(id<IMKTextInput>)client {
+    if (self.terminal || self.markedClientRangeSupported || ![self ownsMarkInClient:client]) return NO;
+    QPTargetSnapshot target;
+    return qpReadTrackedActiveTarget(self, client, &target) && target.status == QPTargetIDNone;
+}
+
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client {
     if (outRect) *outRect = NSZeroRect;
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) return NO;
@@ -1638,7 +1713,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
 - (void)prepareContextIn:(id<IMKTextInput>)client {
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) return;
     QPTargetSnapshot expCtxTarget = QPTargetSnapshotNone();
-    BOOL hasCtxTarget = (self.context.length > 0 || self.predicting) &&
+    BOOL hasCtxTarget = (self.context.length > 0 || self.predicting || self.spacingClass) &&
                         qpReadTrackedContextTarget(self, client, &expCtxTarget);
     BOOL needCursor = [self needsCursorCheckIn:client];
     if (!hasCtxTarget && !needCursor) return;
@@ -1696,13 +1771,14 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
 }
 
 - (BOOL)deliverTo:(id<IMKTextInput>)client {
+    return [self deliverTo:client failure:NULL];
+}
+
+- (BOOL)deliverTo:(id<IMKTextInput>)client failure:(QPDeliveryFailure *)failure {
+    if (failure) *failure = QPDeliveryInterrupted;
     if (self.deliveringClient || !client || !self.clientActive || ![self matchesBoundClient:client]) return NO;
-    QPMacTargetTracker *tr = qpTargetTracker(self, NO);
-    if (tr) {
-        tr->_lastDeliveryTargetSwitched = NO;
-        tr->_lastDeliveryForeignMark = NO;
-    }
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
+    guard.failure = failure;
     self.deliveringClient = YES;
     @try {
         NSString *commit = self.commit;
@@ -1787,7 +1863,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
             NSString *nextPrefix = [oldPrefix stringByAppendingString:commit];
             NSString *fullMarked = nil;
             NSRange fullSel = NSMakeRange(0, 0);
-            if (!writeInlineMarkToClient(&guard, nextPrefix, pending, self.preeditSelection, &fullMarked, &fullSel)) {
+            if (!writeInlineMarkToClient(&guard, turnTarget, nextPrefix, pending, self.preeditSelection, &fullMarked, &fullSel)) {
                 return NO;
             }
             // Partial preedit is not yet committed to the host document: keep `self.context`
@@ -1808,7 +1884,8 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
             BOOL pureChineseCommit = smart && isPureChineseText(fullCommit);
             NSUInteger fullLocation = NSNotFound;
             NSUInteger segLocation = NSNotFound;
-            BOOL didQueryMarkedRange = (wasMarked && (learn || (pureChineseCommit && !self.terminal)));
+            NSInteger spacing = secure ? 0 : [self spacingForText:fullCommit];
+            BOOL didQueryMarkedRange = (wasMarked && (learn || spacing || (pureChineseCommit && !self.terminal)));
             if (didQueryMarkedRange) {
                 NSRange marked = kEmptyRange;
                 @try { marked = client.markedRange; }
@@ -1827,12 +1904,20 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
                 return NO;
             }
             if (QPIsSecureInputActive()) secure = YES;
+            if (!secure && spacing && self.spacingClass && spacing != self.spacingClass &&
+                fullLocation != NSNotFound) {
+                [self checkCursor:fullLocation];
+                if (self.spacingClass) {
+                    fullCommit = [@" " stringByAppendingString:fullCommit];
+                    if (segLocation < NSNotFound) ++segLocation;
+                }
+            }
             @try {
                 [client insertText:fullCommit replacementRange:kEmptyRange];
             } @catch (NSException *exception) {
+                if (failure) *failure = QPDeliveryWriteUncertain;
                 qpClearActiveTarget(self);
-                [self clear];
-                [self resetClientState];
+                cleanAfterAbort(self,client);
                 return NO;
             }
             if (qpRPCSessionChanged(&guard)) {
@@ -1873,7 +1958,9 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
             learn = commit.length && flushLearn;
             smart = fullCommit.length && self.ranker.enabled && !secure && postTargetValid;
             applyCommittedContext(self, client, fullCommit, fullLocation, postCursor, smart);
-            if (self.context.length > 0 && !self.terminal && postTargetValid) {
+            if (!secure && postTargetValid && spacing && fullLocation < NSNotFound - fullCommit.length)
+                [self recordSpacing:spacing endingAt:fullLocation+fullCommit.length];
+            if ((self.context.length > 0 || self.spacingClass) && !self.terminal && postTargetValid) {
                 qpRecordContextTarget(self, client, hasExpTarget ? expTarget : turnTarget);
             } else {
                 qpClearContextTarget(self);
@@ -1913,7 +2000,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
                 NSEqualRanges(fullSel, self.markedClientSelection)) {
                 return YES;
             }
-            if (!writeInlineMarkToClient(&guard, oldPrefix, pending, subSel, NULL, NULL)) {
+            if (!writeInlineMarkToClient(&guard, turnTarget, oldPrefix, pending, subSel, NULL, NULL)) {
                 qpClearActiveTarget(self);
                 return NO;
             }
@@ -1957,6 +2044,11 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
     BOOL ownsPending = client && (ownsMark || (!self.clientMarked && [self matchesBoundClient:client]));
     QPTargetSnapshot expTarget = QPTargetSnapshotNone();
     BOOL hasExpTarget = client && qpReadTrackedActiveTarget(self, client, &expTarget);
+    BOOL anonymous = hasExpTarget && expTarget.status == QPTargetIDNone && ownsMark && !self.terminal &&
+                     (qpIsEphemeralIMKSessionClient(self, client) ||
+                      (!self.markedClientRangeSupported && self.markedClientFallbackCursor == NSNotFound));
+    BOOL continuous = !verifyMark && anonymous && self.markedClientRangeSupported;
+    if (anonymous) verifyMark = YES;
     NSString *oldPrefix = self.inlinePrefix ?: @"";
     NSString *pending = self.preedit ?: @"";
     NSString *fullPending = oldPrefix.length ? [oldPrefix stringByAppendingString:pending] : pending;
@@ -1970,6 +2062,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
         .rangeSupported = self.markedClientRangeSupported,
         .hadMarkOnClient = ownsMark,
         .allowCaretOutsideAsGone = YES,
+        .continuous = continuous,
     };
     BOOL isTerminal = self.terminal;
     qpClearActiveTarget(self);

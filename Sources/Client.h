@@ -10,6 +10,7 @@ BOOL QPIsSecureInputActive(void);
 typedef NS_ENUM(NSUInteger, QPMarkReconcileState) {
     QPMarkReconcileIntact = 0,
     QPMarkReconcileGone,
+    QPMarkReconcileRetryActive,
     QPMarkReconcileUnknown,
     QPMarkReconcileAborted
 };
@@ -77,6 +78,13 @@ typedef struct {
     BOOL unverifiedHostMark;
 } QPMarkReconcileResult;
 
+typedef NS_ENUM(NSUInteger, QPDeliveryFailure) {
+    QPDeliveryInterrupted,
+    QPDeliveryTargetChanged,
+    QPDeliveryForeignMark,
+    QPDeliveryWriteUncertain
+};
+
 // The client owns its document. Only touch the current marked range.
 @interface Session (Client)
 - (void)clearActiveTargetOwnership;
@@ -89,10 +97,12 @@ typedef struct {
 - (QPHostMarkProbeResult)probeHostMarkInClient:(id<IMKTextInput>)client
                            retryTransientEmpty:(BOOL)retryTransientEmpty;
 - (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
-- (BOOL)consumeLastDeliveryTargetSwitch:(BOOL *)outForeignHostMark;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
+- (BOOL)shouldLocateBeforeMarkInClient:(id<IMKTextInput>)client;
+- (BOOL)hasUnlocatedMarkInClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;
 - (BOOL)deliverTo:(id<IMKTextInput>)client;
+- (BOOL)deliverTo:(id<IMKTextInput>)client failure:(QPDeliveryFailure *)failure;
 - (void)finishIn:(id<IMKTextInput>)client;
 - (void)finishIn:(id<IMKTextInput>)client secure:(BOOL)secure;
 - (void)finishIn:(id<IMKTextInput>)client secure:(BOOL)secure verifyMark:(BOOL)verifyMark;

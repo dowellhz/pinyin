@@ -2032,6 +2032,29 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
         name.modelName=YES;
         [out insertObject:name atIndex:0];
     }
+#if TARGET_OS_OSX
+    // Use spare slots before the prefix list for complete readings. Keep
+    // the first partial choice accessible and never replace a repair.
+    if (_short.words && !breaks && n >= 3 && n <= 16 && out.count &&
+        out.firstObject.consumed == input.length && !out.firstObject.corrected &&
+        !out.firstObject.personalName && out.firstObject.text.length >= 2 &&
+        out.firstObject.text.length <= 4) {
+        NSUInteger slot = 0;
+        while (slot < out.count && slot < PageSize && out[slot].consumed == input.length) ++slot;
+        if (slot < PageSize-1) {
+            ShortList more = {0};
+            shortWalk(&_short, &more, key, n, 0, 0, 0, 0, 0);
+            for (int i = 0; i < more.count && slot < PageSize-1; ++i) {
+                if (full && more.scores[i] < PairFloor) break;
+                Candidate *alt = insertShortWord(out, more.items[i], rawEnd[n], slot);
+                if (alt) {
+                    alt.composedInitials = YES;
+                    ++slot;
+                }
+            }
+        }
+    }
+#endif
     NSArray *extra=_extra[input];
     if (extra.count) {
         NSMutableArray *merged=[NSMutableArray array];

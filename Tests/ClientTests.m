@@ -75,6 +75,8 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 @property(nonatomic) QueryLifecycleAction queryAction;
 @property(nonatomic) QueryLifecycleAction selectedRangeAction;
 @property(nonatomic) BOOL failNextSetMarked;
+@property(nonatomic) BOOL failAfterMark;
+@property(nonatomic) BOOL noCaret;
 @property(nonatomic) BOOL failNextInsert;
 @property(nonatomic) BOOL failAfterMutatingInsert;
 @property(nonatomic) NSRange overrideSelectedRange;
@@ -100,7 +102,7 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 - (NSDictionary *)attributesForCharacterIndex:(NSUInteger)index lineHeightRectangle:(NSRect *)lineRect {
     (void)index;
     ++_caretQueryCalls;
-    if (lineRect) *lineRect = NSMakeRect(120, 240, 1, 18);
+    if (lineRect) *lineRect = _noCaret ? NSZeroRect : NSMakeRect(120, 240, 1, 18);
     if (_onCaretQuery) {
         void (^hook)(void) = _onCaretQuery;
         _onCaretQuery = nil;
@@ -255,6 +257,10 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
     ++_turnMutations;
     assert(_turnMutations == 1 || (!text.length && simulatedSecureInput && _turnMutations == 2));
     self.marked = text;
+    if (_failAfterMark) {
+        _failAfterMark = NO;
+        [NSException raise:@"SimulatedIPCError" format:@"lost reply after marking"];
+    }
     if (_onSetMarkedText) {
         void (^hook)(void) = _onSetMarkedText;
         _onSetMarkedText = nil;
@@ -777,9 +783,186 @@ static void controllerType(QingInputController *ctl, Document *doc, NSString *ke
     }
 }
 
+static void checkServerRouting(Engine *engine) {
+    // A web editor may expose only the selection, even during live preedit.
+    for (int action = 0; action < 7; ++action) {
+        Document *a = [Document new], *b = [Document new];
+        a.text = @"A:";
+        b.text = @"B";
+        a.omitMarkedRange = b.omitMarkedRange = YES;
+        _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+        client.target = a;
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+            ranker:nil learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:nil client:(id)client];
+        [ctl setSimulatesServerClientTracking:YES];
+        [ctl activateServer:client];
+        for (NSString *key in @[@"d",@"a",@"n",@"d",@"u"]) {
+            a.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0,key,0,1) client:client]);
+        }
+        a.turnMutations = 0;
+        void (^click)(NSInteger) = ctl.candidateClickHandler;
+        assert(click);
+        if (action == 0 || action == 5) {
+            if (action == 5) {
+                a.useOverrideSelectedRange = YES;
+                a.overrideSelectedRange = NSMakeRange(NSNotFound,0);
+                assert(![ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,2) client:client]);
+                assert(a.insertCalls == 0 && [a.marked isEqual:@"dandu"]);
+                a.useOverrideSelectedRange = NO;
+                assert([ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,3) client:client]);
+            }
+            click(0);
+            assert([a.text isEqual:@"A:单独"]);
+        } else {
+            client.target = b;
+            if (action == 1) click(0);
+            if (action == 2) assert(![ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,2) client:client]);
+            if (action == 3) {
+                assert([ctl handleEvent:keyDownEvent(0,@"n",0,2) client:client]);
+                assert([b.marked isEqual:@"n"]);
+            }
+            if (action == 4) {
+                b.omitMarkedRange = NO;
+                b.marked = @"other";
+                click(0);
+                assert([b.marked isEqual:@"other"]);
+            }
+            if (action == 6) {
+                b.useOverrideSelectedRange = YES;
+                b.overrideSelectedRange = NSMakeRange(a.text.length + a.marked.length,2);
+                click(0);
+            }
+            assert(b.insertCalls == 0 && b.setMarkedCalls == (action == 3 ? 1u : 0u));
+        }
+        [ctl inputControllerWillClose];
+    }
+    for (int action = 0; action < 9; ++action) {
+        Document *old = [Document new], *current = [Document new];
+        old.text = @"A:";
+        current.text = @"B:";
+        _IPMDServerClientWrapperTestMock *a = [_IPMDServerClientWrapperTestMock new];
+        _IPMDServerClientWrapperTestMock *b = [_IPMDServerClientWrapperTestMock new];
+        a.target = old;
+        b.target = current;
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+            ranker:nil learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:nil client:(id)a];
+        [ctl setSimulatesServerClientTracking:YES];
+        [ctl activateServer:a];
+        [ctl deactivateServer:a];
+        [ctl activateServer:b];
+        for (NSString *c in @[@"d",@"a",@"n",@"d",@"u"]) {
+            current.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0,c,0,1) client:b]);
+        }
+        void (^choose)(NSInteger) = ctl.candidateClickHandler;
+        assert(choose);
+        current.turnMutations = 0;
+        if (action < 3) {
+            NSEvent *late = action == 0 ? flagsEvent(kVK_Shift,NSEventModifierFlagShift,2) :
+                keyDownEvent(0,action == 1 ? @"n" : @" ",0,2);
+            assert(![ctl handleEvent:late client:a]);
+            assert(ctl.candidatesVisible && [ctl.session.raw isEqual:@"dandu"]);
+            choose(0);
+            assert([current.text isEqual:@"B:单独"] && !current.marked.length);
+        } else {
+            // The same IMK object can serve a different editor without an activation.
+            b.target = old;
+            if (action == 3) old.marked = @"other";
+            if (action == 4) [ctl commitComposition:b];
+            else if (action == 5) [ctl deactivateServer:b];
+            else if (action == 6) choose(0);
+            else if (action == 7) {
+                assert([ctl handleEvent:keyDownEvent(0,@"n",0,2) client:b]);
+                assert([old.marked isEqual:@"n"] && [ctl.session.raw isEqual:@"n"]);
+            } else [ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,2) client:b];
+            if (action == 3) assert([old.marked isEqual:@"other"]);
+        }
+        assert(old.insertCalls == 0 && old.setMarkedCalls == (action == 7 ? 1u : 0u));
+        [ctl inputControllerWillClose];
+    }
+}
+
+static void checkServerFailures(Engine *engine) {
+    // A failed read is not a focus change. Repeated failures must not turn
+    // the next letter into a replacement for a mark we cannot verify.
+    for (int failure = 0; failure < 3; ++failure) {
+        Document *doc = [Document new];
+        doc.text = @"";
+        _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+        client.target = doc;
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+            ranker:nil learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:nil client:(id)client];
+        [ctl setSimulatesServerClientTracking:YES];
+        [ctl activateServer:client];
+        assert([ctl handleEvent:keyDownEvent(0,@"n",0,1) client:client]);
+        doc.unavailableMarkedRange = failure == 0;
+        doc.throwMarkedRangeCount = failure == 1 ? 100 : 0;
+        doc.nilAttributedSubstringCount = failure == 2 ? 100 : 0;
+        for (int i = 0; i < 50; ++i) {
+            doc.turnMutations = 0;
+            assert(![ctl handleEvent:keyDownEvent(0,@"a",0,2+i) client:client]);
+            assert([doc.marked isEqual:@"n"] && doc.setMarkedCalls == 1 && !doc.insertCalls);
+        }
+        doc.unavailableMarkedRange = NO;
+        doc.throwMarkedRangeCount = doc.nilAttributedSubstringCount = 0;
+        for (NSString *key in @[@"i",@"h",@"a",@"o",@" "]) {
+            doc.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0,key,0,55) client:client]);
+        }
+        assert([doc.text isEqual:@"你好"] && doc.insertCalls == 1);
+        [ctl inputControllerWillClose];
+    }
+    for (int action = 0; action < 6; ++action) {
+        Document *doc = [Document new];
+        doc.text = @"";
+        doc.noCaret = YES;
+        _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+        client.target = doc;
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+            ranker:nil learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:nil client:(id)client];
+        [ctl setSimulatesServerClientTracking:YES];
+        [ctl activateServer:client];
+        doc.failNextSetMarked = action == 0 || action == 2;
+        doc.failAfterMark = action == 1;
+        if (action == 2) doc.unavailableMarkedRange = YES;
+        if (action == 4) {
+            __weak Document *weakDoc = doc;
+            doc.onCaretQuery = ^{
+                weakDoc.marked = @"";
+                [ctl commitComposition:client];
+            };
+        }
+        if (action == 5) doc.onCaretQuery = ^{ ++ctl.simulatedMouseDownCount; };
+        assert([ctl handleEvent:keyDownEvent(0,@"d",0,1) client:client]);
+        if (action == 5) {
+            assert(!doc.marked.length && !doc.setMarkedCalls && !doc.insertCalls && !ctl.candidatesVisible);
+            assert([ctl handleEvent:keyDownEvent(0,@"d",0,2) client:client]);
+        }
+        if (action == 1 || action == 2) {
+            assert(doc.setMarkedCalls == (action == 1 ? 1u : 0u) && !doc.insertCalls);
+            assert(!ctl.session.raw.length);
+        } else {
+            assert([doc.marked isEqual:@"d"] && doc.setMarkedCalls == 1);
+            for (NSString *key in @[@"a",@"n",@"d",@"u"]) {
+                doc.turnMutations = 0;
+                assert([ctl handleEvent:keyDownEvent(0,key,0,2) client:client]);
+            }
+            assert(doc.caretQueryCalls == (action == 5 ? 2u : 1u));
+            doc.turnMutations = 0;
+            doc.failAfterMutatingInsert = action == 3;
+            ctl.candidateClickHandler(0);
+            assert([doc.text isEqual:@"单独"] && doc.insertCalls == 1);
+        }
+        [ctl inputControllerWillClose];
+    }
+}
+
 static void checkController(Engine *engine) {
     QPTestSecureInputHook = readSimulatedSecureInput;
     simulatedSecureInput = NO;
+    checkServerRouting(engine);
+    checkServerFailures(engine);
 
     {
         Document *doc = [Document new];

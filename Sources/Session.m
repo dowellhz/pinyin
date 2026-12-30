@@ -72,6 +72,54 @@ enum { SessionRetiredClients = 8 };
 
 #if TARGET_OS_OSX
 #include "Spelling.h"
+
+@interface QPDirectPhrase : Candidate
+@end
+@implementation QPDirectPhrase
+@end
+
+static BOOL asciiLetter(unichar c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static NSString *spacedCommit(NSString *text) {
+    if (text.length < 2) return text;
+    NSUInteger start = 0;
+    BOOL previousHan = NO;
+    NSMutableString *result = nil;
+    for (NSUInteger i=0; i<text.length; ++i) {
+        unichar c = [text characterAtIndex:i];
+        BOOL han = c >= 0x4e00 && c <= 0x9fff;
+        if (!han && !asciiLetter(c) && !(c >= '0' && c <= '9')) return text;
+        if (i && han != previousHan) {
+            if (!result) result = [NSMutableString string];
+            [result appendString:[text substringWithRange:NSMakeRange(start,i-start)]];
+            [result appendString:@" "];
+            start = i;
+        }
+        previousHan = han;
+    }
+    return result ? [result stringByAppendingString:[text substringFromIndex:start]] : text;
+}
+
+static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NSString *> *values, NSUInteger length) {
+    if (!values.count) return items;
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:items.count + values.count];
+    Candidate *first = items.firstObject;
+    if (first) [result addObject:first];
+    // Keep the default choice, but give other matches full shortcut semantics and order.
+    for (NSString *value in values) {
+        if ([first.text isEqual:value]) continue;
+        QPDirectPhrase *phrase = [QPDirectPhrase new];
+        phrase.text = value;
+        phrase.consumed = length;
+        [result addObject:phrase];
+    }
+    for (NSUInteger i = 1; i < items.count; ++i) {
+        if (![values containsObject:items[i].text]) [result addObject:items[i]];
+    }
+    return result;
+}
 #endif
 
 @implementation Session {
@@ -82,6 +130,8 @@ enum { SessionRetiredClients = 8 };
 #if TARGET_OS_OSX
     NSString *_pairOpen, *_pairClose;
     unichar _pairKey;
+    NSUInteger _insertion;
+    NSUInteger _literalTriggerLength;
     NSArray<NSString *> *_doubleParts;
 #endif
     NSString *_chosenKey, *_chosenWord;
@@ -318,6 +368,9 @@ enum { SessionRetiredClients = 8 };
     [self cancelRanking];
     _rankState=nil;
     _context=nil;
+#if TARGET_OS_OSX
+    _spacingClass = 0;
+#endif
     _terminalClient=NULL;
     _contextEnd=NSNotFound;
 }
@@ -342,6 +395,9 @@ enum { SessionRetiredClients = 8 };
         [self resetContext];
         [self breakPhrase];
     }
+#if TARGET_OS_OSX
+    if (_spacingClass) return YES;
+#endif
     return _predicting || _recent.count || self.context.length;
 }
 - (void)checkCursor:(NSUInteger)cursor {
@@ -682,6 +738,8 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 
 - (void)resetCompositionBuffers {
 #if TARGET_OS_OSX
+    _literalTriggerLength = 0;
+    _insertion = 0;
     _doubleParts = nil;
     _pairOpen = _pairClose = nil;
 #endif
@@ -754,6 +812,8 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     if (prefix.length || !raw.length || [raw hasPrefix:@";"] || !_ranker.enabled) _rankState=nil;
     _raw = raw;
 #if TARGET_OS_OSX
+    _literalTriggerLength = 0;
+    _insertion = raw.length;
     _doubleParts = nil;
 #endif
     _expanded = NO;
@@ -814,6 +874,8 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     _doubleParts = doubleParts(_engine,raw,_spelling);
     if (_doubleParts) lookupKey = [_doubleParts componentsJoinedByString:@""];
     _items = [_engine lookup:lookupKey];
+    NSArray *phrases = (_typingOptions & QPDirectPhrases) ?
+        [_quickText directPhrases:raw] : nil;
 #endif
     NSString *previous=nil;
     if (_learning) {
@@ -883,6 +945,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
                     ![expectedFilter isEqualToString:s->_t9FilterSyllable]) return;
                 NSArray<Candidate *> *next = syntheticBreak ? mapT9SyntheticBreak(ranked, filterLen) : ranked;
 #else
+                if (s->_literalTriggerLength || s->_insertion != raw.length) return;
                 NSArray<Candidate *> *next = ranked;
 #endif
                 if (s->_learning) {
@@ -902,7 +965,11 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 #endif
                 Candidate *first=next.firstObject,*old=s->_items.firstObject;
                 if (!first || ([first.text isEqual:old.text] && first.consumed==old.consumed)) return;
-                s->_refreshCandidates(^{ s->_items=QPCandidatesForDisplay(next,raw.length); });
+                NSArray *display = QPCandidatesForDisplay(next,raw.length);
+#if TARGET_OS_OSX
+                display = withPhrases(display,phrases,raw.length);
+#endif
+                s->_refreshCandidates(^{ s->_items=display; });
             };
         }
         _items=[_ranker rank:_items input:lookupKey context:context state:_rankState];
@@ -929,9 +996,42 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     _items = mapDoubleOffsets(_engine,addFuzzySounds(_engine,_items,lookupKey,_fuzzySounds),_doubleParts);
 #endif
     _items = QPCandidatesForDisplay(_items, raw.length);
+#if TARGET_OS_OSX
+    _items = withPhrases(_items,phrases,raw.length);
+#endif
 }
 
+#if TARGET_OS_OSX
+// Keep only the boundary type and expected caret, never the Latin text.
+- (NSInteger)spacingForText:(NSString *)text {
+    if (!(_typingOptions & QPAutoSpace) || _terminal || _shortcut || !text.length) return 0;
+    if (isPureChineseString(text)) return 1;
+    for (NSUInteger i = 0; i < text.length; ++i) {
+        unichar c = [text characterAtIndex:i];
+        if (!asciiLetter(c) && (c < '0' || c > '9')) return 0;
+    }
+    return 2;
+}
+- (void)recordSpacing:(NSInteger)kind endingAt:(NSUInteger)end {
+    _spacingClass = end == NSNotFound ? 0 : kind;
+    if (_spacingClass) {
+        _contextEnd = end;
+        [self scheduleContextExpiry];
+    }
+}
+- (BOOL)vertical { return (_typingOptions & QPVertical) != 0; }
+
+- (BOOL)canSaveCandidate:(NSInteger)index {
+    if (_literalTriggerLength || _parts || !_raw.length || [_raw hasPrefix:@";"] ||
+        index < 0 || index >= (NSInteger)_items.count) return NO;
+    Candidate *item = _items[index];
+    return ![item isKindOfClass:QPDirectPhrase.class] && isPureChineseString(item.text);
+}
+#endif
 - (BOOL)canManage:(NSInteger)index {
+#if TARGET_OS_OSX
+    if (![self canSaveCandidate:index]) return NO;
+#endif
     if (!_learning || _learning.paused || _parts || !_raw.length || [_raw hasPrefix:@";"] ||
         index<0 || index>=(NSInteger)_items.count) return NO;
     Candidate *c=_items[index];
@@ -981,6 +1081,8 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 
 - (NSRange)preeditSelection {
 #if TARGET_OS_OSX
+    if (!_parts && !_literalTriggerLength && ![_raw hasPrefix:@";"] && (_typingOptions & QPEditPinyin))
+        return NSMakeRange(_pairOpen.length + _insertion,0);
     if (_pairClose) return _revision ? NSMakeRange(_pairOpen.length + _editing, 1)
                                      : NSMakeRange(self.preedit.length - _pairClose.length, 0);
 #endif
@@ -1126,6 +1228,15 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         _selection=index;
         return YES;
     }
+#if TARGET_OS_OSX
+    if ([item isKindOfClass:QPDirectPhrase.class]) {
+        [self breakPhrase];
+        _shortcut = YES;
+        _commit = item.text;
+        [self update:@""];
+        return YES;
+    }
+#endif
     if (!_parts && [_raw hasPrefix:@";"]) {
         if (_tip) return YES;
         if ([_raw isEqual:@";"] && index>0) {
@@ -1149,6 +1260,9 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     }
     [self confirmChoice:item];
     _commit = item.text;
+#if TARGET_OS_OSX
+    if ((_typingOptions & QPAutoSpace) && !_terminal) _commit = spacedCommit(_commit);
+#endif
     [self update:[_raw substringFromIndex:item.consumed] committing:_commit];
     return YES;
 }
@@ -1170,6 +1284,37 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     return handled;
 }
 
+#if TARGET_OS_OSX
+// Keep the literal entirely in the marked range. No lookup, learning, or
+// access to the surrounding field. A leading grave accent is an explicit escape.
+- (BOOL)literalKey:(NSUInteger)key character:(unichar)c text:(NSString *)text {
+    if (key == kVK_Escape || (key == kVK_Delete && _raw.length == 1)) {
+        [self clear];
+    } else if (key == kVK_Delete) {
+        _raw = [_raw substringToIndex:_raw.length-1];
+        if (_raw.length < _literalTriggerLength) [self update:_raw];
+    } else if (key == kVK_Return || key == kVK_ANSI_KeypadEnter || c == ' ') {
+        if (_commitPaused) return YES;
+        _commit = [_raw hasPrefix:@"`"] && _raw.length > 1 ? [_raw substringFromIndex:1] : _raw;
+        _shortcut = YES;
+        [self update:@""];
+    } else if (c >= 33 && c <= 126) {
+        if (_raw.length >= 512) { if (_onLimitReached) _onLimitReached(); return YES; }
+        if (!_literalTriggerLength) {
+            [self breakPhrase];
+            _rankState = nil;
+            _items = @[];
+            _expanded = NO;
+            _selection = 0;
+            _doubleParts = nil;
+            _literalTriggerLength = _raw.length + text.length;
+        }
+        _raw = [_raw stringByAppendingString:text];
+    } else return NO;
+    return YES;
+}
+#endif
+
 - (BOOL)handleKey:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags {
     [self cancelRanking];
     _commit = nil;
@@ -1187,6 +1332,39 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     unichar c = characters.length == 1 ? [characters characterAtIndex:0] : 0;
     BOOL directRows = NO;
 #if TARGET_OS_OSX
+    BOOL plain = !_parts && !_shortcut && !_pairClose && !_inlinePrefix.length && !_terminal;
+    if (_literalTriggerLength || (plain && (_typingOptions & QPSmartASCII) && _insertion == _raw.length &&
+        ((!_raw.length && c == 96) || (c == '@' && _raw.length) ||
+         (c == '.' && [_raw.lowercaseString isEqual:@"www"]) ||
+         (c == ':' && [@[@"http",@"https",@"ftp"] containsObject:_raw.lowercaseString]))))
+        return [self literalKey:key character:c text:characters];
+    if ((_typingOptions & QPEditPinyin) && !_parts && !_shortcut && _raw.length &&
+        (!(flags & NSEventModifierFlagShift) || asciiLetter(c))) {
+        if (key == kVK_LeftArrow || key == kVK_RightArrow || key == kVK_Home || key == kVK_End) {
+            if (key == kVK_LeftArrow && _insertion) --_insertion;
+            if (key == kVK_RightArrow && _insertion < _raw.length) ++_insertion;
+            if (key == kVK_Home) _insertion = 0;
+            if (key == kVK_End) _insertion = _raw.length;
+            return YES;
+        }
+        BOOL back = key == kVK_Delete, forward = key == kVK_ForwardDelete;
+        if (back || forward || (_insertion < _raw.length && (asciiLetter(c) || c == 39))) {
+            if ((back && !_insertion) || (forward && _insertion == _raw.length)) return YES;
+            if (!back && !forward && _raw.length >= MaxInput) {
+                if (_onLimitReached) _onLimitReached();
+                return YES;
+            }
+            NSUInteger pos = _insertion - (back ? 1 : 0);
+            NSString *replacement = back || forward ? @"" : characters;
+            if (c == 39 && (!pos || [_raw characterAtIndex:pos-1] == 39 || [_raw characterAtIndex:pos] == 39)) return YES;
+            NSString *changed = [_raw stringByReplacingCharactersInRange:NSMakeRange(pos,back || forward ? 1 : 0)
+                                                             withString:replacement];
+            [self breakPhrase];
+            [self update:changed];
+            _insertion = pos + replacement.length;
+            return YES;
+        }
+    }
     if (_pairClose) {
         if (!_raw.length && (key == kVK_Delete || key == kVK_Escape)) {
             [self clear];
@@ -1203,11 +1381,12 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
             _commit = characters;
             return YES;
         }
-    } else if (_pairPunctuation && !_englishPunctuation && !_raw.length && !_inlinePrefix.length && !_terminal) {
+    } else if ((_pairPunctuation || ((_typingOptions & QPCornerQuotes) && (c == '"' || c == 39))) &&
+               !_englishPunctuation && !_raw.length && !_inlinePrefix.length && !_terminal) {
         NSString *pair = nil;
         switch (c) {
-            case '"': pair = @"“”"; _pairKey = '"'; break;
-            case '\'': pair = @"‘’"; _pairKey = '\''; break;
+            case '"': pair = (_typingOptions & QPCornerQuotes) ? @"「」" : @"“”"; _pairKey = '"'; break;
+            case '\'': pair = (_typingOptions & QPCornerQuotes) ? @"『』" : @"‘’"; _pairKey = '\''; break;
             case '(': pair = @"（）"; _pairKey = ')'; break;
             case '[': pair = @"【】"; _pairKey = ']'; break;
             case '<': pair = @"《》"; _pairKey = '>'; break;
@@ -1365,6 +1544,15 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     }
     if (_raw.length) {
         if (key == kVK_Escape && _expanded) { _expanded = NO; return YES; }
+#if TARGET_OS_OSX
+        if (self.vertical && (key == kVK_UpArrow || key == kVK_DownArrow)) {
+            if (_commitPaused) return YES;
+            if (directRows) return [self turnPage:key == kVK_UpArrow ? -1 : 1];
+            if (key == kVK_UpArrow && _selection) --_selection;
+            if (key == kVK_DownArrow && _selection+1 < (NSInteger)_items.count) ++_selection;
+            return YES;
+        }
+#endif
         if ((key == kVK_UpArrow || key == kVK_DownArrow) &&
             (_expanded || directRows || (key == kVK_DownArrow && (NSInteger)_items.count > columns))) {
             if (directRows && _commitPaused) return YES;
@@ -1470,7 +1658,20 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
             ? [self.innerPreedit stringByReplacingOccurrencesOfString:@" " withString:@""]
             : _raw;
         NSString *text = selected && selected.consumed == _raw.length ? selected.text : fallback;
-        if (selected && selected.consumed == _raw.length) [self confirmChoice:selected];
+        if (selected && selected.consumed == _raw.length) {
+#if TARGET_OS_OSX
+            if ([selected isKindOfClass:QPDirectPhrase.class]) {
+                _shortcut = YES;
+                [self breakPhrase];
+            } else
+#endif
+            {
+                [self confirmChoice:selected];
+#if TARGET_OS_OSX
+                if ((_typingOptions & QPAutoSpace) && !_terminal) text = spacedCommit(text);
+#endif
+            }
+        }
         _commit = [text stringByAppendingString:mark];
         [self update:@""];
         if (!_contextTimer) [self scheduleContextExpiry];

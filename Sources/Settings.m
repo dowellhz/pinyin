@@ -2,7 +2,7 @@
 #import "UserEntries.h"
 
 typedef NS_ENUM(NSInteger, SettingsPage) {
-    GeneralPage, DisplayPage, MarksPage, VocabularyPage, PhrasesPage, SpellingPage
+    GeneralPage, DisplayPage, MarksPage, VocabularyPage, PhrasesPage, SpellingPage, ToolsPage
 };
 
 // An input method has no regular Edit menu to route shortcuts to the field editor.
@@ -40,6 +40,106 @@ static NSButton *button(NSView *page, NSString *title, NSRect frame, id target, 
     return b;
 }
 
+@interface QPVocabularyGuide : QPSettingsWindow
+@end
+
+@implementation QPVocabularyGuide {
+    NSTextField *_hint, *_sample, *_note;
+    NSButton *_save;
+    NSString *_extension;
+}
+
+- (instancetype)init {
+    if (!(self = [super initWithContentRect:NSMakeRect(0,0,554,404) styleMask:NSWindowStyleMaskTitled
+        backing:NSBackingStoreBuffered defer:NO])) return nil;
+    self.releasedWhenClosed = NO;
+    NSView *page = self.contentView;
+    label(page,@"词库导入格式",NSMakeRect(26,348,500,30),19,YES);
+    NSSegmentedControl *formats = [NSSegmentedControl segmentedControlWithLabels:
+        @[@"CSV 表格",@"TXT 纯文本",@"TSV 制表符"] trackingMode:NSSegmentSwitchTrackingSelectOne
+        target:self action:@selector(changeFormat:)];
+    formats.frame = NSMakeRect(24,310,506,30);
+    formats.selectedSegment = 0;
+    [page addSubview:formats];
+    _hint = label(page,@"",NSMakeRect(26,250,502,48),13,NO);
+    NSBox *box = [[NSBox alloc] initWithFrame:NSMakeRect(26,133,502,118)];
+    box.boxType = NSBoxCustom;
+    box.cornerRadius = 8;
+    box.fillColor = NSColor.textBackgroundColor;
+    box.borderColor = NSColor.separatorColor;
+    box.contentViewMargins = NSZeroSize;
+    [page addSubview:box];
+    _sample = label(box.contentView,@"",NSMakeRect(14,7,470,98),14,NO);
+    _sample.font = [NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightRegular];
+    _sample.textColor = NSColor.labelColor;
+    _sample.selectable = YES;
+    _note = label(page,@"",NSMakeRect(26,66,502,54),12,NO);
+    _save = button(page,@"",NSMakeRect(20,18,160,34),self,@selector(saveTemplate:));
+    button(page,@"完成",NSMakeRect(433,18,101,34),self,@selector(cancelOperation:)).keyEquivalent = @"\r";
+    [self changeFormat:formats];
+    return self;
+}
+
+- (void)changeFormat:(NSSegmentedControl *)formats {
+    switch (formats.selectedSegment) {
+        case 1:
+            _extension = @"txt";
+            _hint.stringValue = @"每行写一个中文词，只填汉字，不加表头、编号或标点。\n导入时自动注音，请核对多音字。";
+            _sample.stringValue = @"输入法\n绿茶\n银行\n西安";
+            _note.stringValue = @"用纯文本保存为 UTF-8。需要指定读音或权重时，请选 CSV。";
+            break;
+        case 2: {
+            _extension = @"tsv";
+            _hint.stringValue = @"第一列填词语，第二列填逐字拼音，第三列权重选填。\n不加表头。列之间用 Tab 键分隔，每个字的读音用空格隔开。";
+            _sample.stringValue = @"输入法\tshu ru fa\n绿茶\tlv cha\t900000\n银行\tyin hang\n西安\txi an";
+            _note.stringValue = @"权重可留空，也可以直接省略整列。默认值为 1000000。\n字在导出的词库使用 TSV 格式。";
+            NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+            style.tabStops = @[];
+            style.defaultTabInterval = 136;
+            _sample.attributedStringValue = [[NSAttributedString alloc] initWithString:_sample.stringValue
+                attributes:@{NSFontAttributeName:_sample.font, NSForegroundColorAttributeName:NSColor.labelColor,
+                             NSParagraphStyleAttributeName:style}];
+            break;
+        }
+        default:
+            _extension = @"csv";
+            _hint.stringValue = @"只需填写第一列词语，拼音和权重都选填。表头可省略。\n拼音留空会自动注音。多音字可手填，例如「银行」填 yin hang。";
+            _sample.stringValue = @"词语,拼音,权重\n输入法,,\n银行,yin hang,\n西安,xi an,\n绿茶,,900000";
+            _note.stringValue = @"权重可留空或省略整列，默认值为 1000000。只填前两列可写 银行,yin hang。\n用英文逗号分隔。用 Excel 时，请另存为 CSV UTF-8。";
+            break;
+    }
+    _save.title = [NSString stringWithFormat:@"保存 %@ 模板…",_extension.uppercaseString];
+}
+
+- (NSData *)templateData {
+    NSString *text = [_sample.stringValue stringByAppendingString:@"\n"];
+    if ([_extension isEqual:@"csv"]) {
+        // Excel uses the BOM to distinguish UTF-8 from the system code page.
+        text = [@"\uFEFF" stringByAppendingString:[text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r\n"]];
+    }
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+- (void)saveTemplate:(id)sender {
+    (void)sender;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = [@"字在词库模板" stringByAppendingPathExtension:_extension];
+    panel.message = @"模板只包含示例词。请替换成自己的词语，再回到「扩展词库」点「导入…」。";
+    NSData *data = self.templateData;
+    [panel beginSheetModalForWindow:self completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSError *error = nil;
+        if (![data writeToURL:panel.URL options:NSDataWritingAtomic error:&error])
+            [[NSAlert alertWithError:error] beginSheetModalForWindow:self completionHandler:nil];
+    }];
+}
+
+- (void)cancelOperation:(id)sender {
+    (void)sender;
+    [self.sheetParent endSheet:self];
+}
+@end
+
 static NSButton *check(NSView *page, NSString *title, CGFloat x, CGFloat y, BOOL on, id target, SEL action) {
     NSButton *b = [NSButton checkboxWithTitle:title target:target action:action];
     b.state = on ? NSControlStateValueOn : NSControlStateValueOff;
@@ -71,6 +171,9 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     NSSegmentedControl *_tabs;
     NSView *_page;
     CandidateStrip *_preview;
+    NSButton *_vertical;
+    NSArray<NSButton *> *_displayButtons;
+    NSTextField *_displayHint;
     Session *_sample;
     NSTextField *_sizeLabel;
     NSSlider *_fontSlider;
@@ -106,7 +209,7 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
         window.releasedWhenClosed = NO;
         window.delegate = self;
         [window center];
-        _tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"常规",@"候选与翻页",@"语言与标点",@"词库",@"快捷短语",@"拼音方案"]
+        _tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"常规",@"候选与翻页",@"语言与标点",@"词库",@"快捷短语",@"拼音方案",@"更多"]
             trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changePage:)];
         _tabs.frame = NSMakeRect(36,456,668,30);
         _tabs.selectedSegment = GeneralPage;
@@ -136,6 +239,9 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     [_page removeFromSuperview];
     _page = nil;
     _preview = nil;
+    _displayButtons = nil;
+    _displayHint = nil;
+    _vertical = nil;
     _sample = nil;
     _rows = nil;
     _pin = _edit = _remove = nil;
@@ -153,6 +259,7 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     _page = [[NSView alloc] initWithFrame:NSMakeRect(0,0,740,440)];
     [self.window.contentView addSubview:_page];
     switch (_tabs.selectedSegment) {
+        case ToolsPage: [self tools]; break;
         case SpellingPage: [self spellingOptions]; break;
         case GeneralPage: [self general]; break;
         case DisplayPage: [self displayOptions]; break;
@@ -167,12 +274,108 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     label(_page,info,NSMakeRect(34,339,670,38),13,NO);
 }
 
+- (NSButton *)typingOption:(QPTypingOptions)option title:(NSString *)title x:(CGFloat)x y:(CGFloat)y {
+    NSButton *b = check(_page,title,x,y,(_modes.typingOptions & option) != 0,self,@selector(changeTyping:));
+    b.tag = option;
+    [b setFrameSize:NSMakeSize(310,24)];
+    return b;
+}
+- (void)changeTyping:(NSButton *)b {
+    if (b.state == NSControlStateValueOn) _modes.typingOptions |= b.tag;
+    else _modes.typingOptions &= ~b.tag;
+    if (b.tag == QPDirectPhrases && b.state == NSControlStateValueOn) [_shortcuts preparePhrases];
+    if (b == _vertical) [self changePreview:nil];
+}
+- (void)tools {
+    [self heading:@"快捷键与备份" subtitle:@"中文模式下，未输入拼音时按 Control + Shift 和选定的字母。设置为「关闭」即可交还给当前应用。"];
+    NSMutableArray *keys = [NSMutableArray arrayWithObject:@"关闭"];
+    for (unichar c = 'A'; c <= 'Z'; ++c) [keys addObject:[NSString stringWithFormat:@"⌃ ⇧ %C",c]];
+    NSArray *names = @[@"全拼与上次的双拼方案切换",@"横排与竖排切换",@"直接输入缩写开关"];
+    for (NSInteger i = 0; i < QPShortcutCount; ++i) {
+        CGFloat y = 302 - i*41;
+        label(_page,names[i],NSMakeRect(34,y,285,23),14,YES);
+        NSString *key = _modes.shortcuts[i];
+        popup(_page,keys,key.length ? [key characterAtIndex:0]-'a'+1 : 0,
+              NSMakeRect(334,y-2,155,29),self,@selector(changeShortcut:)).tag = i;
+    }
+    label(_page,@"本机备份",NSMakeRect(34,164,300,25),15,YES);
+    label(_page,@"备份包含输入设置、应用规则、扩展词库和快捷短语，未加密，请妥善保管。不含学习记录、剪贴板和自动记忆的应用状态。",
+          NSMakeRect(34,105,660,53),13,NO);
+    button(_page,@"导出备份…",NSMakeRect(28,64,138,32),self,@selector(exportBackup:));
+    button(_page,@"恢复备份…",NSMakeRect(170,64,138,32),self,@selector(restoreBackup:));
+    _message = label(_page,@"",NSMakeRect(34,15,670,38),12,NO);
+}
+- (void)changeShortcut:(NSPopUpButton *)sender {
+    NSInteger index = sender.indexOfSelectedItem;
+    NSString *value = index ? [NSString stringWithFormat:@"%C",(unichar)('a'+index-1)] : @"";
+    NSMutableArray *keys = _modes.shortcuts.mutableCopy;
+    keys[sender.tag] = value;
+    _modes.shortcuts = keys;
+    if (![keys isEqual:_modes.shortcuts]) {
+        NSString *old = _modes.shortcuts[sender.tag];
+        [sender selectItemAtIndex:old.length ? [old characterAtIndex:0]-'a'+1 : 0];
+        _message.stringValue = @"这个快捷键已被使用，请选择其他按键。";
+    } else _message.stringValue = @"快捷键已保存。";
+}
+- (QPUserBackup *)backup {
+    return [[QPUserBackup alloc] initWithModes:_modes vocabulary:_vocabulary phrases:_shortcuts.file];
+}
+- (void)exportBackup:(id)sender {
+    (void)sender;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = @"字在备份.plist";
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if (result != NSModalResponseOK) return;
+        NSError *error = nil;
+        self->_message.stringValue = [self.backup exportTo:panel.URL error:&error] ?
+            @"备份已保存。" : error.localizedDescription ?: @"无法保存备份。";
+    }];
+}
+- (void)restoreBackup:(id)sender {
+    (void)sender;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.message = @"选择字在导出的备份文件，核对后再恢复。";
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if (result != NSModalResponseOK) return;
+        QPUserBackup *backup = self.backup;
+        NSError *error = nil;
+        BOOL access = [panel.URL startAccessingSecurityScopedResource];
+        BOOL ok = [backup preview:panel.URL error:&error];
+        if (access) [panel.URL stopAccessingSecurityScopedResource];
+        if (!ok) { self->_message.stringValue = error.localizedDescription ?: @"无法打开备份。"; return; }
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"恢复备份并替换本机内容？";
+        alert.informativeText = backup.summary;
+        [alert addButtonWithTitle:@"取消"];
+        [alert addButtonWithTitle:@"替换并恢复"];
+        [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+            if (response != NSAlertSecondButtonReturn) return;
+            NSError *failure = nil;
+            if (![backup restore:&failure]) {
+                self->_message.stringValue = failure.localizedDescription ?: @"恢复失败。";
+                return;
+            }
+            [self->_controller applyRestoredSettings];
+            [self->_shortcuts invalidatePhrases];
+            if (self->_modes.typingOptions & QPDirectPhrases) [self->_shortcuts preparePhrases];
+            [self changePage:nil];
+            self->_message.stringValue = [self->_engine loadVocabulary:self->_vocabulary error:&failure] ?
+                @"已恢复备份，下一次输入时生效。" : failure.localizedDescription ?: @"需重新加载词库。";
+        }];
+    }];
+}
+
 - (void)general {
     [self heading:@"输入习惯" subtitle:@"在这里调整常用功能。修改自动保存在本机，不会上传输入内容。"];
     label(_page,@"中英文",NSMakeRect(34,302,310,24),15,YES);
     check(_page,@"轻点 Shift 切换中英文",34,263,_modes.tapEnabled,self,@selector(tap:));
     check(_page,@"在菜单栏显示输入状态",34,226,_modes.showStatus,self,@selector(status:));
     check(_page,@"按应用记住中英文",34,189,_modes.remember,self,@selector(remember:));
+    NSButton *restore = check(_page,@"从 ABC 自动切回字在",54,157,
+        _modes.remember && _modes.restoreFromABC,self,@selector(restoreFromABC:));
+    [restore setFrameSize:NSMakeSize(310,24)];
+    restore.enabled = _modes.remember;
+    restore.toolTip = @"回到已记住中文模式的应用时生效。关闭后只记忆字在内部的中英文状态。";
     label(_page,@"选词与学习",NSMakeRect(380,302,320,24),15,YES);
     NSMenu *menu = [_controller menu];
     NSInteger y = 263;
@@ -188,9 +391,10 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
         b.enabled = !learning || _learning != nil;
         y -= 37;
     }
-    label(_page,@"快捷操作",NSMakeRect(34,111,310,24),15,YES);
+    [self typingOption:QPDirectPhrases title:@"直接输入缩写显示快捷短语" x:34 y:120];
+    label(_page,@"快捷操作",NSMakeRect(34,83,310,24),15,YES);
     label(_page,@"回车保留原字母，Esc 取消拼音。\nTab 逐字选词，Shift + Tab 整句改字。\n启用 Tab 翻页后，多行候选优先翻页。",
-        NSMakeRect(34,29,330,74),13,NO);
+        NSMakeRect(34,13,330,64),13,NO);
 }
 
 - (void)option:(NSButton *)sender {
@@ -199,14 +403,19 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
 }
 - (void)tap:(NSButton *)b { _modes.tapEnabled = b.state == NSControlStateValueOn; }
 - (void)status:(NSButton *)b { _modes.showStatus = b.state == NSControlStateValueOn; }
-- (void)remember:(NSButton *)b { _modes.remember = b.state == NSControlStateValueOn; }
+- (void)remember:(NSButton *)b {
+    _modes.remember = b.state == NSControlStateValueOn;
+    [self changePage:nil];
+}
+- (void)restoreFromABC:(NSButton *)b { _modes.restoreFromABC = b.state == NSControlStateValueOn; }
 
 - (void)spellingOptions {
     [self heading:@"拼音方案" subtitle:@"下一串拼音生效。双拼每两个字母对应一个音节，回车保留按下的原字母。"];
     label(_page,@"输入方案",NSMakeRect(34,302,100,23),14,YES);
     popup(_page,@[@"全拼（默认）",@"小鹤双拼",@"自然码双拼"],_modes.spelling,
         NSMakeRect(132,301,174,28),self,@selector(layoutChanged:));
-    label(_page,@"「你好」   全拼 nihao    小鹤 nihc    自然码 nihk",NSMakeRect(323,303,390,22),13,NO);
+    label(_page,@"「你好」   全拼 nihao    小鹤 nihc    自然码 nihk",NSMakeRect(319,303,285,22),12,NO);
+    button(_page,@"键位图…",NSMakeRect(604,298,104,32),self,@selector(showMap:));
     [check(_page,@"分号选第二项，斜杠选第三项",34,252,_modes.quickPick,self,@selector(quickPick:)) setFrameSize:NSMakeSize(282,24)];
     label(_page,@"只在普通拼音有对应候选时生效，保留单引号分音。",NSMakeRect(323,249,382,28),12,NO);
     label(_page,@"补充模糊音候选",NSMakeRect(34,199,300,24),15,YES);
@@ -220,6 +429,41 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     label(_page,@"为完整读音补充相近词，保留原首选。常规页的「拼音纠错」独立生效，关闭纠错可单独使用所选音组。",
         NSMakeRect(34,20,665,48),13,NO);
 }
+- (void)showMap:(id)sender {
+    (void)sender;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"双拼键位图";
+    alert.informativeText = @"每格上方为按键，下方为韵母。声母 zh、ch、sh 分别用 V、I、U。零声母示例：a → aa，an → an，ang → ah。";
+    NSView *chart = [[NSView alloc] initWithFrame:NSMakeRect(0,0,646,350)];
+    NSArray *rows = @[@"QWERTYUIOP",@"ASDFGHJKL",@"ZXCVBNM"];
+    NSArray *maps = @[
+        @"iu ei e uan ue/üe un u i o/uo ie a ong/iong ai en eng ang an ing/uai iang/uang ou ia/ua ao ui/ü in iao ian",
+        @"iu ia/ua e uan ue/üe ing/uai u i o/uo un a ong/iong iang/uang en eng ang an ao ai ei ie iao ui/ü ou in ian"];
+    for (NSInteger scheme=0; scheme<2; ++scheme) {
+        CGFloat y = 324-178*scheme;
+        label(chart,scheme ? @"自然码" : @"小鹤",NSMakeRect(4,y,180,23),14,YES);
+        NSArray *sounds = [maps[scheme] componentsSeparatedByString:@" "];
+        NSUInteger index = 0;
+        for (NSInteger row=0; row<3; ++row) {
+            NSString *keys = rows[row];
+            for (NSUInteger i=0; i<keys.length; ++i) {
+                CGFloat x = (646 - keys.length*64)/2.0 + i*64;
+                NSBox *box = [[NSBox alloc] initWithFrame:NSMakeRect(x,y-46*(row+1),62,43)];
+                box.boxType = NSBoxCustom;
+                box.cornerRadius = 6;
+                box.borderColor = NSColor.separatorColor;
+                box.fillColor = NSColor.controlBackgroundColor;
+                [chart addSubview:box];
+                NSString *key = [keys substringWithRange:NSMakeRange(i,1)];
+                label(chart,key,NSMakeRect(x,y-46*(row+1)+20,62,19),13,YES).alignment = NSTextAlignmentCenter;
+                label(chart,sounds[index++],NSMakeRect(x,y-46*(row+1)+2,62,18),10.5,NO).alignment = NSTextAlignmentCenter;
+            }
+        }
+    }
+    alert.accessoryView = chart;
+    [alert addButtonWithTitle:@"完成"];
+    [alert beginSheetModalForWindow:self.window completionHandler:nil];
+}
 - (void)layoutChanged:(NSPopUpButton *)b { _modes.spelling = b.indexOfSelectedItem; }
 - (void)quickPick:(NSButton *)b { _modes.quickPick = b.state == NSControlStateValueOn; }
 - (void)fuzzyChanged:(NSButton *)b {
@@ -229,7 +473,7 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
 
 - (void)displayOptions {
     [self heading:@"候选显示" subtitle:@"预览会随设置变化。正在输入的拼音保留原来的布局，下一串拼音使用新设置。"];
-    label(_page,@"每行候选",NSMakeRect(34,301,90,23),13,YES);
+    label(_page,@"候选数量",NSMakeRect(34,301,90,23),13,YES);
     _columns = popup(_page,@[@"5 个",@"7 个",@"8 个"],_modes.candidateCount == 5 ? 0 : _modes.candidateCount == 7 ? 1 : 2,
                      NSMakeRect(118,299,110,29),self,@selector(changePreview:));
     label(_page,@"字号",NSMakeRect(281,301,55,23),13,YES);
@@ -243,16 +487,20 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     button(_page,@"还原",NSMakeRect(625,296,80,32),self,@selector(resetPreview:));
     _preview = [[CandidateStrip alloc] initWithFrame:NSZeroRect];
     [_page addSubview:_preview];
+    _vertical = [self typingOption:QPVertical title:@"竖排候选" x:34 y:155];
+    NSButton *edit = [self typingOption:QPEditPinyin title:@"左右键移动拼音光标" x:376 y:155];
+    NSMutableArray *controls = [NSMutableArray arrayWithObjects:_vertical,edit,nil];
     _sample = [[Session alloc] initWithEngine:_engine];
     [_sample restoreRaw:@"shi"];
-    [self changePreview:nil];
-    label(_page,@"候选翻页",NSMakeRect(34,158,300,24),15,YES);
     NSArray *titles = @[@"逗号和句号",@"中括号 [ 和 ]",@"上下方向键直接切行",@"Shift + Tab 和 Tab"];
     for (NSInteger i = 0; i < 4; ++i) {
         NSButton *b = check(_page,titles[i],34+342*(i%2),120-34*(i/2),(_modes.pagingKeys & (1<<i))!=0,self,@selector(paging:));
         b.tag = 1<<i;
+        [controls addObject:b];
     }
-    label(_page,@"以上键位仅在普通拼音有多行候选时生效。减号和等号始终可以翻页。",NSMakeRect(34,27,670,36),13,NO);
+    _displayButtons = controls;
+    _displayHint = label(_page,@"开启拼音光标后，可用数字选词，减号和等号翻页。",NSZeroRect,13,NO);
+    [self changePreview:nil];
 }
 - (void)paging:(NSButton *)sender {
     if (sender.state == NSControlStateValueOn) _modes.pagingKeys |= sender.tag;
@@ -260,6 +508,8 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
 }
 - (void)resetPreview:(id)sender {
     (void)sender;
+    _vertical.state = NSControlStateValueOff;
+    _modes.typingOptions &= ~QPVertical;
     _fontSlider.integerValue = 16;
     [_columns selectItemAtIndex:2];
     [self changePreview:_columns];
@@ -269,11 +519,23 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
         _modes.candidateCount = [@[@5,@7,@8][_columns.indexOfSelectedItem] integerValue];
         _modes.candidateFontSize = lround(_fontSlider.doubleValue);
     }
+    _sample.typingOptions = _modes.typingOptions;
     _sample.candidateCount = _modes.candidateCount;
     _sample.candidateFontSize = _modes.candidateFontSize;
     _sizeLabel.stringValue = [NSString stringWithFormat:@"%ld pt",(long)_sample.candidateFontSize];
     NSRect r = [_preview prepare:_sample inFrame:NSMakeRect(0,0,670,100) near:NSZeroRect];
-    _preview.frame = NSMakeRect(34,224-r.size.height/2,r.size.width,r.size.height);
+    BOOL vertical = _sample.vertical;
+    for (NSUInteger i=0; i<_displayButtons.count; ++i) {
+        NSPoint origin = vertical ? NSMakePoint(34,246-34*i) : NSMakePoint(34+342*(i%2),155-34*(i/2));
+        [_displayButtons[i] setFrameOrigin:origin];
+    }
+    _displayHint.frame = NSMakeRect(34,14,vertical ? 380 : 670,51);
+    _displayHint.stringValue = vertical ? @"竖排时开启上下键切行可按页翻，关闭则逐项移动。减号和等号始终可以翻页。"
+                                        : @"开启拼音光标后，可用数字选词，减号和等号翻页。";
+    CGFloat scale = vertical ? MIN(1.0,270 / r.size.height) : 1;
+    _preview.frame = NSMakeRect(vertical ? 495 : 34,vertical ? 284-r.size.height*scale : 222-r.size.height/2,
+                                r.size.width*scale,r.size.height*scale);
+    _preview.bounds = NSMakeRect(0,0,r.size.width,r.size.height);
     _preview.needsDisplay = YES;
 }
 
@@ -284,6 +546,10 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     label(_page,@"仅在中文空闲时生效。有应用例外时只修改该应用，否则修改全局设置。",NSMakeRect(54,228,644,32),12,NO);
     check(_page,@"自动配对中文引号和括号",34,197,_modes.pairPunctuation,self,@selector(pair:));
     label(_page,@"先打左符号，再输入拼音，选词后整对上屏。Esc 取消，终端中不启用。",NSMakeRect(54,160,644,32),12,NO);
+    [self typingOption:QPSmartASCII title:@"自动识别邮箱和网址" x:376 y:304];
+    [self typingOption:QPAutoSpace title:@"中英文连续上屏时加空格" x:376 y:264];
+    [self typingOption:QPCornerQuotes title:@"直角引号「」和『』" x:376 y:197];
+    label(_page,@"网址支持 www. 和 https:// 开头。其他英文串可先按反引号，回车或空格确认。",NSMakeRect(34,15,670,32),12,NO);
     _application = _modes.application;
     if (!_application.length) {
         label(_page,@"要设置应用例外，请在目标应用中打开字在设置。",NSMakeRect(34,86,648,24),13,NO);
@@ -307,13 +573,20 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     else [self changePage:nil];
 }
 
+- (void)showVocabularyGuide:(id)sender {
+    (void)sender;
+    [self.window beginSheet:[QPVocabularyGuide new] completionHandler:nil];
+}
+
 - (void)library {
     BOOL phrases = _tabs.selectedSegment == PhrasesPage;
     BOOL manual = !_learned || phrases;
     [self heading:phrases ? @"快捷短语" : @"本机词库"
         subtitle:phrases ? @"输入分号和缩写即可使用。相同缩写可保存多条回复，候选位置从 1 开始。"
-        : manual ? @"填写汉字即可生成拼音，支持全拼和简拼。导出内容不含自动学习记录。"
+        : manual ? @"只有词语时，用 TXT 每行写一个词。要指定拼音或权重，可用 CSV 或 TSV。"
         : @"仅在本机查看和管理学习记录。一次显示最多 500 条，可按拼音或汉字搜索。"];
+    if (manual && !phrases)
+        button(_page,@"格式与模板…",NSMakeRect(572,384,138,32),self,@selector(showVocabularyGuide:));
     if (!phrases) popup(_page,@[@"扩展词库",@"学习与置顶"],_learned,NSMakeRect(30,303,165,30),self,@selector(source:));
     _search = [[NSSearchField alloc] initWithFrame:NSMakeRect(phrases ? 34 : 202,306,phrases ? 554 : 386,25)];
     _search.placeholderString = phrases ? @"搜索缩写或短语" : @"搜索拼音或词语";
@@ -326,8 +599,10 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     _table = [[NSTableView alloc] initWithFrame:scroll.bounds];
     NSArray *titles = phrases ? @[@"缩写",@"内容",@"位置"] : @[@"拼音",@"词语",manual ? @"权重" : @"偏好"];
     for (NSInteger i=0;i<3;++i) {
-        NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:[@(i) stringValue]];
-        col.title = titles[i];
+        // Keep vocabulary columns in import order without changing the stored [code, text, weight] rows.
+        NSInteger field = manual && !phrases && i < 2 ? 1-i : i;
+        NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@(field).stringValue];
+        col.title = titles[field];
         col.width = i==0 ? 184 : i==1 ? 340 : 103;
         [_table addTableColumn:col];
     }
@@ -345,6 +620,7 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
         NSError *error = nil;
         // Apply exactly the snapshot shown in the table, never a pending import.
         if (![_entries reload:&error] || (!phrases && ![_engine loadVocabularyText:_entries.snapshot error:&error])) {
+            _entries = nil;
             _message.stringValue = error.localizedDescription ?: @"无法打开文件。";
             return;
         }
@@ -441,6 +717,24 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     _edit.enabled = row != nil;
     _remove.enabled = _pin.enabled = row && (_entries || !_learning.paused);
     _pin.title = !_entries && [row[2] integerValue] ? @"恢复默认" : @"置顶";
+}
+- (void)addText:(NSString *)text abbreviation:(NSString *)code asPhrase:(BOOL)phrase
+           from:(QingInputController *)controller {
+    if (self.window.attachedSheet) { NSBeep(); return; }
+    _learned = NO;
+    _tabs.selectedSegment = phrase ? PhrasesPage : VocabularyPage;
+    [self presentFrom:controller];
+    if (!_entries) return;
+    [self showEditor:nil];
+    if (phrase) {
+        _text.string = text;
+        if (code.length <= 24 && [code rangeOfCharacterFromSet:
+            [NSCharacterSet characterSetWithRange:NSMakeRange('a',26)].invertedSet].location == NSNotFound)
+            _code.stringValue = code;
+    } else {
+        _word.stringValue = text;
+        [self fillPinyin:nil];
+    }
 }
 - (void)add:(id)sender { (void)sender; [self showEditor:nil]; }
 - (void)edit:(id)sender {
@@ -615,7 +909,7 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     QPUserEntries *target = _entries;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.message = target.phrases ? @"选择系统文本替换 .plist、带序号的单行短语（hf,1=内容）或字在短语文本。"
-        : @"选择逐字拼音词表（汉字、制表符、逐字拼音）或每行一个汉字词的 .txt 文件。暂不支持专有备份。";
+        : @"CSV 只需填词语，拼音和权重选填，例如 银行,yin hang。TXT 每行一个词。TSV 用 Tab 分隔词语和拼音，权重选填。";
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
         if (result != NSModalResponseOK || self->_entries != target) return;
         NSURL *file = panel.URL;

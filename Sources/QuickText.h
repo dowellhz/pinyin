@@ -17,6 +17,8 @@
 - (BOOL)edit;
 + (NSArray<NSString *> *)parsePhraseLine:(NSString *)line;
 - (void)invalidatePhrases;
+- (void)preparePhrases;
+- (NSArray<NSString *> *)directPhrases:(NSString *)code;
 #endif
 - (NSArray<NSString *> *)valuesFor:(NSString *)code learning:(LearnedWords *)learning;
 @end

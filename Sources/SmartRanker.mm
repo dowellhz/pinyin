@@ -1757,7 +1757,16 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     }
     const BOOL pureInitContest = pureNoVowel && first.length == key.length && key.length >= 3 && key.length <= 8 &&
                                  list.firstObject.composedInitials && pool.count >= 2;
+#if TARGET_OS_OSX
+    // Dictionary hits can also have competing readings for the same initials.
+    // Score these short lists without changing the dictionary winner.
+    const BOOL dictionaryInitials = !context.length && pureNoVowel && first.length == key.length &&
+        key.length >= 3 && key.length <= 4 && !list.firstObject.composedInitials &&
+        !list.firstObject.corrected && pool.count >= 2;
+    if (!context.length && !sameHead && !pureInitContest && !dictionaryInitials) return list;
+#else
     if (!context.length && !sameHead && !pureInitContest) return list;
+#endif
     ExtraReading extra;
     NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,list.firstObject,pool.array,extra);
     if (scores.count!=pool.count) return list;
@@ -1773,7 +1782,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         *strongContext=gap>=1.0;
     }
 #if TARGET_OS_OSX
-    if (!best && !pureInitContest) return extra.apply(list,key.length);
+    if (!best && !pureInitContest && !dictionaryInitials) return extra.apply(list,key.length);
 #else
     if (!best) return extra.apply(list,key.length);
 #endif
@@ -1781,19 +1790,24 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     double lead=scores[best].doubleValue-scores[0].doubleValue;
     BOOL promote=context.length ? lead>=0.2 : (list.firstObject.composedInitials && lead>=(sameHead ? 0.55 : 0.72));
     NSUInteger target=promote ? 0 : 1;
+#if TARGET_OS_OSX
+    if (dictionaryInitials) best = 0; // Keep the first three dictionary choices stable.
+#endif
     if (best) list = placeCandidate(list,pool[best],key.length,target);
 #if TARGET_OS_OSX
-    if (pureInitContest && !context.length && list.count >= 2) {
+    if ((pureInitContest || dictionaryInitials) && !context.length && list.count >= 2) {
         // Reuse scores already computed for the initials, without another inference.
         NSMutableArray<NSNumber *> *order = [NSMutableArray array];
+        NSUInteger start = dictionaryInitials ? MIN(list.count,3u) : 2;
+        NSArray *kept = [[list subarrayWithRange:NSMakeRange(0,start)] valueForKey:@"text"];
         for (NSUInteger i = 0; i < pool.count; ++i)
-            if (pool[i].length == key.length && ![pool[i] isEqual:list[0].text] && ![pool[i] isEqual:list[1].text])
+            if (pool[i].length == key.length && ![kept containsObject:pool[i]])
                 [order addObject:@(i)];
         [order sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
             return [scores[b.unsignedIntegerValue] compare:scores[a.unsignedIntegerValue]];
         }];
         for (NSUInteger i = 0; i < MIN(order.count, 4u); ++i)
-            list = placeCandidate(list,pool[order[i].unsignedIntegerValue],key.length,i+2);
+            list = placeCandidate(list,pool[order[i].unsignedIntegerValue],key.length,i+start);
     }
 #endif
     return extra.apply(list,key.length);

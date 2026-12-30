@@ -4,6 +4,7 @@
 // Bridge IMK's selectionRange: spelling to an actual, offscreen AppKit editor.
 @interface TestEditor : NSTextView
 @property(nonatomic, strong) NSUndoManager *history;
+@property(nonatomic) NSUInteger caretQueries;
 @end
 @implementation TestEditor
 - (NSUndoManager *)undoManager { return self.history; }
@@ -12,9 +13,22 @@
 }
 - (NSDictionary *)attributesForCharacterIndex:(NSInteger)index lineHeightRectangle:(NSRect *)rect {
     (void)index;
+    ++_caretQueries;
     *rect = NSMakeRect(100, 100, 1, 18);
     return @{};
 }
+@end
+
+// Exercise the real mode tip without displaying a candidate panel for every edit.
+@interface TipController : QingInputController
+@property(nonatomic) BOOL showingTip;
+@end
+@implementation TipController
+- (BOOL)isHeadlessTest { return !self.showingTip; }
+@end
+
+@interface QingInputController (MenuTests)
+- (NSMenu *)wordMenu:(NSInteger)index;
 @end
 
 static BOOL ordinaryField(void) { return NO; }
@@ -64,6 +78,138 @@ static void checkSelection(Engine *engine, NSString *source, NSRange range, BOOL
     press(ctl, view, @"nhsj1");
     assert([view.string isEqual:[expected stringByAppendingString:@"你好世界"]] && !view.hasMarkedText);
     [ctl deactivateServer:view];
+}
+
+static BOOL key(QingInputController *ctl, TestEditor *view, unsigned short code, NSString *ch, NSUInteger flags) {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:0 context:nil characters:ch
+        charactersIgnoringModifiers:ch isARepeat:NO keyCode:code];
+    return [ctl handleEvent:event client:view];
+}
+
+static void tapShift(TipController *ctl, TestEditor *view) {
+    NSUInteger before = view.caretQueries;
+    ctl.showingTip = YES;
+    for (int down = 1; down >= 0; --down) {
+        NSEvent *event = [NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+            modifierFlags:down ? NSEventModifierFlagShift : 0 timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:0 context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:kVK_Shift];
+        [ctl handleEvent:event client:view];
+    }
+    ctl.showingTip = NO;
+    assert(view.caretQueries == before);
+}
+
+static void checkSwitching(Engine *engine) {
+    TestEditor *a = [[TestEditor alloc] initWithFrame:NSMakeRect(0,0,480,180)];
+    TestEditor *b = [[TestEditor alloc] initWithFrame:a.frame];
+    InputModes *modes = [[InputModes alloc] initWithDefaults:nil];
+    modes.remember = YES;
+    TipController *ctl = [[TipController alloc] initForTestingWithEngine:engine ranker:nil
+        learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:modes client:(id<IMKTextInput>)a];
+    [modes enter:@"example.first"];
+    [ctl activateServer:a];
+    tapShift(ctl,a);
+    assert(modes.useEnglish && !key(ctl,a,kVK_ANSI_N,@"n",0));
+    tapShift(ctl,a);
+    assert(!modes.useEnglish);
+    NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+    press(ctl,a,@"n");
+    double elapsed = (NSProcessInfo.processInfo.systemUptime - start) * 1000;
+    assert(a.hasMarkedText && [a.string isEqual:@"n"] && a.caretQueries > 0);
+    press(ctl,a,@"ihao ");
+    tapShift(ctl,a);
+    [ctl deactivateServer:a];
+    [modes enter:@"example.second"];
+    [ctl activateServer:b];
+    assert(!modes.useEnglish);
+    press(ctl,b,@"n\e");
+    assert(!b.hasMarkedText && !b.string.length);
+    press(ctl,b,@"nihao shijie ");
+    [ctl deactivateServer:b];
+    [modes enter:@"example.first"];
+    [ctl activateServer:a];
+    assert(modes.useEnglish && !key(ctl,a,kVK_ANSI_N,@"n",0));
+    tapShift(ctl,a);
+    press(ctl,a,@"shijie ");
+    assert([a.string isEqual:@"你好世界"] && [b.string isEqual:@"你好世界"]);
+    assert(!a.hasMarkedText && !b.hasMarkedText);
+    [ctl deactivateServer:a];
+    printf("PASS Shift tip without caret IPC, first key %.2f ms, app switches and consecutive commits\n",elapsed);
+}
+
+static void checkEditing(Engine *engine) {
+    TestEditor *view = [[TestEditor alloc] initWithFrame:NSMakeRect(0,0,480,180)];
+    InputModes *modes = [[InputModes alloc] initWithDefaults:nil];
+    modes.typingOptions = QPEditPinyin | QPSmartASCII | QPVertical | QPCornerQuotes | QPAutoSpace;
+    [modes enter:@"example.editor"];
+    QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine ranker:nil
+        learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:modes client:(id<IMKTextInput>)view];
+    [ctl activateServer:view];
+    press(ctl,view,@"nixao");
+    assert(key(ctl,view,kVK_LeftArrow,@"\uf702",0));
+    assert(key(ctl,view,kVK_LeftArrow,@"\uf702",0));
+    assert(view.selectedRange.location == 3);
+    press(ctl,view,@"\x7fh");
+    assert([ctl.session.raw isEqual:@"nihao"] && view.selectedRange.location == 3);
+    press(ctl,view,@" ");
+    assert([view.string isEqual:@"你好"]);
+    press(ctl,view,@"mac");
+    assert(key(ctl,view,kVK_Return,@"\r",0));
+    press(ctl,view,@"shijie ");
+    assert([view.string isEqual:@"你好 mac 世界"]);
+    press(ctl,view,@"\"nihao ");
+    assert([view.string hasSuffix:@"「你好」"]);
+    press(ctl,view,@"chakanip ");
+    assert([view.string hasSuffix:@"查看 IP"]);
+    press(ctl,view,@"name@example.com ");
+    assert([view.string hasSuffix:@"name@example.com"] && !view.hasMarkedText);
+    press(ctl,view,@"https://example.com/v1.2?a=3 ");
+    assert([view.string hasSuffix:@"https://example.com/v1.2?a=3"]);
+    press(ctl,view,@"www.example.org\e");
+    assert(!view.hasMarkedText && [view.string hasSuffix:@"?a=3"]);
+    press(ctl,view,@"\x60" @"a.b+2@example.com ");
+    assert([view.string hasSuffix:@"a.b+2@example.com"]);
+    for (NSString *trigger in @[@"nihao@",@"www.",@"http:",@"https:",@"ftp:"]) {
+        press(ctl,view,trigger);
+        press(ctl,view,@"x\x7f");
+        assert(!ctl.session.items.count && [ctl.session.raw isEqual:trigger]);
+        press(ctl,view,@"\x7f");
+        assert(ctl.session.items.count && [ctl.session.raw isEqual:[trigger substringToIndex:trigger.length-1]]);
+        press(ctl,view,@"\e");
+    }
+    press(ctl,view,@"\x60" @"nihao@\x7f ");
+    assert([view.string hasSuffix:@"nihao"] && !view.hasMarkedText);
+    press(ctl,view,@"nihao");
+    assert(key(ctl,view,kVK_ANSI_2,@"@",NSEventModifierFlagShift));
+    press(ctl,view,@"\x7f ");
+    assert([view.string hasSuffix:@"你好"] && !view.hasMarkedText);
+    NSUInteger start = view.selectedRange.location;
+    press(ctl,view,@"nihao");
+    assert(key(ctl,view,kVK_LeftArrow,@"\uf702",0));
+    assert(key(ctl,view,kVK_ANSI_A,@"A",NSEventModifierFlagShift));
+    assert([ctl.session.raw isEqual:@"nihaAo"] && view.selectedRange.location == start + 5);
+    press(ctl,view,@"\x7f ");
+    assert([view.string hasSuffix:@"你好你好"] && !view.hasMarkedText);
+    assert(!key(ctl,view,kVK_ANSI_3,@"3",0));
+    assert(!key(ctl,view,kVK_ANSI_Period,@".",0));
+    NSEventModifierFlags chord = NSEventModifierFlagControl | NSEventModifierFlagShift;
+    modes.spelling = QPNatural;
+    assert(key(ctl,view,kVK_ANSI_P,@"P",chord) && modes.spelling == QPFullPinyin);
+    assert(key(ctl,view,kVK_ANSI_P,@"P",chord) && modes.spelling == QPNatural);
+    modes.spelling = QPFullPinyin;
+    press(ctl,view,@"shi");
+    assert(!key(ctl,view,kVK_ANSI_P,@"P",chord) && modes.spelling == QPFullPinyin);
+    assert(ctl.session.vertical && !ctl.session.expanded);
+    NSMenu *menu = [ctl wordMenu:0];
+    assert([menu itemWithTitle:@"添加到扩展词库…"] && [menu itemWithTitle:@"存为快捷短语…"]);
+    assert(key(ctl,view,kVK_DownArrow,@"\uf701",0));
+    assert(ctl.session.pageStart == ctl.session.candidateCount && !ctl.session.expanded);
+    NSString *expected = ctl.session.items[ctl.session.pageStart].text;
+    press(ctl,view,@"1");
+    assert([view.string hasSuffix:expected]);
+    [ctl deactivateServer:view];
+    puts("PASS AppKit editing, spacing, quotes, literal email/URL, spelling shortcuts and vertical paging");
 }
 
 static void checkPunctuation(Engine *engine) {
@@ -121,6 +267,8 @@ int main(int argc, char **argv) {
         QPTestSecureInputHook = ordinaryField;
         Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
         assert(engine);
+        checkSwitching(engine);
+        checkEditing(engine);
         checkPunctuation(engine);
         NSString *source = @"甲abc中e\u0301𠀀👨‍👩‍👧‍👦\n乙";
         for (int rich = 0; rich < 2; ++rich) {

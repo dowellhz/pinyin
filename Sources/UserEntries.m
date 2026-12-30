@@ -1,4 +1,5 @@
 #import "UserEntries.h"
+#import "InputModes.h"
 
 static id invalidEntry(NSError **error, NSString *message) {
     if (error) *error = [NSError errorWithDomain:@"ZiZai.Entries" code:1
@@ -238,6 +239,92 @@ static BOOL validShortcut(NSString *code) {
     return [lines componentsJoinedByString:@"\n"];
 }
 
+// Commas and literal quotes are not valid in any of the three vocabulary fields.
+static NSArray<NSString *> *csvFields(NSString *row) {
+    if (row.length > 1024) return nil;
+    NSArray *columns = [row componentsSeparatedByString:@","];
+    if (columns.count > 3) return nil;
+    NSMutableArray *fields = [NSMutableArray array];
+    NSCharacterSet *spaces = NSCharacterSet.whitespaceCharacterSet;
+    for (NSString *column in columns) {
+        NSString *value = [column stringByTrimmingCharactersInSet:spaces];
+        if (value.length >= 2 && [value hasPrefix:@"\""] && [value hasSuffix:@"\""])
+            value = [[value substringWithRange:NSMakeRange(1,value.length-2)] stringByTrimmingCharactersInSet:spaces];
+        if ([value containsString:@"\""]) return nil;
+        [fields addObject:value];
+    }
+    return fields;
+}
+
+- (NSString *)convertedCSV:(NSString *)text preview:(QPImportPreview *)preview error:(NSError **)error {
+    preview.format = @"CSV 词表";
+    NSMutableArray *lines = [NSMutableArray array], *issues = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    NSCharacterSet *nonDigit = [NSCharacterSet characterSetWithRange:NSMakeRange('0',10)].invertedSet;
+    BOOL quoted = NO, first = YES, weightOnly = NO;
+    NSString *firstIssue = nil;
+    NSUInteger start = 0, line = 0, rowStart = 1;
+    for (NSUInteger i = 0; i <= text.length; ++i) {
+        unichar c = i == text.length ? '\n' : [text characterAtIndex:i];
+        if (c == '"') quoted = !quoted;
+        if (c != '\n') continue;
+        if (start == text.length) break;
+        if (++line > 10000)
+            return invalidEntry(error,@"一次最多预览 10,000 行，请拆分文件。");
+        // Skip a multiline field as one invalid record, never import its interior lines.
+        if (quoted) continue;
+        @autoreleasepool {
+            NSUInteger number = rowStart;
+            rowStart = line+1;
+            NSString *record = [text substringWithRange:NSMakeRange(start,i-start)];
+            start = i+1;
+            if (![record stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length ||
+                [record hasPrefix:@"#"] || [record hasPrefix:@";"]) continue;
+            NSArray<NSString *> *fields = line == number ? csvFields(record) : nil;
+            NSString *word = fields.firstObject;
+            BOOL header = first && word && [@[@"词语",@"汉字",@"词条",@"word"] containsObject:word.lowercaseString];
+            first = NO;
+            if (header) {
+                NSArray *weights = @[@"权重",@"词频",@"weight",@"frequency"];
+                if (fields.count == 1) continue;
+                weightOnly = fields.count == 2 && [weights containsObject:fields[1].lowercaseString];
+                if (weightOnly || ([@[@"拼音",@"pinyin"] containsObject:fields[1].lowercaseString] &&
+                    (fields.count == 2 || [weights containsObject:fields[2].lowercaseString]))) continue;
+            }
+            NSString *input = !weightOnly && fields.count >= 2 ? fields[1] : @"";
+            NSString *weight = fields.count == (weightOnly ? 2u : 3u) ? fields.lastObject : @"";
+            if (!weight.length) weight = @"1000000";
+            BOOL valid = fields.count && (!weightOnly || fields.count <= 2) && weight.length <= 9 &&
+                [weight rangeOfCharacterFromSet:nonDigit].location == NSNotFound;
+            NSError *reason = nil;
+            NSString *py = valid ? [self readingForWord:word input:input error:firstIssue ? nil : &reason] : nil;
+            if (!py) {
+                ++preview.invalid;
+                if (issues.count < 8) [issues addObject:@(number).stringValue];
+                if (!firstIssue) {
+                    NSString *hint = reason.localizedDescription;
+                    if (line != number) hint = @"一个词条只能写在一行。";
+                    else if ([record containsString:@"，"]) hint = @"请用英文逗号分列，例如 绿茶,lv cha,900000。";
+                    else if (!fields.count || (weightOnly && fields.count > 2))
+                        hint = @"请检查列数和双引号，按词语、拼音、权重排列。";
+                    else if (!isHanWord(word)) hint = @"第一列只填汉字词语，拼音放在第二列。";
+                    else if (!valid) hint = @"权重请填 1 到 9 位数字，或留空。";
+                    firstIssue = [NSString stringWithFormat:@"第 %lu 行有误。%@",(unsigned long)number,hint];
+                }
+                continue;
+            }
+            NSArray *key = @[py,word];
+            if ([seen containsObject:key]) { ++preview.duplicates; continue; }
+            [seen addObject:key];
+            [lines addObject:[NSString stringWithFormat:@"%@\t%@\t%@",word,py,weight]];
+        }
+    }
+    if (quoted) return invalidEntry(error,[NSString stringWithFormat:@"CSV 第 %lu 行的双引号未闭合。",(unsigned long)rowStart]);
+    if (firstIssue) preview.details = issues.count == 1 ? firstIssue :
+        [NSString stringWithFormat:@"%@\n需检查的行号（最多 8 行） %@",firstIssue,[issues componentsJoinedByString:@"、"]];
+    return [lines componentsJoinedByString:@"\n"];
+}
+
 // Convert only user-selected interchange files, never another app's live database.
 - (NSString *)convertedFile:(NSURL *)file preview:(QPImportPreview *)preview error:(NSError **)error {
     NSString *ext = file.pathExtension.lowercaseString;
@@ -268,10 +355,14 @@ static BOOL validShortcut(NSString *code) {
         if ([text hasPrefix:@"\uFEFF"]) text = [text substringFromIndex:1];
         text = [[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
                       stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+        if (!_phrases && [ext isEqual:@"csv"]) return [self convertedCSV:text preview:preview error:error];
         numberedPhrases = _phrases && [text rangeOfString:@"(?m)^[A-Za-z]{1,24},[0-9]+=" options:NSRegularExpressionSearch].location != NSNotFound;
         BOOL plain = !_phrases && [ext isEqual:@"txt"] && ![text containsString:@"\t"];
         if (!numberedPhrases && !plain) {
             preview.format = _phrases ? @"字在短语" : @"逐字拼音词表";
+            // A spreadsheet may keep the final tab when the weight cell is blank.
+            if (!_phrases) text = [text stringByReplacingOccurrencesOfString:@"(?m)^([^\t\n]+\t[^\t\n]+)\t[ 　]*$"
+                withString:@"$1" options:NSRegularExpressionSearch range:NSMakeRange(0,text.length)];
             return text;
         }
         preview.format = numberedPhrases ? @"带序号的单行短语" : @"纯汉字词表（自动注音）";
@@ -336,7 +427,8 @@ static BOOL validShortcut(NSString *code) {
 }
 
 - (QPUserEntries *)snapshotForPreview {
-    QPUserEntries *copy = [[QPUserEntries alloc] initWithFile:_file phrases:_phrases engine:nil];
+    // The preview only uses the engine's immutable syllable and character indexes.
+    QPUserEntries *copy = [[QPUserEntries alloc] initWithFile:_file phrases:_phrases engine:_engine];
     copy->_snapshot = _snapshot;
     copy->_lines = _lines;
     copy->_rows = _rows;
@@ -405,5 +497,89 @@ static BOOL validShortcut(NSString *code) {
         return NO;
     }
     return [_snapshot writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:error];
+}
+@end
+
+@implementation QPUserBackup {
+    InputModes *_modes;
+    QPUserEntries *_words, *_phrases;
+    NSDictionary *_incoming, *_previous;
+}
+
+- (instancetype)initWithModes:(InputModes *)modes vocabulary:(NSURL *)words phrases:(NSURL *)phrases {
+    if ((self = [super init])) {
+        _modes = modes;
+        _words = [[QPUserEntries alloc] initWithFile:words phrases:NO engine:nil];
+        _phrases = [[QPUserEntries alloc] initWithFile:phrases phrases:YES engine:nil];
+    }
+    return self;
+}
+
+- (NSDictionary *)snapshot:(NSError **)error {
+    if (![_words reload:error] || ![_phrases reload:error]) return nil;
+    return @{@"format":@"ZiZai-1", @"settings":_modes.backupSettings,
+             @"words":_words.snapshot, @"phrases":_phrases.snapshot};
+}
+
+- (BOOL)exportTo:(NSURL *)url error:(NSError **)error {
+    if ([url.URLByResolvingSymlinksInPath isEqual:_words.file.URLByResolvingSymlinksInPath] ||
+        [url.URLByResolvingSymlinksInPath isEqual:_phrases.file.URLByResolvingSymlinksInPath]) {
+        invalidEntry(error,@"请另选位置，不能覆盖正在使用的词库和短语。");
+        return NO;
+    }
+    NSDictionary *snapshot = [self snapshot:error];
+    if (!snapshot) return NO;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:snapshot
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
+    if (data.length > 4*1024*1024) {
+        invalidEntry(error,@"备份超过 4 MiB，请先缩小词库。");
+        return NO;
+    }
+    return [data writeToURL:url options:NSDataWritingAtomic error:error];
+}
+
+- (BOOL)preview:(NSURL *)url error:(NSError **)error {
+    _incoming = nil;
+    _summary = nil;
+    NSDictionary *attr = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:error];
+    if (!attr) return NO;
+    if (![attr.fileType isEqual:NSFileTypeRegular] || attr.fileSize > 4*1024*1024) {
+        invalidEntry(error,@"请选择不超过 4 MiB 的字在备份文件。");
+        return NO;
+    }
+    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:error];
+    if (!data) return NO;
+    NSDictionary *backup = [NSPropertyListSerialization propertyListWithData:data options:0 format:nil error:error];
+    if (![backup isKindOfClass:NSDictionary.class] || ![backup[@"format"] isEqual:@"ZiZai-1"] ||
+        ![backup[@"words"] isKindOfClass:NSString.class] || ![backup[@"phrases"] isKindOfClass:NSString.class] ||
+        ![_modes restoreSettings:backup[@"settings"] apply:NO]) {
+        invalidEntry(error,@"备份格式或设置无效，未更改本机内容。");
+        return NO;
+    }
+    _previous = [self snapshot:error];
+    if (!_previous) return NO;
+    QPUserEntries *words = [_words snapshotForPreview], *phrases = [_phrases snapshotForPreview];
+    if (![words decode:backup[@"words"] error:error] || ![phrases decode:backup[@"phrases"] error:error]) return NO;
+    _summary = [NSString stringWithFormat:@"手工词条 %lu → %lu 条，快捷短语 %lu → %lu 条。将覆盖本机设置和这两份文件。学习记录、学习开关及剪贴板设置保持不变。",
+        (unsigned long)_words.rows.count,(unsigned long)words.rows.count,
+        (unsigned long)_phrases.rows.count,(unsigned long)phrases.rows.count];
+    _incoming = backup;
+    return YES;
+}
+
+- (BOOL)restore:(NSError **)error {
+    NSDictionary *backup = _incoming;
+    _incoming = nil;
+    if (!backup || ![_previous isEqual:[self snapshot:error]]) {
+        invalidEntry(error,@"内容已变化，请重新选择备份并核对。");
+        return NO;
+    }
+    if (![_words save:backup[@"words"] error:error]) return NO;
+    if (![_phrases save:backup[@"phrases"] error:error]) {
+        if (![_words save:_previous[@"words"] error:nil])
+            invalidEntry(error,@"短语写入失败，词库回滚失败，请检查文件权限和磁盘空间。");
+        return NO;
+    }
+    return [_modes restoreSettings:backup[@"settings"] apply:YES];
 }
 @end
