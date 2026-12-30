@@ -194,6 +194,7 @@ static inline QPTargetBinding qpEmptyTargetBinding(void) {
     NSString *_lastObservedID;
     NSString *_activePostWriteObservedID;
     BOOL _activeWasUnconfirmedNonce;
+    BOOL _activeReadbackLag;
     QPTargetBinding _active;
     QPTargetBinding _unresolved;
     QPTargetBinding _context;
@@ -493,6 +494,7 @@ static void qpClearActiveTarget(Session *session) {
     QPMacTargetTracker *tr = qpTargetTracker(session, NO);
     if (tr) {
         tr->_active = qpEmptyTargetBinding();
+        tr->_activeReadbackLag = NO;
         tr->_activeWasUnconfirmedNonce = NO;
         tr->_activePostWriteObservedID = nil;
     }
@@ -658,6 +660,7 @@ typedef struct {
     BOOL hadMarkOnClient;
     BOOL allowCaretOutsideAsGone;
     BOOL continuous;
+    BOOL useLiveSelection;
 } QPMarkExpectation;
 
 static inline BOOL isIgnorableMarkSeparator(unichar c) {
@@ -753,6 +756,36 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
         return res;
     }
 
+    // Some editors return document offsets for the selection but local offsets
+    // for the mark. An out-of-span caret is not proof of a focus change when
+    // the just-written text was already stale. Require a stable live mark.
+    if (exp->useLiveSelection && nowMarked.location == exp->expectedLoc &&
+        nowMarked.length == expectedLen && nowMarked.location < NSNotFound - expectedLen) {
+        NSRange selection;
+        NSRange expected = g->session.markedClientSelection;
+        expected.location += nowMarked.location;
+        if (!qpRPCReadSelection(g, &selection)) {
+            res.state = QPMarkReconcileAborted;
+            return res;
+        }
+        BOOL outside = selection.location != NSNotFound && !selection.length &&
+                       (selection.location < nowMarked.location || selection.location > NSMaxRange(nowMarked));
+        if (NSEqualRanges(selection, expected) || outside || NSEqualRanges(selection, nowMarked)) {
+            NSRange again;
+            if (!qpRPCReadMarkedRange(g, &again, NULL)) {
+                res.state = QPMarkReconcileAborted;
+                return res;
+            }
+            if (NSEqualRanges(again, nowMarked)) {
+                res.state = QPMarkReconcileIntact;
+                res.resolvedLoc = again.location;
+            } else {
+                res.unverifiedHostMark = YES;
+            }
+            return res;
+        }
+    }
+
     if (![(id)g->client respondsToSelector:@selector(attributedSubstringFromRange:)]) {
         if (nowMarked.length != expectedLen) {
             res.foreignHostMark = YES;
@@ -766,18 +799,41 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
         return res;
     }
     NSAttributedString *sub = nil;
-    BOOL subThrew = NO;
-    @try {
-        sub = [g->client attributedSubstringFromRange:nowMarked];
-    } @catch (NSException *exception) {
-        subThrew = YES;
-        sub = nil;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        @try {
+            sub = [g->client attributedSubstringFromRange:nowMarked];
+        } @catch (NSException *exception) {
+            sub = nil;
+            if (qpRPCAborted(g)) res.state = QPMarkReconcileAborted;
+            break;
+        }
+        if (qpRPCAborted(g)) {
+            res.state = QPMarkReconcileAborted;
+            return res;
+        }
+        if (sub.length >= nowMarked.length || attempt || !exp->continuous ||
+            nowMarked.location != exp->expectedLoc || nowMarked.length != expectedLen) break;
+
+        // A web editor can publish the marked range before its text cache.
+        // Retry once, only while the exact same span is still marked.
+        NSRange again = kEmptyRange;
+        BOOL threw = NO;
+        if (!qpRPCReadMarkedRange(g, &again, &threw)) {
+            res.state = QPMarkReconcileAborted;
+            return res;
+        }
+        if (threw || !NSEqualRanges(again, nowMarked)) {
+            res.unverifiedHostMark = YES;
+            return res;
+        }
     }
-    if (qpRPCAborted(g)) {
-        res.state = QPMarkReconcileAborted;
+    if (res.state == QPMarkReconcileAborted) return res;
+    if (sub && sub.length < nowMarked.length) {
+        // A partial response proves neither ownership nor a different editor.
+        res.unverifiedHostMark = YES;
         return res;
     }
-    if (subThrew || !sub || !sub.string) {
+    if (!sub || !sub.string) {
         if (nowMarked.length != expectedLen) {
             res.foreignHostMark = YES;
             res.state = QPMarkReconcileGone;
@@ -788,7 +844,13 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
     }
     if (![sub.string isEqualToString:exp->expectedText] &&
         ![qpCanonicalMarkString(sub.string) isEqualToString:canonExpected]) {
-        // Active markedText belongs to another edit target under the same proxy: never retract or overwrite it.
+        // An inconsistent snapshot on an uninterrupted key is not proof of
+        // another editor. Retain the composition and recheck on the next key.
+        if (exp->continuous && nowMarked.location == exp->expectedLoc && nowMarked.length == expectedLen) {
+            res.unverifiedHostMark = YES;
+            return res;
+        }
+        // Do not overwrite or retract another editor's marked text.
         res.foreignHostMark = YES;
         res.state = QPMarkReconcileGone;
         return res;
@@ -828,17 +890,37 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
 
 static BOOL resolveMarkedLocationIfNeeded(QPRPCGuard *g, NSUInteger fullMarkedLen) {
     Session *session = g->session;
-    if ((session.markedClientLocation != NSNotFound && session.markedClientRangeSupported) || session.terminal) {
-        return YES;
-    }
+    if (session.terminal) return YES;
+    QPMacTargetTracker *tracker = qpTargetTracker(session, NO);
+    BOOL checkEcho = tracker && tracker->_active.present && !tracker->_activeReadbackLag &&
+                     tracker->_active.target.status == QPTargetIDNone && qpIsAppleEphemeralIMKClient(g->client) &&
+                     [(id)g->client respondsToSelector:@selector(attributedSubstringFromRange:)];
+    BOOL located = session.markedClientLocation != NSNotFound && session.markedClientRangeSupported;
+    if (located && !checkEcho) return YES;
     NSRange mr = kEmptyRange;
     if (!qpRPCReadMarkedRange(g, &mr, NULL)) {
         qpCleanAbortedRPC(g, YES, NO, YES);
         return NO;
     }
     if (mr.length > 0 && mr.location != NSNotFound && !isUnavailableMarkedRange(mr)) {
+        if (located && session.markedClientLocation != mr.location) return YES;
         session.markedClientLocation = mr.location;
         session.markedClientRangeSupported = YES;
+        if (checkEcho && mr.length == fullMarkedLen) {
+            // Detect a stale cache at the write boundary. Keep no document text.
+            BOOL stale = NO;
+            @try {
+                NSAttributedString *echo = [g->client attributedSubstringFromRange:mr];
+                stale = ![echo.string isEqualToString:session.markedClientText];
+            } @catch (NSException *exception) {
+                stale = NO;
+            }
+            if (qpRPCAborted(g)) {
+                qpCleanAbortedRPC(g, YES, NO, YES);
+                return NO;
+            }
+            tracker->_activeReadbackLag = stale;
+        }
         return YES;
     }
     if (session.markedClientLocation != NSNotFound) return YES;
@@ -1259,7 +1341,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
     return YES;
 }
 
-- (QPMarkReconcileResult)verifyActiveTargetInClient:(id<IMKTextInput>)client {
+- (QPMarkReconcileResult)verifyActiveTargetInClient:(id<IMKTextInput>)client uninterrupted:(BOOL)uninterrupted {
     QPMarkReconcileResult report = {
         .state = QPMarkReconcileAborted,
         .orphanHostMark = NO,
@@ -1281,7 +1363,10 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
     }
     if (expTarget.status == QPTargetIDNone && self.markedClientRangeSupported &&
         qpIsEphemeralIMKSessionClient(self, client)) {
-        return [self reconcileMarkInClient:client continuous:YES];
+        QPMacTargetTracker *tracker = qpTargetTracker(self, NO);
+        BOOL live = uninterrupted && tracker && tracker->_active.generation == self.clientGeneration &&
+                    tracker->_activeReadbackLag;
+        return [self reconcileMarkInClient:client continuous:YES useLiveSelection:live];
     }
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
     QPTargetSnapshot nowTarget = QPTargetSnapshotNone();
@@ -1331,10 +1416,11 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
 }
 
 - (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client {
-    return [self reconcileMarkInClient:client continuous:NO];
+    return [self reconcileMarkInClient:client continuous:NO useLiveSelection:NO];
 }
 
-- (QPMarkReconcileResult)reconcileMarkInClient:(id<IMKTextInput>)client continuous:(BOOL)continuous {
+- (QPMarkReconcileResult)reconcileMarkInClient:(id<IMKTextInput>)client continuous:(BOOL)continuous
+                              useLiveSelection:(BOOL)live {
     QPMarkReconcileResult report = {
         .state = QPMarkReconcileAborted,
         .orphanHostMark = NO,
@@ -1362,6 +1448,7 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
         .hadMarkOnClient = [self ownsMarkInClient:client],
         .allowCaretOutsideAsGone = YES,
         .continuous = continuous,
+        .useLiveSelection = live,
     };
     QPRPCGuard guard = qpMakeRPCGuard(self, client, YES);
     QPMarkInspection ins;
@@ -1680,10 +1767,12 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
            self.preedit.length && qpIsAppleEphemeralIMKClient(client);
 }
 
-- (BOOL)hasUnlocatedMarkInClient:(id<IMKTextInput>)client {
-    if (self.terminal || self.markedClientRangeSupported || ![self ownsMarkInClient:client]) return NO;
+- (BOOL)needsClickGuardInClient:(id<IMKTextInput>)client {
+    if (self.terminal || ![self ownsMarkInClient:client]) return NO;
     QPTargetSnapshot target;
-    return qpReadTrackedActiveTarget(self, client, &target) && target.status == QPTargetIDNone;
+    if (!qpReadTrackedActiveTarget(self, client, &target) || target.status != QPTargetIDNone) return NO;
+    QPMacTargetTracker *tracker = qpTargetTracker(self, NO);
+    return !self.markedClientRangeSupported || (tracker && tracker->_activeReadbackLag);
 }
 
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client {

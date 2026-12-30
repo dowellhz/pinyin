@@ -90,7 +90,7 @@ typedef NS_ENUM(NSUInteger, QPDeliveryFailure) {
 - (void)clearActiveTargetOwnership;
 - (void)calibrateTargetIDForClient:(id<IMKTextInput>)client;
 - (BOOL)clearIfSecure:(BOOL)secure inClient:(id<IMKTextInput>)client;
-- (QPMarkReconcileResult)verifyActiveTargetInClient:(id<IMKTextInput>)client;
+- (QPMarkReconcileResult)verifyActiveTargetInClient:(id<IMKTextInput>)client uninterrupted:(BOOL)uninterrupted;
 - (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client;
 - (QPMarkReconcileResult)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client;
 - (QPTargetSnapshot)queryTargetSnapshotInClient:(id<IMKTextInput>)client;
@@ -99,7 +99,7 @@ typedef NS_ENUM(NSUInteger, QPDeliveryFailure) {
 - (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (BOOL)shouldLocateBeforeMarkInClient:(id<IMKTextInput>)client;
-- (BOOL)hasUnlocatedMarkInClient:(id<IMKTextInput>)client;
+- (BOOL)needsClickGuardInClient:(id<IMKTextInput>)client;
 - (void)prepareContextIn:(id<IMKTextInput>)client;
 - (BOOL)deliverTo:(id<IMKTextInput>)client;
 - (BOOL)deliverTo:(id<IMKTextInput>)client failure:(QPDeliveryFailure *)failure;

@@ -71,6 +71,8 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
 @property(nonatomic) BOOL throwNextMarkedRange;
 @property(nonatomic) NSUInteger throwMarkedRangeCount;
 @property(nonatomic) NSUInteger nilAttributedSubstringCount;
+@property(nonatomic) NSUInteger truncatedSubstringCount;
+@property(nonatomic) BOOL staleSubstring;
 @property(nonatomic) NSUInteger throwAttributedSubstringCount;
 @property(nonatomic) QueryLifecycleAction queryAction;
 @property(nonatomic) QueryLifecycleAction selectedRangeAction;
@@ -209,6 +211,12 @@ typedef NS_ENUM(NSUInteger, QueryLifecycleAction) {
         --_nilAttributedSubstringCount;
         return nil;
     }
+    if (_truncatedSubstringCount > 0) {
+        --_truncatedSubstringCount;
+        return [[NSAttributedString alloc] initWithString:[self.marked substringToIndex:range.length - 1]];
+    }
+    if (_staleSubstring)
+        return [[NSAttributedString alloc] initWithString:[@"" stringByPaddingToLength:range.length withString:@"x" startingAtIndex:0]];
     return [[NSAttributedString alloc] initWithString:self.marked];
 }
 - (void)insertText:(id)rawText replacementRange:(NSRange)range {
@@ -883,6 +891,121 @@ static void checkServerRouting(Engine *engine) {
     }
 }
 
+static void checkWebMarkReadback(Engine *engine) {
+    for (int scenario = 0; scenario < 7; ++scenario) {
+        Document *doc = [Document new];
+        doc.text = @"";
+        _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+        client.target = doc;
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+            ranker:nil learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:nil client:(id)client];
+        [ctl setSimulatesServerClientTracking:YES];
+        [ctl activateServer:client];
+        assert([ctl handleEvent:keyDownEvent(0,@"a",0,1) client:client]);
+        doc.turnMutations = 0;
+        if (scenario == 0) doc.truncatedSubstringCount = 1;
+        if (scenario == 1) doc.nilAttributedSubstringCount = 1;
+        assert([ctl handleEvent:keyDownEvent(0,@"n",0,2) client:client]);
+        assert(ctl.candidatesVisible && [doc.marked isEqual:@"an"]);
+        doc.turnMutations = 0;
+        if (scenario == 2) doc.truncatedSubstringCount = 1;
+        if (scenario == 3) doc.nilAttributedSubstringCount = 1;
+        if (scenario == 4) doc.truncatedSubstringCount = 2;
+        if (scenario >= 5) {
+            Document *other = [Document new];
+            other.text = @"";
+            other.marked = scenario == 5 ? @"shi" : @"ni";
+            doc.truncatedSubstringCount = 1;
+            doc.onAttributedSubstringQuery = ^{ client.target = other; };
+            assert(![ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,3) client:client]);
+            assert(!doc.turnMutations && !other.turnMutations);
+            assert(other.attributedSubstringCalls == (scenario == 5 ? 0u : 1u));
+        } else {
+            if (scenario == 4) {
+                assert(![ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,3) client:client]);
+                assert(!doc.turnMutations && [doc.marked isEqual:@"an"]);
+            }
+            assert([ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,4) client:client]);
+            assert([doc.text isEqual:@"安"] && doc.insertCalls == 1 && !doc.marked.length);
+        }
+        [ctl inputControllerWillClose];
+    }
+}
+
+static void checkStaleMarkReadback(Engine *engine) {
+    for (int scenario = 0; scenario < 13; ++scenario) {
+        Document *doc = [Document new];
+        doc.text = @"前文";
+        _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+        client.target = doc;
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+            ranker:nil learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:nil client:(id)client];
+        [ctl setSimulatesServerClientTracking:YES];
+        [ctl activateServer:client];
+        doc.staleSubstring = scenario < 8 || scenario >= 10;
+        if (scenario >= 10) {
+            doc.useOverrideSelectedRange = YES;
+            doc.overrideSelectedRange = NSMakeRange(scenario == 10 ? 0 : 120, 0);
+        }
+        for (NSString *key in @[@"a", @"n"]) {
+            if (scenario == 8 && [key isEqual:@"n"]) {
+                __weak Document *weakDoc = doc;
+                doc.onSetMarkedText = ^{ weakDoc.staleSubstring = YES; };
+            }
+            doc.turnMutations = 0;
+            assert([ctl handleEvent:keyDownEvent(0,key,0,1) client:client]);
+        }
+        assert(ctl.candidatesVisible && [doc.marked isEqual:@"an"]);
+        doc.turnMutations = 0;
+        if (scenario == 12) doc.overrideSelectedRange = NSMakeRange(2,2);
+        if (scenario == 9) {
+            doc.staleSubstring = YES;
+            assert(![ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,1.5) client:client]);
+            assert([ctl.session.raw isEqual:@"an"] && !doc.turnMutations);
+            doc.staleSubstring = NO;
+        }
+        if (scenario < 3 || scenario >= 8) {
+            if (scenario == 2) {
+                ++ctl.simulatedMouseDownCount;
+                ctl.candidateClickHandler(0);
+            } else {
+                BOOL digit = scenario == 1;
+                assert([ctl handleEvent:keyDownEvent(digit ? kVK_ANSI_1 : kVK_Space,
+                    digit ? @"1" : @" ",0,2) client:client]);
+            }
+            assert([doc.text isEqual:@"前文安"] && doc.insertCalls == 1);
+            if (scenario >= 10) {
+                doc.overrideSelectedRange = NSMakeRange(120,0);
+                for (NSString *key in @[@"n", @"i", @"h", @"a", @"o", @" "]) {
+                    doc.turnMutations = 0;
+                    assert([ctl handleEvent:keyDownEvent([key isEqual:@" "] ? kVK_Space : 0,key,0,3) client:client]);
+                }
+                assert([doc.text isEqual:@"前文安你好"] && doc.insertCalls == 2);
+            }
+        } else {
+            Document *other = [Document new];
+            other.text = @"后文";
+            other.marked = @"ni";
+            if (scenario == 3) ++ctl.simulatedMouseDownCount;
+            if (scenario == 4) other.text = @"";
+            if (scenario == 5) {
+                other.useOverrideSelectedRange = YES;
+                other.overrideSelectedRange = NSMakeRange(3,0);
+            }
+            if (scenario == 6) {
+                other.marked = @"shi";
+                doc.onSelectedRangeQuery = ^{ client.target = other; };
+            } else {
+                client.target = other;
+            }
+            if (scenario == 7) [ctl commitComposition:client];
+            else assert(![ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,2) client:client]);
+            assert(!doc.turnMutations && !other.turnMutations);
+        }
+        [ctl inputControllerWillClose];
+    }
+}
+
 static void checkServerFailures(Engine *engine) {
     // A failed read is not a focus change. Repeated failures must not turn
     // the next letter into a replacement for a mark we cannot verify.
@@ -962,6 +1085,8 @@ static void checkController(Engine *engine) {
     QPTestSecureInputHook = readSimulatedSecureInput;
     simulatedSecureInput = NO;
     checkServerRouting(engine);
+    checkWebMarkReadback(engine);
+    checkStaleMarkReadback(engine);
     checkServerFailures(engine);
 
     {

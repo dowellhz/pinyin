@@ -104,7 +104,6 @@ enum { NilFocusDisplacedCap = 8 };
     __weak id<IMKTextInput> _weakBoundClient;
     __weak id<IMKTextInput> _activeServerClient;
     const void *_foreignMarkClientPtr;
-    NSUInteger _blockedKeys;
     QPTargetSnapshot _foreignGuardedTarget;
     QPForeignEndSignal _foreignEndSignal;
     QPTargetSnapshot _foreignEndTarget;
@@ -176,22 +175,13 @@ enum { NilFocusDisplacedCap = 8 };
     _foreignEndTarget = QPTargetSnapshotNone();
 }
 
-- (void)noteBlockedKey:(NSEvent *)event {
-    if (_blockedKeys >= 3 || !canStartCompositionEvent(event, self.activeModes.useEnglish) ||
-        event.isARepeat || QPIsSecureInputActive()) return;
-    if (++_blockedKeys == 3 && !self.isHeadlessTest)
-        showModeTip(NSZeroRect, NO, @"请按 Esc 结束选词，再点回输入框");
-}
-
 - (void)clearForeignMarkTracking {
-    _blockedKeys = 0;
     _foreignMarkClientPtr = NULL;
     _foreignGuardedTarget = QPTargetSnapshotNone();
     [self clearForeignEndAuthorization];
 }
 
 - (void)updateForeignMarkGuardForClientPtr:(const void *)ptr target:(QPTargetSnapshot)target {
-    if (ptr != _foreignMarkClientPtr) _blockedKeys = 0;
     _foreignMarkClientPtr = ptr;
     _foreignGuardedTarget = target;
     _foreignGuardedTarget.switchedDuringRead = NO;
@@ -862,7 +852,9 @@ enum { NilFocusDisplacedCap = 8 };
 - (QPDeferredOwnershipState)verifyActiveTargetOwnershipForClient:(id<IMKTextInput>)client
                                                       generation:(NSUInteger)expectedGen
                                                          focused:(BOOL)focusedNow {
-    QPMarkReconcileResult rec = [_session verifyActiveTargetInClient:client];
+    BOOL uninterrupted = focusedNow && _boundClientHadFocus && !_deferredUnderNilFocus &&
+                         _tracksServerClient && _markMouseDownCount == [self mouseDownCount];
+    QPMarkReconcileResult rec = [_session verifyActiveTargetInClient:client uninterrupted:uninterrupted];
     if (rec.state == QPMarkReconcileAborted ||
         !_session.clientActive || _session.clientGeneration != expectedGen ||
         ![_session isBoundToClient:client]) {
@@ -1000,7 +992,7 @@ enum { NilFocusDisplacedCap = 8 };
 // An outside click invalidates a blind composition, but never authorizes a
 // replacement. Reuse the normal empty-mark probe before accepting a fresh key.
 - (BOOL)discardAfterOutsideClickInClient:(id<IMKTextInput>)client panelClick:(BOOL)panelClick {
-    if (![_session hasUnlocatedMarkInClient:client]) return NO;
+    if (![_session needsClickGuardInClient:client]) return NO;
     uint32_t current = [self mouseDownCount];
     uint32_t delta = current - _markMouseDownCount;
     if (!delta) return NO;
@@ -1313,7 +1305,6 @@ enum { NilFocusDisplacedCap = 8 };
                 [self updateForeignMarkGuardForClientPtr:senderPtr target:probe.target];
                 [self hidePalettes];
                 // Retries are not proof of ownership. Keep probing on the next key.
-                [self noteBlockedKey:event];
                 return NO;
             }
             verifiedTarget = probe.target;
@@ -1338,7 +1329,6 @@ enum { NilFocusDisplacedCap = 8 };
                 return NO;
             }
             if (uRec.state == QPMarkReconcileUnknown && uRec.unverifiedHostMark) {
-                [self noteBlockedKey:event];
                 return NO;
             }
             if (uRec.state == QPMarkReconcileIntact ||
@@ -1372,14 +1362,9 @@ enum { NilFocusDisplacedCap = 8 };
             if (ownership == QPDeferredOwnershipCleared &&
                 !canStartCompositionEvent(event, self.activeModes.useEnglish)) return NO;
         }
-        if (ownership == QPDeferredOwnershipBlocked) {
-            if ([_session isBoundToClient:sender] && _session.clientGeneration == eventGen)
-                [self noteBlockedKey:event];
-            return NO;
-        }
+        if (ownership == QPDeferredOwnershipBlocked) return NO;
         BOOL markUnconfirmed = ownership == QPDeferredOwnershipPausePostBlur;
         BOOL unconfirmedContinuousTyping = ownership == QPDeferredOwnershipPauseContinuous;
-        _blockedKeys = 0;
         InputModes *activeModes = self.activeModes;
         if (event.type == NSEventTypeFlagsChanged) {
             if (!markUnconfirmed && !unconfirmedContinuousTyping && activeModes.tapEnabled &&
