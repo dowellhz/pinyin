@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source_app="$PWD/build/QingPin.app"
-if [[ ! -d "$source_app" || ! -x build/register ]] || ! python3 Tools/smart.py --check-bundle "$source_app"; then
+source_app="$PWD/build/local/QingPin.app"
+if [[ ! -d "$source_app" || ! -x build/local/register ]] || ! python3 Tools/smart.py --check-bundle "$source_app"; then
     ./build.sh --local
 fi
 codesign --verify --strict "$source_app"
@@ -24,7 +24,7 @@ codesign --verify --strict "$dest"
 echo "已安装到 $dest"
 # macOS keeps the old process across an update and starts the new one on next use.
 pkill -U "$UID" -x QingPin || true
-if build/register "$dest" && build/register --check; then
+if build/local/register "$dest" && build/local/register --check; then
     echo "已启用。请从菜单栏的输入法列表选择「字在输入法」。"
 else
     echo "请到「系统设置 → 键盘 → 文本输入 → 编辑 → ＋ → 简体中文」添加「字在输入法」。"

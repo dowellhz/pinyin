@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 app=build/QingPin.app
-if [[ ! -d "$app" ]] || ! python3 Tools/smart.py --check-bundle "$app"; then ./build.sh --local; fi
+./build.sh
 codesign --verify --strict "$app"
 version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
 work=$(mktemp -d "$PWD/build/package.XXXXXXXX")

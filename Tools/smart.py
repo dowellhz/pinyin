@@ -234,6 +234,8 @@ def prepare(contents, obj, *, offline=True, standalone=None, reference=False):
         for path in files:
             shutil.copyfile(path, smart / path.name)
         if native:
+            if obj is None:  # Xcode compiles SmartRanker.mm for each target architecture.
+                return
             subprocess.run(["clang++", "-std=c++17", "-O3", "-fno-math-errno",
                             "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-DQP_NATIVE_ONLY",
                             "-c", "Sources/SmartRanker.mm", "-o", obj], check=True)

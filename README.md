@@ -2,9 +2,9 @@
 
 # 字在输入法
 
-原生 Apple Silicon macOS 与 iOS 简体拼音输入法（简称「字在」）。拼音匹配、8M 语言模型智能整句、错拼与简混拼纠错、个人词库学习全部在**本机离线完成**（中位按键响应 `0.81 ms`）。支持轻点 **Shift** 切换中英文、中英混输与自定义扩展词库。
+原生 macOS 与 iOS 简体拼音输入法（简称「字在」）。拼音匹配、8M 语言模型智能整句、错拼与简混拼纠错、个人词库学习全部在**本机离线完成**（中位按键响应 `0.81 ms`）。支持轻点 **Shift** 切换中英文、中英混输与自定义扩展词库。
 
-> **系统要求**：Apple Silicon Mac，macOS 13.0 及以上（智能选词与模型纠错需 macOS 13.4 起） · [下载最新公证安装包](https://github.com/dowellhz/pinyin/releases/latest) · [版本更新记录](https://github.com/dowellhz/pinyin/releases)
+> **系统要求**：Apple 芯片或 Intel Mac，macOS 13.0 及以上（智能选词与模型纠错需 macOS 13.4 起） · [下载最新公证安装包](https://github.com/dowellhz/pinyin/releases/latest) · [版本更新记录](https://github.com/dowellhz/pinyin/releases)
 
 ![字在输入法候选栏预览（整句全拼、简混拼与分号快捷输入）](docs/preview.png)
 
@@ -40,12 +40,14 @@
 
 ## 二、快速安装
 
-1. 前往 [GitHub Releases 最新版](https://github.com/dowellhz/pinyin/releases/latest)，下载 `QingPin-Installer-*-arm64.zip` 并解压（已通过 Apple Developer ID 签名与公证）。
+Mac 版从 **1.0（构建 26）** 开始与商店版统一对外版本号。此包晚于原独立版 1.4.0（构建 25），可直接更新，旧版的测试数据仍按原版本标注。商店版与独立版各自保存个人词库和设置。
+
+1. 前往 [GitHub Releases 最新版](https://github.com/dowellhz/pinyin/releases/latest)，下载 `QingPin-Installer-*-universal.zip` 并解压（已通过 Apple Developer ID 签名与公证）。
 2. 双击 **安装字在.app**，点击「安装」（已有旧版时自动提示「更新」并保留全部个人词库与学习记录）。
 3. 在系统菜单栏输入法列表中选择「字在输入法」，输入 `nhsj` 按空格即可上屏「你好世界」。
 
 - **首次启用**：若菜单栏未出现「字在输入法」，可在「系统设置 → 键盘 → 文字输入 → 编辑 → ＋ → 简体中文」中添加；升级后若列表未刷新，注销重新登录即可。
-- **源码本地安装**：克隆仓库后可双击 [Installer/安装字在.command](Installer/安装字在.command)（自动按 `--local` 构建本机扩充版并注册），或执行 `./build.sh && ./installer.sh`。
+- **源码本地安装**：克隆仓库后可双击 [Installer/安装字在.command](Installer/安装字在.command)（自动按 `--local` 构建本机扩充版并注册），或执行 `./installer.sh` 构建公开版。
 - **卸载**：切换到其他输入法，在系统设置中移除「字在输入法」，将 `~/Library/Input Methods/QingPin.app` 移入废纸篓并重新登录（个人词库位于 `~/Library/Application Support/QingPin/`，可按需保留或删除）。
 
 ---
@@ -128,10 +130,13 @@
 ./build.sh                            # 构建默认精简词库版 build/QingPin.app（11.7 万基础词，索引 9.03 MiB）
 ./build.sh --local                    # 构建本机扩充版（结合 macOS 系统简体词典，仅限本机自用，请勿分发）
 ./build.sh --local 自定义.tsv            # 追加自定义三列 TSV 词表（格式见 Data/phrases.tsv）
-./installer.sh                        # 生成图形安装器 build/安装字在.app
+./installer.sh                        # 重新构建公开词库版及图形安装器 build/安装字在.app
+./macOS/build.sh                      # 生成 Mac App Store 本地验证归档
 ./Tests/run.sh                        # 运行全套单元测试与逐键排序回归
 build/QingPin.app/Contents/MacOS/QingPin --check
 ```
+
+两个 Mac 渠道共用 [版本配置](Resources/Info.plist) 和 [资源构建脚本](macOS/resources.py)。本机扩充版和自定义词库版输出在 `build/local/QingPin.app`，仅限本人使用。公开安装器始终从公开词表重新构建。
 
 > 调试提示：手动拉起输入法进程请执行 `open -g "$HOME/Library/Input Methods/QingPin.app"`（勿加 `-j`）。
 

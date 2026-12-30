@@ -69,11 +69,17 @@ jobs:
 
       - name: Build QingPin.app & Installer
         run: |
-          ./build.sh
           ./installer.sh
           python3 Tools/smart.py --check-bundle build/QingPin.app
           codesign --verify --strict build/QingPin.app
           codesign --verify --deep --strict build/安装字在.app
+
+      - name: Check both Mac distribution channels
+        run: |
+          ./macOS/build.sh | tee build/store.log
+          archive=$(sed -n 's/^Archive: //p' build/store.log)
+          python3 -m macOS.compare build/安装字在.app "$archive/Products/Applications/ZiZai.app"
+        shell: bash
 
       - name: C11 short-word index & edit-distance tests
         run: |

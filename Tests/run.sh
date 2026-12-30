@@ -7,33 +7,7 @@ python3 -m unittest Training.solo.test_short_words Training.solo.test_short_eval
 clang -std=c11 -ISources -O2 -Wall -Wextra -Werror Tests/ShortEdits.c -o build/short-edits-tests
 build/short-edits-tests Resources/short.qps
 db=build/QingPin.app/Contents/Resources/words.bin
-need_build=0
-if [[ ! -s "$db" || ! -f build/SmartRanker.o ]] || ! python3 Tools/smart.py --check-bundle build/QingPin.app; then
-    need_build=1
-else
-    for src in Data/*.tsv Data/NOTICE.md Data/*-LICENSE Tools/lexicon.py; do
-        if [[ "$src" -nt "$db" ]]; then need_build=1; break; fi
-    done
-fi
-if (( need_build )); then ./build.sh; fi
-# A local build can have a custom dictionary. Refresh only the test object
-# when the shared ranker interface or implementation has changed since then.
 ranker=build/SmartRanker.o
-for src in Sources/SmartRanker.mm Sources/*.h Sources/*.hpp Tools/smart.py; do
-    if [[ "$src" -nt "$ranker" ]]; then
-        ranker=build/SmartRanker-tests.o
-        MACOSX_DEPLOYMENT_TARGET=13.0 python3 - "$ranker" <<'PY'
-from pathlib import Path
-from tempfile import TemporaryDirectory
-import sys
-from Tools.smart import prepare
-
-with TemporaryDirectory(dir="build") as folder:
-    prepare(Path(folder), Path(sys.argv[1]))
-PY
-        break
-    fi
-done
 flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon)
 ./installer.sh
 clang "${flags[@]}" -framework Security Sources/{Install,Registration}.m Tests/InstallTests.m -o build/install-tests

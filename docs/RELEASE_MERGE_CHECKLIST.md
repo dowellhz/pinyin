@@ -45,7 +45,8 @@
    - 在 [../Sources/Session.m](../Sources/Session.m) 中，向 `_rankState` 注入个人词频快照必须保持 `[_rankState respondsToSelector:@selector(setLearnedPhrases:)]` 动态选择器写法，**不得**改为 `[QPRankState class]` 或 `isKindOfClass:`。
    - **原因**：`SessionTests`、`LearningTests`、`PersonalizationTests`、`ProductivityTests` 等独立单元测试只编译 `Session.m` 而不链接 `SmartRanker.o`；直接引用类符号会导致测试二进制链接报错 `Undefined symbol: _OBJC_CLASS_$_QPRankState`。
 2. **公开发行包严禁使用 `./build.sh --local`**
-   - 正式发版与 CI 只能执行默认 `./build.sh && ./installer.sh`（仅编译 `Data/*.tsv` 下具备明确开源授权的公开词表，`words.bin` 约 `9.13 MiB`）。
+   - 独立版执行 `./installer.sh`，商店版执行 `./macOS/build.sh`（仅编译 `Data/*.tsv` 下具备明确开源授权的公开词表，`words.bin` 约 `9.13 MiB`）。
+   - 两个渠道统一修改 [版本和构建号](../Resources/Info.plist)。运行 `python3 -m macOS.compare build/安装字在.app "$archive/Products/Applications/ZiZai.app"` 校验两个渠道的外层应用、输入法、架构和公开数据。`archive` 取商店构建打印的归档目录。
    - `--local` 合并了 macOS 系统内置词典，生成的 `words.bin` **仅限用户本机自用，严禁提交入库或打入 Release 安装包公开分发**。
 3. **零警告与标准库约束**
    - 所有 C11 / Objective-C / Objective-C++17 源码在 macOS 与 iOS（Simulator + Device）下均须通过 `-Wall -Wextra -Werror` 零警告编译。

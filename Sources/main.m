@@ -1,6 +1,8 @@
 #import <InputMethodKit/InputMethodKit.h>
 #import "Controller.h"
+#if !QP_MAC_STORE
 #import "Install.h"
+#endif
 #import <mach/mach.h>
 
 #ifndef QINGPIN_NO_MAIN
@@ -17,9 +19,11 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         NSBundle *bundle = NSBundle.mainBundle;
         BOOL check = argc == 2 && !strcmp(argv[1], "--check");
+#if !QP_MAC_STORE
         if (!check && !QingPinInInputMethods(bundle.bundleURL)) {
             return RunQingPinInstaller(bundle.bundleURL);
         }
+#endif
         NSString *path = [bundle pathForResource:@"words" ofType:@"bin"];
         if (!path) return 1;
         Engine *engine = [[Engine alloc] initWithPath:path];
@@ -44,7 +48,9 @@ int main(int argc, const char **argv) {
                 puts("SKIP InputMethodKit server and panel: no active display");
                 return 0;
             }
+#if !QP_MAC_STORE
             name = [name stringByAppendingString:@"_Check"];
+#endif
         }
 
         SmartRanker *smart = nil;
@@ -78,8 +84,10 @@ int main(int argc, const char **argv) {
 
         [NSApplication sharedApplication];
         // The legacy IMK backend also derives a connection name from the bundle ID.
-        NSString *identifier = check ? [bundle.bundleIdentifier stringByAppendingString:@".check"]
-                                     : bundle.bundleIdentifier;
+        NSString *identifier = bundle.bundleIdentifier;
+#if !QP_MAC_STORE
+        if (check) identifier = [identifier stringByAppendingString:@".check"];
+#endif
         __attribute__((objc_precise_lifetime)) IMKServer *server =
             [[IMKServer alloc] initWithName:name bundleIdentifier:identifier];
         if (!server) return 2;

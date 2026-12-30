@@ -62,7 +62,8 @@
     if (!_remember) _useEnglish=_manual;
 }
 - (void)enter:(NSString *)identifier {
-    if (!identifier.length || [identifier isEqual:_application] || [identifier isEqual:@"local.inputmethod.QingPin"]) return;
+    if (!identifier.length || [identifier isEqual:_application] ||
+        [identifier isEqual:NSBundle.mainBundle.bundleIdentifier]) return;
     _application=identifier.copy;
     if (!_remember) return;
     NSNumber *saved=_saved[identifier];
@@ -120,7 +121,9 @@ void ObserveInputApps(InputModes *modes) {
                                 sourceChanged:(sourceTicket!=sourceGeneration)];
             CFRelease(source);
             if (!restore) return;
-            NSDictionary *filter=@{(__bridge NSString *)kTISPropertyInputSourceID:@"local.inputmethod.QingPin.pinyin"};
+            NSString *modeID=[NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".pinyin"];
+            if (!modeID) return;
+            NSDictionary *filter=@{(__bridge NSString *)kTISPropertyInputSourceID:modeID};
             NSArray *list=CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter,false));
             if (list.count && app.isActive) {
                 selectingSource=YES;

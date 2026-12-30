@@ -1,9 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-export MACOSX_DEPLOYMENT_TARGET=13.0
+MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)
+export MACOSX_DEPLOYMENT_TARGET
 app=build/QingPin.app
-if [[ ! -d "$app" ]] || ! python3 Tools/smart.py --check-bundle "$app"; then ./build.sh; fi
+./build.sh
 installer=build/安装字在.app
 work=$(mktemp -d "$PWD/build/installer.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -18,7 +19,7 @@ for key in CFBundleVersion CFBundleShortVersionString; do
     value=$(plutil -extract "$key" raw -o - "$app/Contents/Info.plist")
     plutil -insert "$key" -string "$value" "$contents/Info.plist"
 done
-clang -Os -fobjc-arc -Wall -Wextra -Werror -ISources -framework Cocoa -framework Security -framework Carbon \
+clang -arch arm64 -arch x86_64 -Os -std=c11 -fobjc-arc -Wall -Wextra -Werror -ISources -framework Cocoa -framework Security -framework Carbon \
     Installer/main.m Sources/{Install,Registration}.m -o "$contents/MacOS/QingPinInstaller"
 codesign --force --sign - --timestamp=none "$bundle"
 if [[ -e "$installer" ]]; then mv "$installer" "$work/old.app"; fi
