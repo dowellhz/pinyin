@@ -135,10 +135,10 @@
 
 | 文档 | 说明 |
 |---|---|
+| [Training/MODEL.md](Training/MODEL.md) | **模型实操指南** · 数据来源与筛选、三组 CPU 续训对照、从零训练、INT8 导出、[1,000 题复测](Training/MODEL.md#公开题库实测)与[八类误差分析](Training/MODEL.md#八类诊断与误差分析) |
 | [Training/MODEL_HISTORY.md](Training/MODEL_HISTORY.md) | **十二代模型演进通俗记录**：从初代实验到 `ModernLMv2-8M`（`QPCAUS10`）的痛点、试错取舍、16M 对照与实测数据 |
 | [Training/TRAINING_LESSONS.md](Training/TRAINING_LESSONS.md) | **`ModernLMv2-8M` 训练与协同教训**：INT4 vs INT8 取舍、16M 跨尺度蒸馏、`<bos>` 后半句根因训练与防误纠经验 |
 | [Training/MODERN_8M.md](Training/MODERN_8M.md) | **新一代 8M 架构与缩放律**：`QPCAUS06` / `QPCAUS10` 结构、四阶段训练方法与 12 组超参数缩放律定量实验 |
-| [Training/MODEL.md](Training/MODEL.md) | **随包权重、版本演进与实操指南**：FP32 / INT8 文件清单、SHA-256 校验、本地 CPU 续训与原生量化导出 |
 | [Training/README.md](Training/README.md) | **训练目录总览**：短词索引（[SHORT_WORDS.md](Training/solo/SHORT_WORDS.md)）、读音索引（[variants/README.md](Training/variants/README.md)）与代码分层索引 |
 
 ---

@@ -8,11 +8,11 @@
 
 | 文档 | 内容说明 |
 |---|---|
+| [MODEL.md](MODEL.md) | **模型实操指南** · 数据来源与筛选、三组 CPU 续训对照、从零训练、INT8 导出、[1,000 题复测](MODEL.md#公开题库实测)与[八类误差分析](MODEL.md#八类诊断与误差分析) |
 | [MODEL_HISTORY.md](MODEL_HISTORY.md) | **十二代演进通俗全记录**：从初代实验、`1.2–1.3` `ModernLM-8M` 到当前 `ModernLMv2-8M`（`QPCAUS10`）的痛点、取舍与搜狗/百度完整对比 |
 | [TRAINING_LESSONS.md](TRAINING_LESSONS.md) | **`ModernLMv2-8M`（`QPCAUS10`）训练与协同教训**：INT4 vs INT8 取舍、16M 跨尺度蒸馏、`<bos>` 后半句根因训练、双模态防误纠与神经词格经验总结 |
 | [MODERN_8M.md](MODERN_8M.md) | **新一代 8M 架构与缩放律**：`QPCAUS06` / `QPCAUS10` 网络结构、四阶段训练方法，以及 12 组 `(d, H, H_kv, L) × Token` 缩放律定量实验 |
-| [MODEL.md](MODEL.md) | **随包权重、演进摘要与实操指南**：`qingpin-8m.safetensors` 文件清单、代际对照、SHA-256 校验、本地 CPU 续训与原生 INT8 导出 |
-| [solo/SHORT_WORDS.md](solo/SHORT_WORDS.md) | **短词索引（`short.qps`）**：16.5 万条二至四字词的全拼、简拼、混拼离线词频编译与独立复测 |
+| [solo/SHORT_WORDS.md](solo/SHORT_WORDS.md) | **短词索引（`short.qps`）**：157,425 条二至四字词读音的全拼、简拼、混拼离线词频编译与独立复测 |
 | [variants/README.md](variants/README.md) | **拼音纠错与读音索引（`variants.qpv`）**：`QPRDG001` 零参数读音索引导出、合成错拼/简混拼评测与残差重排实验 |
 | [CORPUS.md](CORPUS.md) | 上游公开语料来源、过滤去重规则、留出集防泄漏协议与开源许可边界 |
 
