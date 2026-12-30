@@ -8,6 +8,77 @@ static void type(Session *s, NSString *keys) {
         assert([s key:0 characters:key flags:0]);
     }
 }
+static void checkOfflineTools(Engine *engine, NSURL *file) {
+    Session *s = [[Session alloc] initWithEngine:engine];
+    s.quickText = [[QuickText alloc] initWithFile:file];
+    type(s,@";fhjiantou1");
+    assert([s.commit isEqual:@"→"]);
+    type(s,@";ugongchang ");
+    assert([s.commit isEqual:@"张"]);
+    type(s,@";uszhh");
+    assert([[s.items valueForKey:@"text"] containsObject:@"日"]);
+    [s clear];
+    assert([[engine charactersForStrokes:@"zhzphzn"] containsObject:@"张"]);
+    assert([[engine charactersForStrokes:@"szpn"] containsObject:@"水"]);
+    assert(![engine charactersForStrokes:@"abc"].count);
+    type(s,@";v2+3*4 ");
+    assert([s.commit isEqual:@"14"] && !s.raw.length);
+    type(s,@";v10001.05=");
+    assert([s.commit isEqual:@"壹万零壹元零伍分"]);
+    type(s,@";v0.1+0.2 ");
+    assert([s.commit isEqual:@"0.3"]);
+    type(s,@";v1/0 ");
+    assert(!s.commit.length && [s.raw isEqual:@";v1/0"]);
+    assert([s key:kVK_Escape characters:@"" flags:0]);
+    type(s,@";v3.14159 ");
+    assert([s.commit isEqual:@"3.14159"]);
+    s.spelling = QPMSPinyin;
+    s.quickPick = YES;
+    type(s,@"m;");
+    assert([s.syllableLabel isEqual:@"ming"]);
+    [s clear];
+    type(s,@"oj");
+    assert([s.syllableLabel isEqual:@"an"]);
+    [s clear];
+    type(s,@"nihk ");
+    assert([s.commit isEqual:@"你好"]);
+    s.spelling = QPNatural;
+    s.typingOptions = QPParallelPinyin;
+    type(s,@"xian");
+    assert([s.syllableLabel isEqual:@"xi an"]);
+    NSString *full = [engine literalWordForSounds:@[@"xian"]];
+    NSUInteger slot = [[s.items valueForKey:@"text"] indexOfObject:full];
+    assert(slot < PageSize && [s choose:slot] && !s.raw.length && [s.commit isEqual:full]);
+    s.spelling = QPFullPinyin;
+    for (NSString *key in @[@"'",@"]"]) {
+        s.typingOptions = [key isEqual:@"'"] ? QPQuotePick : QPBracketPick;
+        type(s,@"shi");
+        NSString *expected = s.items[2].text;
+        type(s,key);
+        assert([s.commit isEqual:expected]);
+    }
+    s.typingOptions = QPTraditional | QPWideASCII | QPSmartASCII;
+    type(s,@"zhongguo");
+    assert([[s displayTextForCandidate:s.items.firstObject] isEqual:@"中國"]);
+    type(s,@" ");
+    assert([s.commit isEqual:@"中國"]);
+    type(s,@"9");
+    assert([s.commit isEqual:@"９"]);
+    type(s,@"name@example.com ");
+    assert([s.commit isEqual:@"name@example.com"]);
+    type(s,@"abc");
+    assert([s key:kVK_Return characters:@"\r" flags:0] && [s.commit isEqual:@"abc"]);
+    type(s,@";dt1");
+    assert(s.commit.length == 11 && [s.commit hasPrefix:@"日"]);
+    [s.quickText preparePhrases];
+    assert([[s.quickText directPhrases:@"dt"].firstObject isEqual:s.commit]);
+    type(s,@";fh1");
+    assert([s.commit isEqual:@"原短语"]);
+    type(s,@";:fh1");
+    assert([s.commit isEqual:@"→"]);
+    puts("PASS tools, dates, layout collisions, parallel readings and output formats");
+}
+
 static void checkMixedWords(Engine *engine) {
     Session *s=[[Session alloc] initWithEngine:engine];
     NSDictionary *words=@{@"anthro":@"Anthropic", @"langch":@"LangChain",
@@ -373,9 +444,10 @@ int main(int argc, const char **argv) {
         }
         Session *s=[[Session alloc] initWithEngine:e];
         NSURL *file=[NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
-        assert([@"# comment\nhf 你好，稍后联系\nhf 收到，谢谢" writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        assert([@"# comment\nhf 你好，稍后联系\nhf 收到，谢谢\ndt 日{{日期}}\nfh 原短语" writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);
         QuickText *q=[[QuickText alloc] initWithFile:file];
         s.quickText=q;
+        checkOfflineTools(e,file);
         checkClipboard(q);
         type(s,@";hf2");
         assert([s.commit isEqual:@"收到，谢谢"] && !s.raw.length);

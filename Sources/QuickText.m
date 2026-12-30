@@ -3,6 +3,34 @@
 #import <Carbon/Carbon.h>
 #endif
 
+#if TARGET_OS_OSX
+static NSArray *expandDates(NSArray<NSString *> *values) {
+    NSDateFormatter *formatter = nil;
+    NSDate *now = nil;
+    NSMutableArray *result = nil;
+    for (NSUInteger i=0; i<values.count; ++i) {
+        NSString *value = values[i];
+        if (![value containsString:@"{{"]) continue;
+        if (!formatter) {
+            now = NSDate.date;
+            formatter = [NSDateFormatter new];
+            formatter.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+            formatter.calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+            result = values.mutableCopy;
+        }
+        NSDictionary *formats = @{@"{{日期}}":@"yyyy-MM-dd", @"{{时间}}":@"HH:mm",
+                                  @"{{星期}}":@"EEEE", @"{{中文日期}}":@"yyyy年M月d日"};
+        for (NSString *token in formats) {
+            if (![value containsString:token]) continue;
+            formatter.dateFormat = formats[token];
+            value = [value stringByReplacingOccurrencesOfString:token withString:[formatter stringFromDate:now]];
+        }
+        result[i] = value;
+    }
+    return result ?: values;
+}
+#endif
+
 @implementation QuickText {
     NSTimer *_timer;
     NSInteger _lastChange;
@@ -133,7 +161,7 @@
         [@[@"dy",@"jt",@"rq",@"sj"] containsObject:code]) return nil;
     // No file lookups on the ordinary pinyin path.
     NSOrderedSet *group = _phrases[code];
-    return group.count > 3 ? [group objectsAtIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,3)]] : group.array;
+    return expandDates(group.count > 3 ? [group objectsAtIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,3)]] : group.array);
 }
 #endif
 - (void)refresh {
@@ -188,8 +216,16 @@
         for (NSString *key in [_phrases.allKeys sortedArrayUsingSelector:@selector(compare:)])
             [list unionOrderedSet:_phrases[key]];
         [list addObjectsFromArray:@[@"收到，谢谢。",@"好的，稍后回复。",@"辛苦了！",@"我现在不方便，稍后联系。",@"请查收附件。",@"没问题。"]];
+#if TARGET_OS_OSX
+        return expandDates(list.array);
+#else
         return list.array;
+#endif
     }
+#if TARGET_OS_OSX
+    return expandDates([_phrases[code] array]) ?: @[];
+#else
     return [_phrases[code] array] ?: @[];
+#endif
 }
 @end

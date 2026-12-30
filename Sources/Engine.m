@@ -180,6 +180,9 @@ typedef struct {
     NSDictionary<NSString *,NSString *> *_nameReadings;
     NSData *_file;
     NSData *_shortFile;
+#if TARGET_OS_OSX
+    NSData *_strokeFile;
+#endif
     ShortIndex _short;
 #if TARGET_OS_IOS || defined(QP_ENABLE_T9)
     T9Sound _t9Sounds[512];
@@ -232,6 +235,10 @@ typedef struct {
     _shortFile = [NSData dataWithContentsOfFile:[resources stringByAppendingPathComponent:@"short.qps"]
                                        options:NSDataReadingMappedAlways error:nil];
     _short = shortIndex(_shortFile.bytes, _shortFile.length);
+#if TARGET_OS_OSX
+    _strokeFile = [NSData dataWithContentsOfFile:[resources stringByAppendingPathComponent:@"strokes.qps"]
+                                         options:NSDataReadingMappedAlways error:nil];
+#endif
 #if TARGET_OS_IOS || defined(QP_ENABLE_T9)
     _t9SoundCount = 0;
     for (uint32_t si = 0; si < _short.soundCount && _t9SoundCount < 512; ++si) {
@@ -420,8 +427,25 @@ static inline BOOL hasAmbiguousSyllableSpan(const char *s, int len) {
     if (ends) {
         // A word may be missing in the compact lexicon. Keep it selectable
         // when a user goes from mixed to full spelling.
-        for (int i = 0; i < MIN(3, found.count); ++i)
-            insertShortWord(out, found.items[i], n, i+1).shortFullWord = YES;
+        // Keep the existing three-word budget for neural homophone scoring.
+        for (int i = 0; i < MIN(3, found.count); ++i) {
+            Candidate *added = insertShortWord(out, found.items[i], n, i+1);
+            added.shortFullWord = YES;
+#if TARGET_OS_OSX
+            if (length == 2 && !added) {
+                NSString *word = shortText(found.items[i]);
+                NSUInteger slot = [out.firstObject.text isEqual:shortText(found.items[0])] ? i : i+1;
+                if (!slot) continue;
+                for (NSUInteger j = slot+1; j < out.count; ++j) {
+                    Candidate *existing = out[j];
+                    if (![existing.text isEqual:word] || existing.consumed != (NSUInteger)n) continue;
+                    [out removeObjectAtIndex:j];
+                    [out insertObject:existing atIndex:slot];
+                    break;
+                }
+            }
+#endif
+        }
         int literal = length == 2 ? rankHomophones(out, &found, direct, path->costs[n]) : 0;
         // When the compact lexicon over-splits an interior vowel syllable
         // (e.g. fu+qi+an for fu+qian, xiu+xi+an+zhuang for xiu+xian+zhuang),
@@ -1730,6 +1754,35 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
     return places.start<places.end ? word([self row:places.start]) : nil;
 }
 
+#if TARGET_OS_OSX
+// Read the two indexes directly. A normal lookup also returns partial words,
+// spelling corrections and mixed spellings that cannot form a 2 + 2 split.
+- (NSArray<NSString *> *)twoCharacterWordsForInitials:(NSString *)input {
+    if (input.length != 2) return @[];
+    char key[3] = {0};
+    uint32_t initials = 0;
+    for (int i = 0; i < 2; ++i) {
+        unichar c = [input characterAtIndex:i];
+        if (c < 'a' || c > 'z' || strchr("aeiouv", c)) return @[];
+        key[i] = (char)c;
+        initials = (initials << 5) | (c - 'a' + 1);
+    }
+    Matches m = [self tagged:key length:2 marker:'~' limit:ShortLimit];
+    ShortList compact = {0};
+    if (_short.words) shortMatches(&_short, &compact, initials, 2, 0, 0);
+    NSMutableOrderedSet<NSString *> *words = [NSMutableOrderedSet orderedSet];
+    for (int i = 0; i < ShortLimit && words.count < ShortLimit; ++i) {
+        if (m.start + i < m.end) {
+            const Row *r = [self row:m.start + i];
+            NSString *text = r && r->textSize == 6 ? word(r) : nil;
+            if (text.length == 2 && isHanPoolText(text)) [words addObject:text];
+        }
+        if (i < compact.count && words.count < ShortLimit) [words addObject:shortText(compact.items[i])];
+    }
+    return words.array;
+}
+#endif
+
 - (NSArray<NSString *> *)pureInitialPhrasesForInput:(NSString *)input limit:(NSUInteger)limit {
     if (!limit) return @[];
     char key[MaxInput+1]={0};
@@ -1826,6 +1879,35 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
 }
 
 #if TARGET_OS_OSX
+- (NSArray<NSString *> *)charactersForStrokes:(NSString *)query {
+    enum { keySize = 24, stride = keySize+2, count = 20992 };
+    if (!query.length || query.length > keySize*2 || _strokeFile.length != count*stride) return @[];
+    static const char alphabet[] = "hspnz";
+    uint8_t key[keySize] = {0};
+    for (NSUInteger i=0; i<query.length; ++i) {
+        unichar c = [query characterAtIndex:i];
+        const char *digit = c && c < 128 ? strchr(alphabet,c) : NULL;
+        if (!digit) return @[];
+        key[i/2] |= (digit-alphabet+1) << ((i & 1) ? 0 : 4);
+    }
+    const uint8_t *data = _strokeFile.bytes;
+    NSUInteger lo = 0, hi = count;
+    while (lo < hi) {
+        NSUInteger mid = (lo+hi)/2;
+        if (memcmp(data+mid*stride,key,keySize)<0) lo = mid+1;
+        else hi = mid;
+    }
+    NSMutableArray *matches = [NSMutableArray array];
+    NSUInteger bytes = query.length/2;
+    for (; lo<count && matches.count<96; ++lo) {
+        const uint8_t *row = data+lo*stride;
+        if (memcmp(row,key,bytes) || ((query.length & 1) && (row[bytes]&0xf0) != key[bytes])) break;
+        unichar c = row[keySize] | row[keySize+1]<<8;
+        if (c>=0x4e00 && c<=0x9fff) [matches addObject:[NSString stringWithCharacters:&c length:1]];
+    }
+    return matches;
+}
+
 - (NSString *)literalWordForSounds:(NSArray<NSString *> *)sounds {
     char key[MaxInput+1] = {0};
     int n = 0;
@@ -1867,9 +1949,28 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
     NSCharacterSet *nonDigit=[NSCharacterSet characterSetWithRange:NSMakeRange('0',10)].invertedSet;
     NSMutableDictionary *weights=[NSMutableDictionary dictionary];
     NSUInteger line=0,count=0;
+#if TARGET_OS_OSX
+    NSMutableSet *groups = [NSMutableSet set];
+    BOOL grouped = NO, disabled = NO;
+    NSUInteger inactive = 0;
+#endif
     for (NSString *row in [data componentsSeparatedByString:@"\n"]) {
         ++line;
         NSString *value=[row stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+#if TARGET_OS_OSX
+        if ([value hasPrefix:@"#qp-group+ "] || [value hasPrefix:@"#qp-group- "]) {
+            NSString *name = [value substringFromIndex:11];
+            if (grouped || !name.length || name.length>32 || groups.count>=128 || [groups containsObject:name] ||
+                [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)
+                return invalidVocabulary(error,@"分组名称为空、过长、重复，或已超过 128 组。");
+            [groups addObject:name];
+            grouped = YES;
+            disabled = [value hasPrefix:@"#qp-group- "];
+        } else if ([value isEqual:@"#qp-end"]) {
+            if (!grouped) return invalidVocabulary(error,@"词库分组标记不匹配。");
+            grouped = disabled = NO;
+        }
+#endif
         if (!value.length || [value hasPrefix:@"#"]) continue;
         if (++count>4096) return invalidVocabulary(error,@"扩展词库最多支持 4096 条。");
         if (value.length>512) return invalidVocabulary(error,@"单行长度超限。");
@@ -1888,6 +1989,9 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
             [weight rangeOfCharacterFromSet:nonDigit].location!=NSNotFound || !text.length || full.length>MaxInput || parts.count!=text.length ||
             shortKey.length!=parts.count || [text rangeOfCharacterFromSet:nonHan].location!=NSNotFound)
             return invalidVocabulary(error,[NSString stringWithFormat:@"第 %lu 行有误。每行写汉字、制表符和空格分隔的逐字拼音。",(unsigned long)line]);
+#if TARGET_OS_OSX
+        if (disabled) { ++inactive; continue; }
+#endif
         if (!engine) continue;
         weights[text]=@(weight.integerValue);
         for (NSString *key in @[full,shortKey.copy]) {
@@ -1896,6 +2000,10 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
             [index[key] addObject:text];
         }
     }
+#if TARGET_OS_OSX
+    if (grouped) return invalidVocabulary(error,@"缺少词库分组结束标记。");
+    count -= inactive;
+#endif
     for (NSString *key in index.allKeys) {
         index[key]=[[index[key] array] sortedArrayWithOptions:NSSortStable usingComparator:
             ^NSComparisonResult(NSString *a,NSString *b) { return [weights[b] compare:weights[a]]; }];
@@ -2052,6 +2160,31 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
                     ++slot;
                 }
             }
+        }
+    }
+#endif
+#if TARGET_OS_OSX
+    // A four-initial phrase can compete with mixed input (including an
+    // initial a/e/o). Keep the first two choices, then show exact matches
+    // before shorter prefix alternatives, without inventing syllable cuts.
+    if (n == 4 && !breaks && _short.words && out.count && !strpbrk(key,"iuv")) {
+        uint32_t initials = 0;
+        for (int i=0; i<n; ++i) initials = (initials << 5) | (key[i]-'a'+1);
+        ShortList exact = {0};
+        shortMatches(&_short, &exact, initials, n, 0, 0);
+        NSUInteger slot = MIN(out.count, (NSUInteger)3);
+        // Mixed readings keep their first three slots. Replace a partial
+        // third choice only when the new candidate completes all four keys.
+        if (slot == 3 && out[2].consumed < input.length) --slot;
+        for (int i=0; i<exact.count && slot<PageSize; ++i) {
+            NSString *text = shortText(exact.items[i]);
+            NSUInteger j = 0;
+            while (j < out.count && ![out[j].text isEqual:text]) ++j;
+            if (j < slot) continue;
+            Candidate *item = j == out.count ? append(out, text, n) : out[j];
+            if (!item || item.consumed != (NSUInteger)n) continue;
+            [out removeObjectAtIndex:j];
+            [out insertObject:item atIndex:slot++];
         }
     }
 #endif

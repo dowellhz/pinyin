@@ -1403,7 +1403,7 @@ enum { NilFocusDisplacedCap = 8 };
                 if (action == QPTogglePhrases && (activeModes.typingOptions & QPDirectPhrases))
                     [gShortcuts preparePhrases];
                 if (!self.isHeadlessTest) {
-                    NSString *title = action == QPToggleSpelling ? @[@"全拼",@"小鹤双拼",@"自然码双拼"][activeModes.spelling]
+                    NSString *title = action == QPToggleSpelling ? @[@"全拼",@"小鹤双拼",@"自然码双拼",@"微软双拼"][activeModes.spelling]
                         : action == QPToggleOrientation ? (activeModes.typingOptions & QPVertical ? @"竖排" : @"横排")
                         : (activeModes.typingOptions & QPDirectPhrases ? @"直接短语开" : @"直接短语关");
                     showModeTip(_caret, _hasCachedCaret, title);

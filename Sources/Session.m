@@ -72,11 +72,34 @@ enum { SessionRetiredClients = 8 };
 
 #if TARGET_OS_OSX
 #include "Spelling.h"
+#include "MacTextTools.h"
 
 @interface QPDirectPhrase : Candidate
 @end
 @implementation QPDirectPhrase
 @end
+
+@interface QPFullReading : Candidate
+@end
+@implementation QPFullReading
+@end
+
+// A parallel full reading has no double-key offsets or learning key.
+static NSArray *withFullReading(NSArray<Candidate *> *items, NSString *reading, NSUInteger length) {
+    if (!reading.length) return items;
+    NSMutableArray *list = items.mutableCopy;
+    for (Candidate *c in items) {
+        if (![c.text isEqual:reading]) continue;
+        if (c.consumed == length || c == items.firstObject) return items;
+        [list removeObjectIdenticalTo:c];
+        break;
+    }
+    Candidate *extra = [QPFullReading new];
+    extra.text = reading;
+    extra.consumed = length;
+    [list insertObject:extra atIndex:MIN((NSUInteger)1,list.count)];
+    return list;
+}
 
 static BOOL asciiLetter(unichar c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
@@ -460,6 +483,9 @@ static BOOL containsChineseText(NSString *text) {
 }
 
 - (void)confirmChoice:(Candidate *)item {
+#if TARGET_OS_OSX
+    if ([item isKindOfClass:QPFullReading.class]) { [self breakPhrase]; return; }
+#endif
     if (!_learning || _learning.paused || item.text.length > 6 ||
         [item.text rangeOfCharacterFromSet:NSCharacterSet.lowercaseLetterCharacterSet].location!=NSNotFound ||
         [item.text rangeOfCharacterFromSet:NSCharacterSet.uppercaseLetterCharacterSet].location!=NSNotFound) {
@@ -824,11 +850,20 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         if (name && [self startCharacterMode]) return;
         NSString *code=[raw substringFromIndex:1];
         NSArray *values=name ? @[] : [_quickText valuesFor:code learning:_learning];
+        NSString *toolHint = nil;
+#if TARGET_OS_OSX
+        if (!name && (!values.count || [code hasPrefix:@":"])) {
+            NSString *key = [code hasPrefix:@":"] ? [code substringFromIndex:1] : code;
+            values = toolResults(_engine, key, &toolHint) ?: values;
+        }
+        if (!code.length && values.count == 6)
+            values = [values arrayByAddingObjectsFromArray:@[@"符号 fh",@"查字 u",@"计算 v"]];
+#endif
         if (!values.count) {
             _tip=YES;
             NSString *tip=name ? @"请输入姓名全拼" : @"继续输入缩写，回车保留原文";
             if ([code isEqual:@"jt"]) tip=_quickText.historyEnabled ? @"暂无剪贴板记录" : @"请在字在菜单开启剪贴板历史";
-            values=@[tip];
+            values=@[toolHint ?: tip];
         }
         NSMutableArray *items=[NSMutableArray array];
         for (NSString *value in values) {
@@ -873,6 +908,12 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 #else
     _doubleParts = doubleParts(_engine,raw,_spelling);
     if (_doubleParts) lookupKey = [_doubleParts componentsJoinedByString:@""];
+    NSString *fullReading = nil;
+    if (_doubleParts && (_typingOptions & QPParallelPinyin) && ![raw containsString:@";"]) {
+        NSArray *sounds = [_engine syllables:raw];
+        if ([[sounds componentsJoinedByString:@""] isEqual:raw])
+            fullReading = [_engine literalWordForSounds:sounds];
+    }
     _items = [_engine lookup:lookupKey];
     NSArray *phrases = (_typingOptions & QPDirectPhrases) ?
         [_quickText directPhrases:raw] : nil;
@@ -967,7 +1008,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
                 if (!first || ([first.text isEqual:old.text] && first.consumed==old.consumed)) return;
                 NSArray *display = QPCandidatesForDisplay(next,raw.length);
 #if TARGET_OS_OSX
-                display = withPhrases(display,phrases,raw.length);
+                display = withPhrases(withFullReading(display,fullReading,raw.length),phrases,raw.length);
 #endif
                 s->_refreshCandidates(^{ s->_items=display; });
             };
@@ -997,7 +1038,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 #endif
     _items = QPCandidatesForDisplay(_items, raw.length);
 #if TARGET_OS_OSX
-    _items = withPhrases(_items,phrases,raw.length);
+    _items = withPhrases(withFullReading(_items,fullReading,raw.length),phrases,raw.length);
 #endif
 }
 
@@ -1025,7 +1066,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     if (_literalTriggerLength || _parts || !_raw.length || [_raw hasPrefix:@";"] ||
         index < 0 || index >= (NSInteger)_items.count) return NO;
     Candidate *item = _items[index];
-    return ![item isKindOfClass:QPDirectPhrase.class] && isPureChineseString(item.text);
+    return ![item isKindOfClass:QPDirectPhrase.class] && ![item isKindOfClass:QPFullReading.class] && isPureChineseString(item.text);
 }
 #endif
 - (BOOL)canManage:(NSInteger)index {
@@ -1053,6 +1094,9 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 - (BOOL)beginRevision {
     if (_parts || !_items.count || [_raw hasPrefix:@";"]) return NO;
     Candidate *source=_items[_selection];
+#if TARGET_OS_OSX
+    if ([source isKindOfClass:QPFullReading.class] || [source isKindOfClass:QPDirectPhrase.class]) return NO;
+#endif
     if (source.consumed!=_raw.length) return NO;
     NSArray *parts = [self compositionSounds];
     if (!parts.count || source.text.length!=parts.count) return NO;
@@ -1188,8 +1232,31 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 }
 
 #if TARGET_OS_OSX
+- (NSString *)outputText:(NSString *)text {
+    if (!text.length || _terminal) return text;
+    if (_typingOptions & QPTraditional)
+        text = [text stringByApplyingTransform:@"Simplified-Traditional" reverse:NO] ?: text;
+    if (_typingOptions & QPWideASCII) {
+        NSMutableString *wide = text.mutableCopy;
+        for (NSUInteger i = 0; i < wide.length; ++i) {
+            unichar c = [wide characterAtIndex:i];
+            if (c >= 32 && c <= 126)
+                [wide replaceCharactersInRange:NSMakeRange(i,1) withString:
+                    [NSString stringWithFormat:@"%C",(unichar)(c == 32 ? 0x3000 : c + 0xfee0)]];
+        }
+        return wide;
+    }
+    return text;
+}
+
+- (NSString *)displayTextForCandidate:(Candidate *)item {
+    if (([_raw hasPrefix:@";"] && !_parts) || [item isKindOfClass:QPDirectPhrase.class]) return item.text;
+    return [self outputText:item.text];
+}
+
 // Keep a pair inside the marked range, without querying the document or sending arrow keys.
 - (void)wrapPairCommit {
+    if (!_shortcut && _commit.length) _commit = [self outputText:_commit];
     if (!_pairClose || !_commit.length) return;
     _commit = [_pairOpen stringByAppendingString:_commit];
     if (_raw.length) {
@@ -1240,7 +1307,8 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     if (!_parts && [_raw hasPrefix:@";"]) {
         if (_tip) return YES;
         if ([_raw isEqual:@";"] && index>0) {
-            [self update:@[@";",@";xm",@";dy",@";jt",@";rq",@";sj"][index]];
+            NSArray *commands = @[@";",@";xm",@";dy",@";jt",@";rq",@";sj",@";:fh",@";:u",@";:v"];
+            if (index < (NSInteger)commands.count) [self update:commands[index]];
             return YES;
         }
         [self breakPhrase];
@@ -1260,6 +1328,9 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     }
     [self confirmChoice:item];
     _commit = item.text;
+#if TARGET_OS_OSX
+    if (_shortcut && _parts) _commit = [self outputText:_commit];
+#endif
 #if TARGET_OS_OSX
     if ((_typingOptions & QPAutoSpace) && !_terminal) _commit = spacedCommit(_commit);
 #endif
@@ -1332,6 +1403,17 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     unichar c = characters.length == 1 ? [characters characterAtIndex:0] : 0;
     BOOL directRows = NO;
 #if TARGET_OS_OSX
+    if (_shortcut && !_parts) {
+        BOOL calc = [_raw hasPrefix:@";:v"] || ([_raw hasPrefix:@";v"] &&
+            (_raw.length == 2 ? _tip : !asciiLetter([_raw characterAtIndex:2])));
+        if ((calc && c && [@"0123456789.+-*/" containsString:characters]) ||
+            ([_raw isEqual:@";"] && c == ':')) {
+            if (_raw.length < MaxInput) [self update:[_raw stringByAppendingString:characters]];
+            return YES;
+        }
+        if (calc && c == '=' && !_tip)
+            return _commitPaused || [self chooseCandidate:_items.count == 2 ? 1 : 0];
+    }
     BOOL plain = !_parts && !_shortcut && !_pairClose && !_inlinePrefix.length && !_terminal;
     if (_literalTriggerLength || (plain && (_typingOptions & QPSmartASCII) && _insertion == _raw.length &&
         ((!_raw.length && c == 96) || (c == '@' && _raw.length) ||
@@ -1400,10 +1482,20 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         }
     }
     NSInteger columns = _candidateCount;
+    if (_spelling == QPMSPinyin && c == ';' && !_parts && !_shortcut && _raw.length%2 &&
+        _raw.length < MaxInput && _insertion == _raw.length) {
+        NSString *expanded = [_raw stringByAppendingString:@";"];
+        if (doubleParts(_engine,expanded,_spelling)) { [self update:expanded]; return YES; }
+    }
     if (_quickPick && _raw.length && !_shortcut && !_parts && !_revision &&
-        !(flags & NSEventModifierFlagShift) && (c == ';' || c == '/')) {
-        NSInteger pick = _selection/columns*columns + (c == ';' ? 1 : 2);
-        if (pick < (NSInteger)_items.count) return _commitPaused || [self chooseCandidate:pick];
+        !(flags & NSEventModifierFlagShift) && c) {
+        BOOL brackets = (_typingOptions & QPBracketPick) != 0;
+        unichar second = brackets ? '[' : ';';
+        unichar third = brackets ? ']' : (_typingOptions & QPQuotePick) ? 39 : '/';
+        if (c == second || c == third) {
+            NSInteger pick = _selection/columns*columns + (c == second ? 1 : 2);
+            if (pick < (NSInteger)_items.count) return _commitPaused || [self chooseCandidate:pick];
+        }
     }
     // Keep punctuation and editing keys available for a single row and special modes.
     if (_pagingKeys && _raw.length && !_shortcut && !_parts && !_revision && (NSInteger)_items.count > columns) {
@@ -1455,6 +1547,15 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     BOOL activeT9 = _t9Mode;
 #else
     BOOL activeT9 = NO;
+#endif
+#if TARGET_OS_OSX
+    if (!_raw.length && !_terminal && (_typingOptions & QPWideASCII) && c >= 32 && c <= 126 &&
+        !(c >= 'a' && c <= 'z') && c != ';' && !_pairClose &&
+        (_englishPunctuation || ![@",.?!:()[]<>\\" containsString:characters])) {
+        [self breakPhrase];
+        _commit = characters;
+        return YES;
+    }
 #endif
     if (!_raw.length) {
         if (c >= '0' && c <= '9' && !(activeT9 && c >= '2' && c <= '9')) {
@@ -1599,6 +1700,9 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
             return YES;
         }
         if (key == kVK_Return || key == kVK_ANSI_KeypadEnter || (c == ' ' && !_items.count)) {
+#if TARGET_OS_OSX
+            if (_typingOptions & QPWideASCII) _shortcut = YES;
+#endif
             if (activeT9 && ![_raw hasPrefix:@";"]) {
                 _commit = [self.innerPreedit stringByReplacingOccurrencesOfString:@" " withString:@""];
             } else {

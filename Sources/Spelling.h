@@ -19,6 +19,23 @@ static NSString *doubleSound(NSString *pair, QPSpelling layout) {
     });
     NSString *a = [pair substringToIndex:1], *b = [pair substringFromIndex:1];
     BOOL crane = layout == QPFlypy;
+    if (layout == QPMSPinyin) {
+        if ([a isEqual:@"o"]) {
+            if ([b isEqual:@"r"]) return @"er";
+            if ([b isEqual:@"h"]) return @"ang";
+            if ([b isEqual:@"g"]) return @"eng";
+            if ([b isEqual:@"f"]) return @"en";
+            if ([b isEqual:@"j"]) return @"an";
+            if ([b isEqual:@"a"] || [b isEqual:@"e"] || [b isEqual:@"o"]) return b;
+            return natural[b];
+        }
+        if ([b isEqual:@";"]) return [(initials[a] ?: a) stringByAppendingString:@"ing"];
+        if ([b isEqual:@"y"]) {
+            NSString *tail = [@"nl" containsString:a] ? @"v" : @"uai";
+            return [(initials[a] ?: a) stringByAppendingString:tail];
+        }
+        if ([b isEqual:@"v"] && [@"nl" containsString:a]) return [a stringByAppendingString:@"ve"];
+    }
     if ([@"aeo" containsString:a]) {
         if (zero[pair]) return zero[pair];
         if ([pair isEqual:crane ? @"ad" : @"al"]) return @"ai";
@@ -42,7 +59,11 @@ static NSString *doubleSound(NSString *pair, QPSpelling layout) {
 
 static NSArray<NSString *> *doubleParts(Engine *engine, NSString *raw, QPSpelling layout) {
     if (!layout || raw.length < 2 || raw.length > MaxInput) return nil;
-    if ([raw rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange('a',26)].invertedSet].location != NSNotFound) return nil;
+    for (NSUInteger i=0; i<raw.length; ++i) {
+        unichar c = [raw characterAtIndex:i];
+        if (layout == QPMSPinyin && (i & 1) && c == ';') continue;
+        if (c < 'a' || c > 'z') return nil;
+    }
     NSMutableArray *parts = [NSMutableArray array];
     for (NSUInteger i = 0; i+1 < raw.length; i+=2) {
         NSString *sound = doubleSound([raw substringWithRange:NSMakeRange(i,2)],layout);

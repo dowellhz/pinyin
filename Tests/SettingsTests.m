@@ -90,6 +90,37 @@ static void checkFiles(Engine *engine, NSURL *folder) {
     assert([phrases save:[phrases removingRow:phrases.rows.count-1] error:nil]);
 }
 
+static void checkGroups(Engine *engine, NSURL *folder) {
+    NSURL *file = [folder URLByAppendingPathComponent:@"groups.tsv"];
+    NSURL *source = [folder URLByAppendingPathComponent:@"add.csv"];
+    writeFile(@"银行\tyin hang\n",file);
+    writeFile(@"绿茶,lv cha\n银行,yin hang\n",source);
+    QPUserEntries *words = [[QPUserEntries alloc] initWithFile:file phrases:NO engine:engine];
+    assert([words reload:nil]);
+    QPImportPreview *preview = [[words snapshotForPreview] previewFile:source error:nil];
+    assert(preview.added == 1 && preview.duplicates == 1);
+    assert(![words groupingPreview:preview name:@"a\nb"]);
+    NSString *contents = [words groupingPreview:preview name:@"饮品"];
+    assert(contents && [words save:contents error:nil] && [words reload:nil]);
+    assert(words.groups.count == 1 && [words enabledGroup:@"饮品"] && ![words groupForRow:0]);
+    assert(![words groupingPreview:preview name:@"饮品"]);
+    assert([engine loadVocabulary:file error:nil] && engine.vocabularyCount == 2);
+    NSString *extra = [words editingRow:-1 code:@"hong cha" text:@"红茶" position:0 error:nil];
+    assert([words save:[words addingLastRow:extra toGroup:@"饮品"] error:nil]);
+    assert([[words groupForRow:2] isEqual:@"饮品"]);
+    assert([words save:[words editingRow:2 code:@"hong cha" text:@"红茶" position:1 error:nil] error:nil]);
+    assert([words save:[words changingGroup:@"饮品" remove:NO] error:nil] && ![words enabledGroup:@"饮品"]);
+    assert([engine loadVocabularyText:words.snapshot error:nil] && engine.vocabularyCount == 1);
+    assert(![engine lookup:@"hongcha"].firstObject.customWord && [engine lookup:@"yinhang"].firstObject.customWord);
+    assert(![engine loadVocabularyText:@"#qp-group+ 未完成\n" error:nil] && engine.vocabularyCount == 1);
+    assert([words save:[words changingGroup:@"饮品" remove:NO] error:nil] && [words enabledGroup:@"饮品"]);
+    assert([engine loadVocabulary:file error:nil] && engine.vocabularyCount == 3);
+    assert([words save:[words changingGroup:@"饮品" remove:YES] error:nil] && !words.groups.count);
+    assert(words.rows.count == 1 && [words.rows[0][1] isEqual:@"银行"]);
+    assert([engine loadVocabularyText:@"" error:nil]);
+    puts("PASS grouped imports, add, pin, disable, reload and scoped deletion");
+}
+
 static void checkDisplay(Engine *engine) {
     NSString *suite = NSUUID.UUID.UUIDString;
     NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
@@ -255,7 +286,7 @@ static void preview(NSWindow *window, NSString *file) {
         colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:image];
-    [NSColor.windowBackgroundColor setFill];
+    [window.backgroundColor setFill];
     NSRectFill(view.bounds);
     [layer drawInRect:view.bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:NO hints:nil];
     [NSGraphicsContext restoreGraphicsState];
@@ -291,6 +322,14 @@ static void checkWordEditor(QPSettings *settings, Engine *engine) {
         Candidate *first = [engine lookup:key].firstObject;
         assert(first.customWord && [first.text isEqual:@"输入法"]);
     }
+}
+
+static void openPage(QPSettings *settings, NSInteger index) {
+    NSArray *nav = [settings valueForKey:@"navigation"];
+    NSButton *button = nav[index];
+    assert(nav.count == 7 && button.tag == index);
+    assert([button sendAction:button.action to:button.target]);
+    assert(button.state == NSControlStateValueOn);
 }
 
 static void choose(NSPopUpButton *button, NSInteger index) {
@@ -521,10 +560,8 @@ static void checkPhraseEditor(QPSettings *settings, QuickText *quick) {
 
 static void checkReload(QPSettings *settings, Engine *engine, QuickText *quick) {
     NSArray *pages = @[@3,@4];
-    NSSegmentedControl *tabs = [settings valueForKey:@"tabs"];
     for (NSNumber *n in pages) {
-        tabs.selectedSegment = n.integerValue;
-        assert([tabs sendAction:tabs.action to:tabs.target]);
+        openPage(settings,n.integerValue);
         QPUserEntries *entries = [settings valueForKey:@"entries"];
         NSDate *stamp = [NSDate dateWithTimeIntervalSince1970:1600000000];
         if (entries.phrases) {
@@ -662,11 +699,51 @@ static void checkCSV(QPSettings *settings, Engine *engine, QPUserEntries *target
     puts("PASS CSV vocabulary headers, quotes, readings, weights, invalid rows, duplicate handling, merge and undo");
 }
 
+@interface TestDrop : NSObject
+@property(nonatomic,strong) NSPasteboard *draggingPasteboard;
+@end
+@implementation TestDrop
+@end
+
+static NSTextField *findGroupField(NSView *parent) {
+    for (NSView *v in parent.subviews) {
+        if ([v isKindOfClass:NSTextField.class] &&
+            [[(NSTextField *)v placeholderString] hasPrefix:@"新分组名称"]) return (NSTextField *)v;
+        NSTextField *field = findGroupField(v);
+        if (field) return field;
+    }
+    return nil;
+}
+
+static void checkGroupDrop(QPSettings *settings, Engine *engine, NSURL *file) {
+    TestDrop *drop = [TestDrop new];
+    drop.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+    assert([drop.draggingPasteboard writeObjects:@[file]]);
+    NSView *view = [settings valueForKey:@"page"];
+    assert([view draggingEntered:(id<NSDraggingInfo>)drop] == NSDragOperationCopy);
+    assert([view performDragOperation:(id<NSDraggingInfo>)drop]);
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!settings.window.attachedSheet && deadline.timeIntervalSinceNow>0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    NSTextField *field = findGroupField(settings.window.attachedSheet.contentView);
+    assert(field && !engine.vocabularyCount);
+    field.stringValue = @"日常";
+    dismissAlert(settings,NSAlertFirstButtonReturn);
+    assert(engine.vocabularyCount == 1 && [[settings valueForKey:@"group"] isEqual:@"日常"]);
+    clickPage(settings,@"停用组");
+    assert(!engine.vocabularyCount);
+    clickPage(settings,@"启用组");
+    assert(engine.vocabularyCount == 1);
+    clickPage(settings,@"删除组");
+    dismissAlert(settings,NSAlertSecondButtonReturn);
+    assert(!engine.vocabularyCount && ![settings valueForKey:@"group"]);
+    [drop.draggingPasteboard releaseGlobally];
+    puts("PASS drop preview, group toggle and removal");
+}
+
 static void checkImport(QPSettings *settings, Engine *engine, NSURL *folder, QuickText *quick) {
-    NSSegmentedControl *tabs = [settings valueForKey:@"tabs"];
     for (NSInteger page=3; page<=4; ++page) {
-        tabs.selectedSegment = page;
-        assert([tabs sendAction:tabs.action to:tabs.target]);
+        openPage(settings,page);
         QPUserEntries *target = [settings valueForKey:@"entries"];
         assert(!target.rows.count);
         if (page == 3) checkCSV(settings,engine,target,folder);
@@ -690,6 +767,7 @@ static void checkImport(QPSettings *settings, Engine *engine, NSURL *folder, Qui
         clickPage(settings,@"撤销导入");
         assert(!target.rows.count && ![[settings valueForKey:@"undoImport"] isEnabled]);
         if (page==3) assert(![engine lookup:@"lvcha"].firstObject.customWord);
+        if (page==3) checkGroupDrop(settings,engine,file);
         else assert(![quick valuesFor:@"hf" learning:nil].count);
         NSURL *binary = [folder URLByAppendingPathComponent:@"unsupported.bin"];
         writeFile(@"abc",binary);
@@ -718,14 +796,10 @@ static void checkImport(QPSettings *settings, Engine *engine, NSURL *folder, Qui
 }
 
 static void checkSpelling(QPSettings *settings, InputModes *modes, Engine *engine) {
-    NSSegmentedControl *tabs = [settings valueForKey:@"tabs"];
-    tabs.selectedSegment = 5;
-    assert([tabs sendAction:tabs.action to:tabs.target]);
-    NSView *page = [settings valueForKey:@"page"];
-    NSPopUpButton *popup = nil;
-    for (NSView *v in page.subviews) if ([v isKindOfClass:NSPopUpButton.class]) popup = (NSPopUpButton *)v;
+    openPage(settings,5);
+    NSPopUpButton *popup = menuFor(settings,@"全拼（默认）");
     assert(popup && modes.spelling == QPFullPinyin && !modes.quickPick && !modes.fuzzySounds);
-    clickPage(settings,@"分号选第二项，斜杠选第三项");
+    clickPage(settings,@"快捷选择第二、三项");
     Session *s = [[Session alloc] initWithEngine:engine];
     s.quickPick = modes.quickPick;
     assert(s.quickPick);
@@ -806,13 +880,11 @@ static void checkSpelling(QPSettings *settings, InputModes *modes, Engine *engin
 }
 
 static void checkNewControls(QPSettings *settings, InputModes *modes) {
-    NSSegmentedControl *tabs = [settings valueForKey:@"tabs"];
     NSArray *names = @[@"竖排候选",@"直接输入缩写显示快捷短语",@"自动识别邮箱和网址",
                        @"中英文连续上屏时加空格",@"直角引号「」和『』",@"左右键移动拼音光标"];
     NSInteger pages[] = {1,0,2,2,2,1};
     for (NSUInteger i=0; i<names.count; ++i) {
-        tabs.selectedSegment = pages[i];
-        assert([tabs sendAction:tabs.action to:tabs.target]);
+        openPage(settings,pages[i]);
         NSUInteger prior = modes.typingOptions;
         clickPage(settings,names[i]);
         InputModes *again = [[InputModes alloc] initWithDefaults:modes.settings];
@@ -821,14 +893,36 @@ static void checkNewControls(QPSettings *settings, InputModes *modes) {
         clickPage(settings,names[i]);
         assert(modes.typingOptions == prior);
     }
-    tabs.selectedSegment = 5;
-    assert([tabs sendAction:tabs.action to:tabs.target]);
+    openPage(settings,5);
+    NSPopUpButton *layout = menuFor(settings,@"全拼（默认）");
+    choose(layout,QPMSPinyin);
+    NSPopUpButton *pick = menuFor(settings,@"分号与斜杠");
+    choose(pick,1);
+    assert(modes.typingOptions & QPQuotePick);
+    choose(pick,2);
+    assert((modes.typingOptions & QPBracketPick) && !(modes.typingOptions & QPQuotePick));
+    choose(pick,0);
+    clickPage(settings,@"双拼时也显示全拼整词");
+    InputModes *stored = [[InputModes alloc] initWithDefaults:modes.settings];
+    assert(stored.spelling == QPMSPinyin && (stored.typingOptions & QPParallelPinyin));
+    [stored toggleSpelling];
+    [stored toggleSpelling];
+    assert(stored.spelling == QPMSPinyin);
+    clickPage(settings,@"双拼时也显示全拼整词");
     clickPage(settings,@"键位图…");
     assert(settings.window.attachedSheet);
     if (getenv("QP_SETTINGS_PREVIEW")) preview(settings.window.attachedSheet,@"build/settings-map.png");
     dismissAlert(settings,NSAlertFirstButtonReturn);
-    tabs.selectedSegment = 6;
-    assert([tabs sendAction:tabs.action to:tabs.target]);
+    choose(layout,0);
+    openPage(settings,2);
+    for (NSString *label in @[@"繁体候选与输出",@"全角字母、数字和符号"]) {
+        QPTypingOptions old = modes.typingOptions;
+        clickPage(settings,label);
+        assert(modes.typingOptions != old);
+        clickPage(settings,label);
+        assert(modes.typingOptions == old);
+    }
+    openPage(settings,6);
     NSPopUpButton *picker = menuFor(settings,@"关闭");
     choose(picker,24);
     assert([modes.shortcuts[0] isEqual:@"x"]);
@@ -941,11 +1035,9 @@ static void checkWindow(Engine *engine, NSURL *folder, NSString *resources) {
     QPSettings *settings = [[QPSettings alloc] initWithModes:modes engine:engine learning:learned
         shortcuts:shortcuts vocabulary:[folder URLByAppendingPathComponent:@"vocabulary.tsv"]];
     [settings setValue:ctl forKey:@"controller"];
-    NSSegmentedControl *tabs = [settings valueForKey:@"tabs"];
     [settings.window orderBack:nil];
     for (NSInteger i=0; i<5; ++i) {
-        tabs.selectedSegment = i;
-        assert([tabs sendAction:tabs.action to:tabs.target]);
+        openPage(settings,i);
         NSView *view = settings.window.contentView;
         [view layoutSubtreeIfNeeded];
         assert([[settings valueForKey:@"page"] subviews].count >= 6);
@@ -954,6 +1046,14 @@ static void checkWindow(Engine *engine, NSURL *folder, NSString *resources) {
         }
         if (i == 0) checkGeneral(settings,ctl,smart,engine,modes,learned,shortcuts,suite,client);
         if (i == 3) {
+            assert([[settings valueForKey:@"page"] registeredDraggedTypes].count);
+            if (getenv("QP_SETTINGS_PREVIEW")) {
+                NSSearchField *field = [settings valueForKey:@"search"];
+                field.stringValue = @"";
+                settings.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+                preview(settings.window,@"build/settings-dark.png");
+                settings.window.appearance = nil;
+            }
             checkWordEditor(settings,engine);
             checkLibraries(settings,engine,learned);
         }
@@ -985,8 +1085,7 @@ static void checkWindow(Engine *engine, NSURL *folder, NSString *resources) {
     checkSpelling(settings,modes,engine);
     if (getenv("QP_SETTINGS_PREVIEW")) preview(settings.window,@"build/settings-5.png");
     checkImport(settings,engine,folder,shortcuts);
-    tabs.selectedSegment = 6;
-    assert([tabs sendAction:tabs.action to:tabs.target]);
+    openPage(settings,6);
     assert(findButton([settings valueForKey:@"page"],@"导出备份…"));
     if (getenv("QP_SETTINGS_PREVIEW")) preview(settings.window,@"build/settings-6.png");
     [settings addText:@"输入法" abbreviation:@"srf" asPhrase:YES from:ctl];
@@ -1013,6 +1112,7 @@ int main(int argc,char **argv) {
         NSURL *folder = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
         assert([NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nil]);
         checkFiles(engine,folder);
+        checkGroups(engine,folder);
         checkDisplay(engine);
         checkWindow(engine,folder,[@(argv[1]) stringByDeletingLastPathComponent]);
         assert([NSFileManager.defaultManager removeItemAtURL:folder error:nil]);

@@ -52,6 +52,7 @@ typedef struct {
 - (instancetype)initWithPath:(NSString *)path;
 // Replace an optional, bounded vocabulary without changing the mapped dictionary.
 #if TARGET_OS_OSX
+- (NSArray<NSString *> *)charactersForStrokes:(NSString *)query;
 - (NSString *)literalWordForSounds:(NSArray<NSString *> *)sounds;
 + (BOOL)validateVocabularyText:(NSString *)data error:(NSError **)error;
 - (BOOL)loadVocabularyText:(NSString *)data error:(NSError **)error;
@@ -89,6 +90,9 @@ typedef struct {
 - (NSString *)placeForInput:(NSString *)input;
 - (NSString *)continuationForInput:(NSString *)input context:(NSString *)context;
 - (NSArray<NSString *> *)pureInitialPhrasesForInput:(NSString *)input limit:(NSUInteger)limit;
+#if TARGET_OS_OSX
+- (NSArray<NSString *> *)twoCharacterWordsForInitials:(NSString *)input;
+#endif
 - (NSArray<NSString *> *)syllables:(NSString *)input;
 // Each set bit marks a syllable belonging to a dictionary word of at least three characters.
 - (NSArray<NSString *> *)syllables:(NSString *)input longWords:(uint64_t *)mask;

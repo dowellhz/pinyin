@@ -63,9 +63,10 @@ static BOOL validKeys(NSArray *keys) {
     if ((self=[super init])) {
         _settings=settings;
         NSInteger layout = [settings integerForKey:@"SpellingLayout"];
-        _spelling = layout == QPFlypy || layout == QPNatural ? layout : QPFullPinyin;
+        _spelling = layout >= QPFlypy && layout <= QPMSPinyin ? layout : QPFullPinyin;
         _fuzzySounds = [settings integerForKey:@"FuzzySounds"] & QPFuzzyMask;
-        _lastDouble = _spelling ?: ([settings integerForKey:@"LastDouble"] == QPNatural ? QPNatural : QPFlypy);
+        NSInteger last = [settings integerForKey:@"LastDouble"];
+        _lastDouble = _spelling ?: (last >= QPFlypy && last <= QPMSPinyin ? last : QPFlypy);
         _typingOptions = [settings objectForKey:@"TypingOptions"] ?
             [settings integerForKey:@"TypingOptions"] & QPAllOptions : QPSmartASCII;
         NSArray *keys = [settings arrayForKey:@"TypingShortcuts"];
@@ -94,7 +95,7 @@ static BOOL validKeys(NSArray *keys) {
     return self;
 }
 - (void)setSpelling:(QPSpelling)layout {
-    if (layout < QPFullPinyin || layout > QPNatural) return;
+    if (layout < QPFullPinyin || layout > QPMSPinyin) return;
     if (layout) {
         _lastDouble = layout;
         [_settings setInteger:layout forKey:@"LastDouble"];
@@ -132,7 +133,7 @@ static BOOL validKeys(NSArray *keys) {
     // Older backups have no source preference. Keep the local choice in that case.
     BOOL legacy = !values[@"restoreFromABC"];
     if (values.count + legacy != schema.count) return NO;
-    NSDictionary *limits = @{@"layout":@(QPNatural), @"double":@(QPNatural), @"sounds":@(QPFuzzyMask),
+    NSDictionary *limits = @{@"layout":@(QPMSPinyin), @"double":@(QPMSPinyin), @"sounds":@(QPFuzzyMask),
         @"size":@24, @"count":@8, @"options":@(QPAllOptions), @"paging":@(QPPageDefault | QPPageTab)};
     for (NSString *key in schema) {
         id value = values[key];

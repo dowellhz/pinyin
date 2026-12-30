@@ -22,7 +22,7 @@ static inline BOOL QPIsTerminal(NSString *identifier) {
 }
 
 typedef NS_ENUM(NSInteger, QPSpelling) {
-    QPFullPinyin, QPFlypy, QPNatural
+    QPFullPinyin, QPFlypy, QPNatural, QPMSPinyin
 };
 enum { QPFuzzyCount = 9, QPFuzzyMask = (1 << QPFuzzyCount) - 1 };
 
@@ -33,7 +33,12 @@ typedef NS_OPTIONS(NSUInteger, QPTypingOptions) {
     QPAutoSpace = 1 << 3,
     QPCornerQuotes = 1 << 4,
     QPEditPinyin = 1 << 5,
-    QPAllOptions = (1 << 6) - 1
+    QPParallelPinyin = 1 << 6,
+    QPTraditional = 1 << 7,
+    QPWideASCII = 1 << 8,
+    QPQuotePick = 1 << 9,
+    QPBracketPick = 1 << 10,
+    QPAllOptions = (1 << 11) - 1
 };
 
 typedef NS_ENUM(NSInteger, QPShortcut) {

@@ -11,6 +11,18 @@ from Tools.smart import DEFAULT, default_files, native_notice, native_size, prep
 
 
 class IndependentBuildTests(unittest.TestCase):
+    def test_mac_stroke_table(self):
+        from macOS.resources import stroke_index
+        from Tools.smart import STROKES
+        data = stroke_index()
+        self.assertEqual(len(data), 20992 * 26)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), STROKES)
+        rows = [(data[i:i+24], int.from_bytes(data[i+24:i+26], "little"))
+                for i in range(0, len(data), 26)]
+        keys = [key for key, _ in rows]
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual(sorted(code for _, code in rows), list(range(0x4e00, 0xa000)))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

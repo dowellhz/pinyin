@@ -28,3 +28,8 @@ online.tsv 和 colloquial.tsv 是项目整理的网络、职场及口语词条�
 网络词语的用法参考了[中国青年报关于互联网行业的报道](https://www.news.cn/fortune/2023-11/10/c_1129967741.htm)和[国家语言资源监测与研究网络媒体中心的年度网络用语](https://nlp.ccnu.edu.cn/news/155)。
 cities.tsv 是手工整理的常见地名，配合 places.tsv 用于地点语境下的候选排序。
 initials.tsv 汇总项目口语词表与 LCCC-base 训练分片（MIT 许可）中的高频三至八字口语短语，读音经公开词表与 pypinyin 0.55.0 校验，编译时仅写入主词库的无元音纯简拼私有索引区。
+
+Mac 查字所用的 strokes.txt 来自 [汉字笔画排序数据库](https://github.com/takushun-wu/han-ideographs-stroke-order)
+的 order.tsv（Git 对象 `41c07f0d46e08d554ff389275f833c1b9db87645`），按 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) 提供。
+仅保留基本区 20,992 个汉字和第一组笔顺码。1 到 5 分别表示横、竖、撇、捺或点、折。
+构建时按笔顺和本项目基础字频排序，生成独立的只读索引。部件拼音示例由项目整理。

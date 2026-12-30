@@ -2,10 +2,31 @@
 import argparse
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
 from Tools import lexicon, smart
+
+
+def stroke_index():
+    # Two strokes per byte, zero-padded to 48 strokes for a fixed-width
+    # lexicographic search. Break ties with the public character frequency.
+    freq = {}
+    for row in Path("Data/base.tsv").read_text().splitlines():
+        if row and not row.startswith("#"):
+            word, _, weight = row.split("\t")
+            if len(word) == 1:
+                freq[word] = max(freq.get(word, 0), int(weight))
+    entries = []
+    for index, row in enumerate(Path("Data/strokes.txt").read_text().splitlines()):
+        word, code = row.split("\t")
+        if (ord(word) != 0x4e00 + index or not 1 <= len(code) <= 48 or set(code) - set("12345")):
+            raise ValueError("Invalid character or stroke code")
+        entries.append((bytes.fromhex(code.ljust(48, "0")), -freq.get(word, 0), ord(word)))
+    if len(entries) != 20992:
+        raise ValueError("Incomplete stroke table")
+    return b"".join(key + struct.pack("<H", char) for key, _, char in sorted(entries))
 
 
 def prepare_resources(work, contents, *, local=False, imports=(), model=None):
@@ -15,6 +36,7 @@ def prepare_resources(work, contents, *, local=False, imports=(), model=None):
     for name in ("THUOCL", "jieba", "pypinyin", "phrase-pinyin-data"):
         shutil.copyfile(f"Data/{name}-LICENSE", res / f"{name}-LICENSE")
     lexicon.build(res / "words.bin", local, imports)
+    (res / "strokes.qps").write_bytes(stroke_index())
     subprocess.run(["clang", "-Os", "-std=c11", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
                     "-framework", "CoreGraphics", "-framework", "CoreText", "-framework", "ImageIO",
                     "-framework", "Foundation", "Tools/icon.m", "-o", work / "icon"], check=True)

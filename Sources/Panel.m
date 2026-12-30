@@ -68,7 +68,9 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
 
     NSMutableArray<NSString *> *labels = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(0, count)];
     for (NSInteger i = 0; i < count; ++i) {
-        NSString *rawText = session.items[start+i].text ?: @"";
+        Candidate *candidate = session.items[start+i];
+        NSString *rawText = [session respondsToSelector:@selector(displayTextForCandidate:)] ?
+            [session displayTextForCandidate:candidate] : candidate.text ?: @"";
         NSString *label = [rawText rangeOfString:@"\n"].location != NSNotFound
                         ? [rawText stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
                         : rawText;

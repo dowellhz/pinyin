@@ -29,6 +29,7 @@ GRAPH_8M = "dedab22c6469ad631819a8143fd6a2f3c20f7b78d0b61cf43af135b2e595b83d"
 NAMES_8M = "7580321296601c5ac11eefa63fafef1d4b52a6aa08165f2a23ac25b1dba5f5b6"
 VOCAB_8M = "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289"
 PAIRS_8M = "51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"
+STROKES = "5566aec52777f75a269f97d6a4b050a9c0055f1cd6eec6d587d75381894463d3"
 SHORT_WORDS = "796f797bb09e0853712727ad0d4946c9ebd11b5cd97a895ada761c57f7ff0c2f"
 VARIANTS = "2fd040c01e35301a9f6bdefe716a7a2fe23697bc35d0d985aab0a1f21d1001fe"
 
@@ -199,6 +200,10 @@ def verify_bundle(app):
     checked_pairs(smart.parent)
     checked_names(smart.parent)
     checked_short_words(smart.parent)
+    strokes = smart.parent / "strokes.qps"
+    if strokes.exists() or (contents / "Info.plist").exists():
+        if not strokes.is_file() or hashlib.sha256(strokes.read_bytes()).hexdigest() != STROKES:
+            raise ValueError("Missing or invalid Mac stroke index")
     if (contents / "Frameworks/libonnxruntime.dylib").exists():
         raise ValueError("Unexpected inference runtime")
     for source, target in zip(default_files(DEFAULT), default_files(smart)):

@@ -18,6 +18,12 @@
 - (NSString *)editingRow:(NSInteger)index code:(NSString *)code text:(NSString *)text
                 position:(NSInteger)position error:(NSError **)error;
 - (NSString *)removingRow:(NSUInteger)index;
+@property(nonatomic, readonly) NSArray<NSString *> *groups;
+- (NSString *)addingLastRow:(NSString *)contents toGroup:(NSString *)name;
+- (BOOL)enabledGroup:(NSString *)name;
+- (NSString *)groupForRow:(NSUInteger)index;
+- (NSString *)changingGroup:(NSString *)name remove:(BOOL)remove;
+- (NSString *)groupingPreview:(QPImportPreview *)preview name:(NSString *)name;
 - (QPUserEntries *)snapshotForPreview;
 - (QPImportPreview *)previewFile:(NSURL *)file error:(NSError **)error;
 - (NSString *)mergingFile:(NSURL *)file added:(NSUInteger *)added skipped:(NSUInteger *)skipped error:(NSError **)error;

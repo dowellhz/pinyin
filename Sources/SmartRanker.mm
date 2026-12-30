@@ -164,16 +164,17 @@ static NSArray *complete(NSArray<Candidate *> *list, NSUInteger length, NSUInteg
     return a;
 }
 
-static NSUInteger bestIndex(NSArray<NSNumber *> *scores) {
+static NSUInteger bestIndex(NSArray<NSNumber *> *scores, NSUInteger limit = NSUIntegerMax) {
     NSUInteger best=0;
-    for (NSUInteger i=1; i<scores.count; ++i)
+    const NSUInteger count = MIN(scores.count, limit);
+    for (NSUInteger i=1; i<count; ++i)
         if (scores[i].floatValue>scores[best].floatValue) best=i;
     return best;
 }
 
 // Preserve partial selections and later pages when promoting a new reading.
 static NSArray<Candidate *> *placeCandidate(NSArray<Candidate *> *list, NSString *text,
-                                            NSUInteger consumed, NSUInteger target) {
+                                            NSUInteger consumed, NSUInteger target, BOOL composed = NO) {
     if (target>list.count) return list;
     Candidate *winner=nil;
     for (Candidate *item in list) {
@@ -189,6 +190,7 @@ static NSArray<Candidate *> *placeCandidate(NSArray<Candidate *> *list, NSString
         winner=[Candidate new];
         winner.text=text;
         winner.consumed=consumed;
+        winner.composedInitials=composed;
     }
     [ranked insertObject:winner atIndex:target];
     return ranked;
@@ -1612,6 +1614,43 @@ static NSArray<Candidate *> *rerankT9(Engine *engine, LocalRank *model, NSString
 }
 #endif
 
+#if TARGET_OS_OSX && defined(QP_NATIVE_ONLY)
+// Score each half once. Weight the join twice because the dictionaries
+// already rank the halves independently. Only the best new pairs need the LM.
+static void expandInitialPairs(Engine *engine, NSData *pairs, NSString *key,
+                               NSMutableOrderedSet<NSString *> *pool) {
+    NSArray<NSString *> *left = [engine twoCharacterWordsForInitials:[key substringToIndex:2]];
+    NSArray<NSString *> *right = [engine twoCharacterWordsForInitials:[key substringFromIndex:2]];
+    if (!left.count || !right.count) return;
+    qp_readings::Transitions transitions(pairs);
+    struct Tail { unichar first; int cost; };
+    std::vector<Tail> tails;
+    tails.reserve(right.count);
+    for (NSString *word in right) {
+        unichar first = [word characterAtIndex:0];
+        tails.push_back({first, transitions.cost(first, [word characterAtIndex:1])});
+    }
+    struct Join { int cost; NSUInteger left, right; };
+    std::vector<Join> joins;
+    joins.reserve(left.count * right.count);
+    for (NSUInteger i = 0; i < left.count; ++i) {
+        unichar first = [left[i] characterAtIndex:0];
+        unichar last = [left[i] characterAtIndex:1];
+        int head = transitions.cost(0, first) + transitions.cost(first, last);
+        for (NSUInteger j = 0; j < tails.size(); ++j) {
+            int join = transitions.cost(last, tails[j].first);
+            joins.push_back({head + 2 * join + tails[j].cost + 5 * int(i + j), i, j});
+        }
+    }
+    std::stable_sort(joins.begin(), joins.end(), [](const Join &a, const Join &b) { return a.cost < b.cost; });
+    const NSUInteger limit = MIN(pool.count + 8, 40u);
+    for (const Join &join : joins) {
+        if (pool.count >= limit) break;
+        [pool addObject:[left[join.left] stringByAppendingString:right[join.right]]];
+    }
+}
+#endif
+
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
                                     NSString *key, NSArray<Candidate *> *list, BOOL *strongContext
 #ifdef QP_NATIVE_ONLY
@@ -1767,10 +1806,17 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
 #else
     if (!context.length && !sameHead && !pureInitContest) return list;
 #endif
+    // Speculative pairs may compete for alternatives, never change Space.
+    const NSUInteger originalCount = pool.count;
+#if TARGET_OS_OSX && defined(QP_NATIVE_ONLY)
+    if (!context.length && key.length == 4 && (pureInitContest || dictionaryInitials) &&
+        list.firstObject.consumed == 4 && !list.firstObject.corrected && model.pairs)
+        expandInitialPairs(engine, model.pairs, key, pool);
+#endif
     ExtraReading extra;
     NSArray<NSNumber *> *scores=scoreReadings(engine,model,context,key,list.firstObject,pool.array,extra);
     if (scores.count!=pool.count) return list;
-    NSUInteger best=bestIndex(scores);
+    NSUInteger best=bestIndex(scores, originalCount);
     // Only protect a clear choice among comparable whole words. The normal
     // promotion threshold is much lower and still allows frequency to win.
     if (context.length && scores.count>1 && !extra.promote && first.length>=2 && first.length<=6) {
@@ -1806,8 +1852,10 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         [order sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
             return [scores[b.unsignedIntegerValue] compare:scores[a.unsignedIntegerValue]];
         }];
-        for (NSUInteger i = 0; i < MIN(order.count, 4u); ++i)
-            list = placeCandidate(list,pool[order[i].unsignedIntegerValue],key.length,i+start);
+        for (NSUInteger i = 0; i < MIN(order.count, 4u); ++i) {
+            NSUInteger index = order[i].unsignedIntegerValue;
+            list = placeCandidate(list, pool[index], key.length, i + start, index >= originalCount);
+        }
     }
 #endif
     return extra.apply(list,key.length);

@@ -34,6 +34,7 @@ enum {
 @property(nonatomic, readonly) NSInteger pageStart;
 @optional
 #if TARGET_OS_OSX
+- (NSString *)displayTextForCandidate:(Candidate *)item;
 @property(nonatomic, readonly) BOOL vertical;
 @property(nonatomic, readonly) NSInteger candidateCount;
 @property(nonatomic, readonly) NSInteger candidateFontSize;

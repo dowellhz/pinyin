@@ -392,6 +392,31 @@ static void checkSentence(Engine *engine, SmartRanker *smart, NSString *key,
     assert([s.context isEqual:expected]);
 }
 
+static void checkInitialPairs(Engine *engine, SmartRanker *smart) {
+    for (NSString *key in @[@"", @"x", @"x'x", @"xi", @"XX", @"字母", @"x1"])
+        assert(![engine twoCharacterWordsForInitials:key].count);
+    for (NSString *key in @[@"xx", @"jh"]) {
+        NSArray *words = [engine twoCharacterWordsForInitials:key];
+        assert(words.count && words.count <= 16 && [NSSet setWithArray:words].count == words.count);
+        for (NSString *word in words) assert(word.length == 2);
+    }
+    Session *session = [[Session alloc] initWithEngine:engine];
+    session.ranker = smart;
+    session.candidateCount = PageSize;
+    Editor *editor = [Editor new];
+    type(session, editor, @"xxjh");
+    NSArray *texts = [session.items valueForKey:@"text"];
+    assert([texts.firstObject isEqual:@"想想就好"]);
+    assert([NSSet setWithArray:texts].count == texts.count);
+    for (Candidate *item in [engine lookup:@"xxjh"]) assert([texts containsObject:item.text]);
+    NSUInteger index = [texts indexOfObject:@"学习计划"];
+    assert(index > 0 && index < PageSize);
+    Candidate *choice = session.items[index];
+    assert(choice.consumed == 4 && choice.composedInitials);
+    type(session, editor, [@(index + 1) stringValue]);
+    assert([session.commit isEqual:@"学习计划"] && !session.raw.length && !editor.marked);
+}
+
 // Optional local evaluation from a TSV of group, preceding text, input, expected.
 static void compare(Engine *e, SmartRanker *smart, NSString *file) {
     NSString *rows=[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
@@ -452,6 +477,7 @@ int main(int argc, char **argv) {
         dispatch_sync([smart valueForKey:@"queue"],^{});
         checkDeadline(smart,base);
         smart.waitForScores=YES;
+        checkInitialPairs(e,smart);
         checkWorkContexts(e,smart);
         checkSentence(e,smart,@"duchangdouzaiyingye",@"赌场都在营业",@"赌场都在营业");
         checkComposition(e,smart);

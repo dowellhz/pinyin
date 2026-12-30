@@ -116,6 +116,13 @@ int main(int argc, char **argv) {
             type(ctl,editor,@"nihao@\x7f ");
             assert([evaluate(web,script) hasSuffix:@"单独你好"] && !editor.hasMarkedText);
             assert([evaluate(web, @"starts===8 && ends===8") boolValue]);
+            type(ctl,editor,@"an");
+            NSString *candidate = ctl.session.items.firstObject.text;
+            assert(candidate.length && ![candidate isEqual:@"an"]);
+            type(ctl,editor,@" nihao ");
+            assert([evaluate(web,script) hasSuffix:[candidate stringByAppendingString:@"你好"]]);
+            assert(!editor.hasMarkedText && !ctl.session.raw.length);
+            assert([evaluate(web, @"starts===10 && ends===10") boolValue]);
             [ctl deactivateServer:editor];
         }
         // The web process can finish composition before IMK delivers its

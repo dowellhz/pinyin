@@ -55,6 +55,7 @@ static BOOL validShortcut(NSString *code) {
     NSString *_snapshot;
     NSArray<NSString *> *_lines;
     NSArray<NSNumber *> *_indices;
+    NSDictionary<NSString *, NSValue *> *_ranges;
 }
 - (instancetype)initWithFile:(NSURL *)file phrases:(BOOL)phrases engine:(Engine *)engine {
     if ((self = [super init])) {
@@ -145,8 +146,18 @@ static BOOL validShortcut(NSString *code) {
     }
     if (!_phrases && ![Engine validateVocabularyText:contents error:error]) return NO;
     NSMutableArray *rows = [NSMutableArray array], *lines = [NSMutableArray array], *indices = [NSMutableArray array];
+    NSMutableDictionary *ranges = [NSMutableDictionary dictionary];
+    NSString *group = nil;
+    NSUInteger start = 0;
     for (NSString *line in [contents componentsSeparatedByString:@"\n"]) {
         NSString *value = [line stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+        if (!_phrases && ([value hasPrefix:@"#qp-group+ "] || [value hasPrefix:@"#qp-group- "])) {
+            group = [value substringFromIndex:11];
+            start = lines.count;
+        } else if (group && [value isEqual:@"#qp-end"]) {
+            ranges[group] = [NSValue valueWithRange:NSMakeRange(start,lines.count-start+1)];
+            group = nil;
+        }
         if (!value.length || ([value hasPrefix:@"#"] && !(_phrases && [value hasPrefix:@"#qp-json "]))) {
             [lines addObject:line];
             continue;
@@ -170,6 +181,7 @@ static BOOL validShortcut(NSString *code) {
     }
     _snapshot = contents;
     _lines = lines;
+    _ranges = ranges;
     _indices = indices;
     _rows = rows;
     return YES;
@@ -224,7 +236,8 @@ static BOOL validShortcut(NSString *code) {
         NSString *weight = index >= 0 ? _rows[index][2] : @"1000000";
         if (position == 1) {
             weight = @"999999999";
-            slot = _indices.count ? _indices.firstObject.unsignedIntegerValue : slot;
+            NSString *name = index < 0 ? nil : [self groupForRow:index];
+            slot = name ? [_ranges[name] rangeValue].location + 1 : 0;
         } else if (oldLine >= 0) slot = oldLine;
         line = [NSString stringWithFormat:@"%@\t%@\t%@",text,code,weight];
     }
@@ -426,11 +439,53 @@ static NSArray<NSString *> *csvFields(NSString *row) {
     return [lines componentsJoinedByString:@"\n"];
 }
 
+- (NSArray<NSString *> *)groups {
+    return [_ranges.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+}
+- (NSString *)groupForRow:(NSUInteger)index {
+    if (index >= _indices.count) return nil;
+    for (NSString *key in _ranges)
+        if (NSLocationInRange(_indices[index].unsignedIntegerValue, _ranges[key].rangeValue)) return key;
+    return nil;
+}
+- (NSString *)addingLastRow:(NSString *)contents toGroup:(NSString *)name {
+    if (!_ranges[name]) return nil;
+    NSMutableArray<NSString *> *lines = [[contents componentsSeparatedByString:@"\n"] mutableCopy];
+    if (lines.count != _lines.count+1) return nil;
+    NSUInteger i = lines.count - (lines.lastObject.length ? 1 : 2);
+    NSString *line = lines[i];
+    [lines removeObjectAtIndex:i];
+    [lines insertObject:line atIndex:NSMaxRange(_ranges[name].rangeValue)-1];
+    return [lines componentsJoinedByString:@"\n"];
+}
+- (BOOL)enabledGroup:(NSString *)name {
+    return _ranges[name] && [_lines[_ranges[name].rangeValue.location] hasPrefix:@"#qp-group+ "];
+}
+- (NSString *)changingGroup:(NSString *)name remove:(BOOL)remove {
+    if (!_ranges[name]) return nil;
+    NSRange range = _ranges[name].rangeValue;
+    NSMutableArray *lines = _lines.mutableCopy;
+    if (remove) [lines removeObjectsInRange:range];
+    else lines[range.location] = [([self enabledGroup:name] ? @"#qp-group- " : @"#qp-group+ ") stringByAppendingString:name];
+    return [lines componentsJoinedByString:@"\n"];
+}
+- (NSString *)groupingPreview:(QPImportPreview *)preview name:(NSString *)name {
+    if (_phrases || !preview.added || !name.length || name.length>32 || _ranges[name] ||
+        [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+        [name rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) return nil;
+    NSMutableArray *lines = [[preview.contents componentsSeparatedByString:@"\n"] mutableCopy];
+    if (lines.count < preview.added) return nil;
+    [lines insertObject:[@"#qp-group+ " stringByAppendingString:name] atIndex:lines.count-preview.added];
+    [lines addObject:@"#qp-end"];
+    return [lines componentsJoinedByString:@"\n"];
+}
+
 - (QPUserEntries *)snapshotForPreview {
     // The preview only uses the engine's immutable syllable and character indexes.
     QPUserEntries *copy = [[QPUserEntries alloc] initWithFile:_file phrases:_phrases engine:_engine];
     copy->_snapshot = _snapshot;
     copy->_lines = _lines;
+    copy->_ranges = _ranges;
     copy->_rows = _rows;
     copy->_indices = _indices;
     return copy;
@@ -486,6 +541,7 @@ static NSArray<NSString *> *csvFields(NSString *row) {
         ![contents writeToURL:_file atomically:YES encoding:NSUTF8StringEncoding error:error]) return NO;
     _snapshot = contents;
     _lines = next->_lines;
+    _ranges = next->_ranges;
     _indices = next->_indices;
     _rows = next.rows;
     return YES;
