@@ -1,0 +1,108 @@
+phase,kind,label,step,budget,exact_int8_rt,q0,qe,suffix_bos_qe,objective
+train_qpcaus10,trial,QPCAUS10 Warmstart gate_transfer=0.00,,,0.662352,,0.662883,,
+train_qpcaus10,trial,QPCAUS10 Warmstart gate_transfer=0.15,,,0.662344,,0.662909,,
+train_qpcaus10,trial,QPCAUS10 Warmstart gate_transfer=0.30,,,0.662371,,0.662925,,
+train_qpcaus10,trial,QPCAUS10 Warmstart gate_transfer=0.45,,,0.662384,,0.662935,,
+train_qpcaus10,step,QPCAUS10 StageA 150/900,150,900,0.662277,0.659786,0.662824,,
+train_qpcaus10,step,QPCAUS10 StageA 300/900,300,900,0.662300,0.659824,0.662844,,
+train_qpcaus10,step,QPCAUS10 StageA 450/900,450,900,0.662208,0.659673,0.662764,,
+train_qpcaus10,step,QPCAUS10 StageA 600/900,600,900,0.662143,0.659584,0.662705,,
+train_qpcaus10,step,QPCAUS10 StageA 750/900,750,900,0.662148,0.659600,0.662707,,
+train_qpcaus10,step,QPCAUS10 StageA 900/900,900,900,0.662174,0.659748,0.662707,,
+train_qpcaus10,trial,QPCAUS10 Greedy Soup +1 (cand=0.662300),,,0.662334,,,,
+train_qpcaus10,trial,QPCAUS10 Greedy Soup +2 (cand=0.662277),,,0.662388,,,,
+train_qpcaus10,trial,QPCAUS10 Greedy Soup +3 (cand=0.662208),,,0.662287,,,,
+train_qpcaus10,trial,QPCAUS10 Greedy Soup +4 (cand=0.662174),,,0.662247,,,,
+train_qpcaus10,trial,QPCAUS10 Greedy Soup +5 (cand=0.662148),,,0.662280,,,,
+train_qpcaus10,step,QPCAUS10 Locked-INT8 120/480,120,480,0.662238,0.659668,0.662803,,
+train_qpcaus10,step,QPCAUS10 Locked-INT8 240/480,240,480,0.662172,0.659754,0.662702,,
+train_qpcaus10,step,QPCAUS10 Locked-INT8 360/480,360,480,0.662235,0.659768,0.662776,,
+train_qpcaus10,step,QPCAUS10 Locked-INT8 480/480,480,480,0.662211,0.659588,0.662786,,
+train_qpcaus10,trial,QPCAUS10 Locked-INT8 SWA,,,0.662203,,,,
+train_qpcaus10,selected,QPCAUS10 FINAL SUMMARY,,,0.662388,0.659712,0.662976,,
+distill_super16,step,Super16->8M KD 125/750,125,750,0.662310,0.659844,0.662851,,
+distill_super16,step,Super16->8M KD 250/750,250,750,0.662267,0.659875,0.662792,,
+distill_super16,step,Super16->8M KD 375/750,375,750,0.662261,0.659778,0.662807,,
+distill_super16,step,Super16->8M KD 500/750,500,750,0.662244,0.659865,0.662766,,
+distill_super16,step,Super16->8M KD 625/750,625,750,0.662215,0.659881,0.662728,,
+distill_super16,step,Super16->8M KD 750/750,750,750,0.662193,0.659853,0.662707,,
+distill_super16,trial,SuperKD Greedy Soup +1 (cand=0.662310),,,0.662356,,,,
+distill_super16,trial,SuperKD Greedy Soup +2 (cand=0.662267),,,0.662311,,,,
+distill_super16,trial,SuperKD Greedy Soup +3 (cand=0.662261),,,0.662316,,,,
+distill_super16,trial,SuperKD Greedy Soup +4 (cand=0.662244),,,0.662273,,,,
+distill_super16,trial,SuperKD Greedy Soup +5 (cand=0.662215),,,0.662308,,,,
+distill_super16,trial,SuperKD Greedy Soup +6 (cand=0.662193),,,0.662293,,,,
+distill_super16,selected,SUPER-16M DISTILLATION SUMMARY,,,0.662388,0.659712,0.662976,,
+pure_kd16,init,PureKD Init QPCAUS10,,,0.662388,0.659712,0.662976,,
+pure_kd16,step,Pure16->8M KD 90/450,90,450,0.662370,0.659782,0.662937,,
+pure_kd16,step,Pure16->8M KD 180/450,180,450,0.662315,0.659747,0.662878,,
+pure_kd16,step,Pure16->8M KD 270/450,270,450,0.662325,0.659804,0.662878,,
+pure_kd16,step,Pure16->8M KD 360/450,360,450,0.662337,0.659869,0.662878,,
+pure_kd16,step,Pure16->8M KD 450/450,450,450,0.662299,0.659734,0.662862,,
+pure_kd16,trial,Interp kd_top w=0.15,,,0.662397,0.659892,0.662947,,
+pure_kd16,trial,Interp kd_top w=0.28,,,0.662373,0.659781,0.662942,,
+pure_kd16,trial,Interp kd_top w=0.42,,,0.662395,0.659824,0.662959,,
+pure_kd16,trial,Interp kd_top w=0.60,,,0.662350,0.659749,0.662921,,
+pure_kd16,trial,Interp kd_top w=0.80,,,0.662388,0.659957,0.662921,,
+pure_kd16,trial,Interp kd_top w=1.00,,,0.662370,0.659782,0.662937,,
+pure_kd16,trial,Interp kd_swa w=0.15,,,0.662382,0.659828,0.662942,,
+pure_kd16,trial,Interp kd_swa w=0.28,,,0.662383,0.659856,0.662937,,
+pure_kd16,trial,Interp kd_swa w=0.42,,,0.662389,0.659890,0.662937,,
+pure_kd16,trial,Interp kd_swa w=0.60,,,0.662339,0.659806,0.662895,,
+pure_kd16,trial,Interp kd_swa w=0.80,,,0.662320,0.659700,0.662895,,
+pure_kd16,trial,Interp kd_swa w=1.00,,,0.662303,0.659759,0.662862,,
+pure_kd16,selected,PURE 16M KD FINAL,,,0.662397,0.659892,0.662947,,
+deep_kd16,init,DeepKD Init QPCAUS10,,,0.662397,0.659892,0.662947,,
+deep_kd16,step,DeepKD 200/2000,200,2000,0.662333,0.659868,0.662874,,
+deep_kd16,step,DeepKD 400/2000,400,2000,0.662322,0.659856,0.662863,,
+deep_kd16,step,DeepKD 600/2000,600,2000,0.662263,0.659900,0.662782,,
+deep_kd16,step,DeepKD 800/2000,800,2000,0.662192,0.659710,0.662737,,
+deep_kd16,step,DeepKD 1000/2000,1000,2000,0.662242,0.659565,0.662830,,
+deep_kd16,step,DeepKD 1200/2000,1200,2000,0.662288,0.659598,0.662879,,
+deep_kd16,step,DeepKD 1400/2000,1400,2000,0.662242,0.659598,0.662823,,
+deep_kd16,step,DeepKD 1600/2000,1600,2000,0.662245,0.659711,0.662801,,
+deep_kd16,step,DeepKD 1800/2000,1800,2000,0.662216,0.659572,0.662796,,
+deep_kd16,step,DeepKD 2000/2000,2000,2000,0.662224,0.659593,0.662801,,
+deep_kd16,trial,Greedy Soup +1,,,0.662342,,,,
+deep_kd16,trial,Greedy Soup +2,,,0.662327,,,,
+deep_kd16,trial,Greedy Soup +3,,,0.662318,,,,
+deep_kd16,trial,Greedy Soup +4,,,0.662324,,,,
+deep_kd16,trial,Greedy Soup +5,,,0.662308,,,,
+deep_kd16,trial,Interp top1 w=0.15,,,0.662392,0.659887,0.662942,,
+deep_kd16,trial,Interp top1 w=0.25,,,0.662397,0.659892,0.662947,,
+deep_kd16,trial,Interp top1 w=0.38,,,0.662397,0.659892,0.662947,,
+deep_kd16,trial,Interp top1 w=0.52,,,0.662396,0.659887,0.662947,,
+deep_kd16,trial,Interp top1 w=0.68,,,0.662397,0.659892,0.662947,,
+deep_kd16,trial,Interp top1 w=0.85,,,0.662396,0.659882,0.662947,,
+deep_kd16,trial,Interp greedy_soup w=0.15,,,0.662392,0.659887,0.662942,,
+deep_kd16,trial,Interp greedy_soup w=0.25,,,0.662397,0.659892,0.662947,,
+deep_kd16,trial,Interp greedy_soup w=0.38,,,0.662397,0.659892,0.662947,,
+deep_kd16,trial,Interp greedy_soup w=0.52,,,0.662396,0.659887,0.662947,,
+deep_kd16,trial,Interp greedy_soup w=0.68,,,0.662397,0.659892,0.662947,,
+deep_kd16,trial,Interp greedy_soup w=0.85,,,0.662396,0.659882,0.662947,,
+deep_kd16,selected,DEEP 16M->8M KD FINAL,,,0.662397,0.659892,0.662947,,
+root_suffix_kd,init,RootSuffix Init,,,0.662397,0.659892,0.662947,0.838443,
+root_suffix_kd,step,RootSuffix 200/1600,200,1600,0.662240,,0.662749,0.838099,-0.000300
+root_suffix_kd,step,RootSuffix 400/1600,400,1600,0.662113,,0.662666,0.838443,-0.001356
+root_suffix_kd,step,RootSuffix 600/1600,600,1600,0.662171,,0.662738,0.839476,-0.000576
+root_suffix_kd,step,RootSuffix 800/1600,800,1600,0.662194,,0.662773,0.840165,-0.000201
+root_suffix_kd,step,RootSuffix 1000/1600,1000,1600,0.662120,,0.662704,0.839821,-0.000950
+root_suffix_kd,step,RootSuffix 1200/1600,1200,1600,0.662011,,0.662591,0.840510,-0.001763
+root_suffix_kd,step,RootSuffix 1400/1600,1400,1600,0.662018,,0.662575,0.841199,-0.001528
+root_suffix_kd,step,RootSuffix 1600/1600,1600,1600,0.662070,,0.662632,0.841199,-0.001061
+root_suffix_kd,trial,Greedy Soup +1,,,0.662283,,,0.838099,-0.000201
+root_suffix_kd,trial,Greedy Soup +2,,,0.662334,,,0.839132,0.000109
+root_suffix_kd,trial,Greedy Soup +3,,,0.662183,,,0.838099,-0.000815
+root_suffix_kd,trial,Greedy Soup +4,,,0.662214,,,0.838099,-0.000540
+root_suffix_kd,trial,Greedy Soup +5,,,0.662248,,,0.838443,-0.000150
+root_suffix_kd,trial,Interp top1 w=0.25,,,0.662397,,,0.838443,0.000000
+root_suffix_kd,trial,Interp top1 w=0.40,,,0.662396,,,0.838443,-0.000001
+root_suffix_kd,trial,Interp top1 w=0.55,,,0.662397,,,0.838443,0.000000
+root_suffix_kd,trial,Interp top1 w=0.70,,,0.662397,,,0.838443,0.000000
+root_suffix_kd,trial,Interp top1 w=0.85,,,0.662396,,,0.838443,-0.000002
+root_suffix_kd,trial,Interp greedy_soup w=0.25,,,0.662368,,,0.838787,0.000057
+root_suffix_kd,trial,Interp greedy_soup w=0.40,,,0.662373,,,0.838787,0.000062
+root_suffix_kd,trial,Interp greedy_soup w=0.55,,,0.662347,,,0.838443,-0.000051
+root_suffix_kd,trial,Interp greedy_soup w=0.70,,,0.662316,,,0.838787,0.000005
+root_suffix_kd,trial,Interp greedy_soup w=0.85,,,0.662309,,,0.838787,-0.000003
+root_suffix_kd,selected,ROOT SUFFIX 16M->8M KD FINAL,,,0.662334,0.659819,0.662886,0.839132,

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="480" viewBox="0 0 1024 480" role="img">
+<title>八层 8M 模型  ·  后半句蒸馏的取舍</title>
+<rect width="1024" height="480" fill="white"/>
+<text x="44" y="53" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#192e43" font-size="27" font-weight="650" text-anchor="start">八层 8M 模型  ·  后半句蒸馏的取舍</text>
+<text x="44" y="85" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="16" font-weight="400" text-anchor="start">横轴为训练步数，纵轴为百分比。实线表示每 200 步的实测值，虚线表示经过权重组合与筛选的最终值。</text>
+<text x="47" y="137" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#006d72" font-size="18" font-weight="600" text-anchor="start">通用 INT8 综合分   /   越高越好</text>
+<path d="M90 357.0h380" stroke="#d9e2e9"/>
+<text x="82" y="362.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">66.190</text>
+<path d="M90 312.0h380" stroke="#d9e2e9"/>
+<text x="82" y="317.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">66.205</text>
+<path d="M90 267.0h380" stroke="#d9e2e9"/>
+<text x="82" y="272.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">66.220</text>
+<path d="M90 222.0h380" stroke="#d9e2e9"/>
+<text x="82" y="227.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">66.235</text>
+<path d="M90 177.0h380" stroke="#d9e2e9"/>
+<text x="82" y="182.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">66.250</text>
+<text x="90.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">0</text>
+<text x="185.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">400</text>
+<text x="280.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">800</text>
+<text x="375.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">1200</text>
+<text x="470.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">1600</text>
+<polyline points="90.0,207.9 137.5,255.0 185.0,293.1 232.5,275.7 280.0,268.8 327.5,291.0 375.0,323.7 422.5,321.6 470.0,306.0" fill="none" stroke="#006d72" stroke-width="2.2" stroke-linejoin="round"/>
+<circle cx="90.0" cy="207.9" r="4" stroke="#006d72" stroke-width="2.5" fill="white"/>
+<circle cx="137.5" cy="255.0" r="4" stroke="#006d72" stroke-width="2.5" fill="white"/>
+<circle cx="185.0" cy="293.1" r="4" stroke="#006d72" stroke-width="2.5" fill="white"/>
+<circle cx="232.5" cy="275.7" r="4" stroke="#006d72" stroke-width="2.5" fill="white"/>
+<circle cx="280.0" cy="268.8" r="4" stroke="#006d72" stroke-width="2.5" fill="white"/>
+<circle cx="327.5" cy="291.0" r="4" stroke="#006d72" stroke-width="2.5" fill="white"/>
+<circle cx="375.0" cy="323.7" r="4" stroke="#006d72" stroke-width="2.5" fill="white"/>
+<circle cx="422.5" cy="321.6" r="4" stroke="#006d72" stroke-width="2.5" fill="white"/>
+<circle cx="470.0" cy="306.0" r="4" stroke="#006d72" stroke-width="2.5" fill="white"/>
+<path d="M90 226.8h380" stroke="#344860" stroke-width="1.8" stroke-dasharray="6 5"/>
+<text x="90" y="413" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#344860" font-size="15" font-weight="600" text-anchor="start">最终选定值  66.2334%</text>
+<text x="527" y="137" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#b54814" font-size="18" font-weight="600" text-anchor="start">无上文后半句首选率   /   2,903 组</text>
+<path d="M570 357.0h380" stroke="#d9e2e9"/>
+<text x="562" y="362.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">83.75</text>
+<path d="M570 312.0h380" stroke="#d9e2e9"/>
+<text x="562" y="317.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">83.85</text>
+<path d="M570 267.0h380" stroke="#d9e2e9"/>
+<text x="562" y="272.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">83.95</text>
+<path d="M570 222.0h380" stroke="#d9e2e9"/>
+<text x="562" y="227.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">84.05</text>
+<path d="M570 177.0h380" stroke="#d9e2e9"/>
+<text x="562" y="182.0" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="end">84.15</text>
+<text x="570.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">0</text>
+<text x="665.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">400</text>
+<text x="760.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">800</text>
+<text x="855.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">1200</text>
+<text x="950.0" y="383" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="14" font-weight="400" text-anchor="middle">1600</text>
+<polyline points="570.0,314.56 617.5,330.05 665.0,314.56 712.5,268.08 760.0,237.07 807.5,252.56 855.0,221.55 902.5,190.55 950.0,190.55" fill="none" stroke="#b54814" stroke-width="2.2" stroke-linejoin="round"/>
+<circle cx="570.0" cy="314.56" r="4" stroke="#b54814" stroke-width="2.5" fill="white"/>
+<circle cx="617.5" cy="330.05" r="4" stroke="#b54814" stroke-width="2.5" fill="white"/>
+<circle cx="665.0" cy="314.56" r="4" stroke="#b54814" stroke-width="2.5" fill="white"/>
+<circle cx="712.5" cy="268.08" r="4" stroke="#b54814" stroke-width="2.5" fill="white"/>
+<circle cx="760.0" cy="237.07" r="4" stroke="#b54814" stroke-width="2.5" fill="white"/>
+<circle cx="807.5" cy="252.56" r="4" stroke="#b54814" stroke-width="2.5" fill="white"/>
+<circle cx="855.0" cy="221.55" r="4" stroke="#b54814" stroke-width="2.5" fill="white"/>
+<circle cx="902.5" cy="190.55" r="4" stroke="#b54814" stroke-width="2.5" fill="white"/>
+<circle cx="950.0" cy="190.55" r="4" stroke="#b54814" stroke-width="2.5" fill="white"/>
+<path d="M570 283.56h380" stroke="#344860" stroke-width="1.8" stroke-dasharray="6 5"/>
+<text x="570" y="413" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#344860" font-size="15" font-weight="600" text-anchor="start">最终选定值  83.9132%</text>
+<text x="44" y="456" font-family="Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif" fill="#43576b" font-size="15" font-weight="400" text-anchor="start">两项指标都用于选择权重。纵轴已局部放大，两个面板刻度不同。此处展示开发集排序表现，不代表真实输入准确率。</text>
+</svg>
