@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="632" viewBox="0 0 1024 632" role="img"><title>字在 · L8_d256_H8x2 训练与验证交叉熵</title><rect width="1024" height="632" fill="#ffffff"/>
+<text x="48" y="45" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="600" font-size="16" fill="#006D72" text-anchor="start">字在输入法    /    架构对照实验</text>
+<text x="48" y="91" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="650" font-size="32" fill="#192E43" text-anchor="start">训练与验证交叉熵</text>
+<text x="976" y="46" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="500" font-size="16" fill="#192E43" text-anchor="end">L8_d256_H8x2</text>
+<text x="976" y="85" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="end">7,914,240 个参数   ·   7 个记录点</text>
+<text x="48" y="145" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="start">交叉熵  ·  nats / 字    ↓ 越低越好</text>
+<line x1="555" x2="593" y1="139" y2="139" stroke="#006D72" stroke-width="3"/>
+<circle cx="574" cy="139" r="5.4" stroke="#006D72" stroke-width="3" fill="white"><title>训练集  ·  区间均值</title></circle>
+<text x="604" y="145" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="500" font-size="16" fill="#192E43" text-anchor="start">训练集  ·  区间均值</text>
+<line x1="785" x2="823" y1="139" y2="139" stroke="#B54814" stroke-width="3"/>
+<rect x="799.00" y="134.00" width="10" height="10" stroke="#B54814" stroke-width="3" fill="white"><title>验证集  ·  检查点</title></rect>
+<text x="834" y="145" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="500" font-size="16" fill="#192E43" text-anchor="start">验证集  ·  检查点</text>
+<line x1="91" x2="868" y1="180.0" y2="180.0" stroke="#E2E9ED" stroke-width="1"/>
+<text x="73" y="186.0" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="end">5.6</text>
+<line x1="91" x2="868" y1="240.0" y2="240.0" stroke="#E2E9ED" stroke-width="1"/>
+<text x="73" y="246.0" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="end">5.2</text>
+<line x1="91" x2="868" y1="300.0" y2="300.0" stroke="#E2E9ED" stroke-width="1"/>
+<text x="73" y="306.0" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="end">4.8</text>
+<line x1="91" x2="868" y1="360.0" y2="360.0" stroke="#E2E9ED" stroke-width="1"/>
+<text x="73" y="366.0" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="end">4.4</text>
+<line x1="91" x2="868" y1="420.0" y2="420.0" stroke="#E2E9ED" stroke-width="1"/>
+<text x="73" y="426.0" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="end">4.0</text>
+<line x1="91" x2="868" y1="480.0" y2="480.0" stroke="#E2E9ED" stroke-width="1"/>
+<text x="73" y="486.0" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="end">3.6</text>
+<line x1="140.22" x2="140.22" y1="480" y2="487" stroke="#92A2AE" stroke-width="1"/>
+<text x="140.22" y="510" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="middle">15</text>
+<line x1="188.45" x2="188.45" y1="480" y2="487" stroke="#92A2AE" stroke-width="1"/>
+<text x="188.45" y="510" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="middle">30</text>
+<line x1="284.9" x2="284.9" y1="480" y2="487" stroke="#92A2AE" stroke-width="1"/>
+<text x="284.9" y="510" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="middle">60</text>
+<line x1="413.5" x2="413.5" y1="480" y2="487" stroke="#92A2AE" stroke-width="1"/>
+<text x="413.5" y="510" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="middle">100</text>
+<line x1="574.25" x2="574.25" y1="480" y2="487" stroke="#92A2AE" stroke-width="1"/>
+<text x="574.25" y="510" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="middle">150</text>
+<line x1="735.0" x2="735.0" y1="480" y2="487" stroke="#92A2AE" stroke-width="1"/>
+<text x="735.0" y="510" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="middle">200</text>
+<line x1="863.6" x2="863.6" y1="480" y2="487" stroke="#92A2AE" stroke-width="1"/>
+<text x="863.6" y="510" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="middle">240</text>
+<text x="482" y="546" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="500" font-size="16" fill="#192E43" text-anchor="middle">累计训练量（百万 token）</text>
+<polyline points="140.22,221.52 188.45,353.43 284.9,387.39 413.5,408.7 574.25,424.95 735.0,436.21 863.6,443.8" fill="none" stroke="#006D72" stroke-linejoin="round" stroke-width="3.5"/>
+<circle cx="140.22" cy="221.52" r="5.4" stroke="#006D72" stroke-width="3" fill="white"><title>15M · train_ce = 5.3232</title></circle>
+<circle cx="188.45" cy="353.43" r="5.4" stroke="#006D72" stroke-width="3" fill="white"><title>30M · train_ce = 4.4438</title></circle>
+<circle cx="284.9" cy="387.39" r="5.4" stroke="#006D72" stroke-width="3" fill="white"><title>60M · train_ce = 4.2174</title></circle>
+<circle cx="413.5" cy="408.7" r="5.4" stroke="#006D72" stroke-width="3" fill="white"><title>100M · train_ce = 4.0753</title></circle>
+<circle cx="574.25" cy="424.95" r="5.4" stroke="#006D72" stroke-width="3" fill="white"><title>150M · train_ce = 3.9670</title></circle>
+<circle cx="735.0" cy="436.21" r="5.4" stroke="#006D72" stroke-width="3" fill="white"><title>200M · train_ce = 3.8919</title></circle>
+<circle cx="863.6" cy="443.8" r="5.4" stroke="#006D72" stroke-width="3" fill="white"><title>240M · train_ce = 3.8413</title></circle>
+<text x="154" y="211.52" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="600" font-size="16" fill="#006D72" text-anchor="start">5.3232</text>
+<text x="884" y="449.8" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="600" font-size="18" fill="#006D72" text-anchor="start">3.8413</text>
+<polyline points="140.22,315.22 188.45,360.75 284.9,380.14 413.5,390.55 574.25,410.44 735.0,418.69 863.6,421.05" fill="none" stroke="#B54814" stroke-linejoin="round" stroke-width="3.5"/>
+<rect x="135.22" y="310.22" width="10" height="10" stroke="#B54814" stroke-width="3" fill="white"><title>15M · val_ce = 4.6985</title></rect>
+<rect x="183.45" y="355.75" width="10" height="10" stroke="#B54814" stroke-width="3" fill="white"><title>30M · val_ce = 4.3950</title></rect>
+<rect x="279.90" y="375.14" width="10" height="10" stroke="#B54814" stroke-width="3" fill="white"><title>60M · val_ce = 4.2657</title></rect>
+<rect x="408.50" y="385.55" width="10" height="10" stroke="#B54814" stroke-width="3" fill="white"><title>100M · val_ce = 4.1963</title></rect>
+<rect x="569.25" y="405.44" width="10" height="10" stroke="#B54814" stroke-width="3" fill="white"><title>150M · val_ce = 4.0637</title></rect>
+<rect x="730.00" y="413.69" width="10" height="10" stroke="#B54814" stroke-width="3" fill="white"><title>200M · val_ce = 4.0087</title></rect>
+<rect x="858.60" y="416.05" width="10" height="10" stroke="#B54814" stroke-width="3" fill="white"><title>240M · val_ce = 3.9930</title></rect>
+<text x="129" y="344.22" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="600" font-size="16" fill="#B54814" text-anchor="end">4.6985</text>
+<text x="884" y="427.05" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="600" font-size="18" fill="#B54814" text-anchor="start">3.9930</text>
+<line x1="48" x2="976" y1="570" y2="570" stroke="#E2E9ED" stroke-width="1"/>
+<text x="48" y="605" font-family="Helvetica Neue, PingFang SC, Microsoft Yahei, sans-serif" font-weight="400" font-size="16" fill="#51687A" text-anchor="start">圆点与方块表示实测值，连线仅辅助阅读。该实验未记录发布版 QPCAUS10 的最终蒸馏过程。</text>
+</svg>
