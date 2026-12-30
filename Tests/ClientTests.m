@@ -781,6 +781,57 @@ static void checkController(Engine *engine) {
     QPTestSecureInputHook = readSimulatedSecureInput;
     simulatedSecureInput = NO;
 
+    {
+        Document *doc = [Document new];
+        doc.text = @"";
+        InputModes *modes = [[InputModes alloc] initWithDefaults:nil];
+        [modes enter:@"example.editor"];
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                                                                                 ranker:(SmartRanker *)[StubRanker new]
+                                                                               learning:[[LearnedWords alloc] initWithPath:@":memory:"]
+                                                                                  modes:modes
+                                                                                 client:(id<IMKTextInput>)doc];
+        [ctl activateServer:doc];
+        NSMenu *rules = [[ctl menu] itemWithTitle:@"当前应用 · example.editor"].submenu;
+        NSMenuItem *marks = [rules itemWithTitle:@"英文标点 ,.!?"];
+        NSMenuItem *english = [rules itemWithTitle:@"进入时用英文"];
+        assert(marks.target == ctl && english.target == ctl);
+        void (*apply)(id, SEL, id) = (void (*)(id, SEL, id))[ctl methodForSelector:marks.action];
+        apply(ctl, marks.action, @{(NSString *)kIMKCommandMenuItemName:marks});
+        assert(modes.usesEnglishPunctuation);
+        controllerType(ctl, doc, @"nihao!");
+        assert([doc.text isEqual:@"你好!"] && !doc.marked.length && doc.insertCalls == 1);
+        controllerType(ctl, doc, @"shi.");
+        assert(ctl.session.selection == PageSize && doc.insertCalls == 1);
+        void (^oldPageClick)(NSInteger) = ctl.candidateClickHandler;
+        assert(oldPageClick);
+        controllerType(ctl, doc, @",");
+        oldPageClick(0);
+        assert(!ctl.session.selection && [ctl.session.raw isEqual:@"shi"] && doc.insertCalls == 1);
+        assert([ctl handleEvent:keyDownEvent(kVK_Escape, @"", 0, 2.0) client:doc]);
+        apply(ctl, english.action, english);
+        assert(modes.useEnglish);
+        NSString *literal = @"v1.0 user@example.org https://example.org/a?q=2";
+        controllerType(ctl, doc, literal);
+        assert([doc.text hasSuffix:literal] && !doc.marked.length);
+        doc.text = @"";
+        [modes enter:@"example.other"];
+        apply(ctl, english.action, english);
+        assert(!modes.useEnglish && !modes.usesEnglishPunctuation);
+
+        // A chord handed to the host during focus loss must not become a Shift tap.
+        assert(![ctl handleEvent:flagsEvent(kVK_Shift, NSEventModifierFlagShift, 2.1) client:doc]);
+        [ctl setSimulatedFocusedClient:nil];
+        assert(![ctl handleEvent:keyDownEvent(kVK_ANSI_A, @"A", NSEventModifierFlagShift, 2.2) client:doc]);
+        [ctl setSimulatedFocusedClient:(id<IMKTextInput>)doc];
+        assert(![ctl handleEvent:flagsEvent(kVK_Shift, 0, 2.3) client:doc]);
+        assert(!modes.useEnglish);
+        controllerType(ctl, doc, @"nihao ");
+        assert([doc.text isEqual:@"你好"] && !doc.marked.length);
+        controllerType(ctl, doc, @"3.14 09:30");
+        assert([doc.text isEqual:@"你好3.14 09:30"]);
+    }
+
     // Navigation changes the panel only. Switching the preset must reach the same controller.
     {
         Document *doc = [Document new];

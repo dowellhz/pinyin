@@ -88,6 +88,65 @@ static void checkModes(void) {
     assert(![again shouldRestore:@"com.apple.Terminal" current:@"com.apple.keylayout.ABC" secure:NO]);
     [prefs removePersistentDomainForName:name];
 }
+static void checkApplicationRules(void) {
+    NSString *name = NSUUID.UUID.UUIDString;
+    NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:name];
+    InputModes *m = [[InputModes alloc] initWithDefaults:prefs];
+    NSString *term = @"com.apple.Terminal", *chat = @"example.chat";
+    [m enter:term];
+    assert(m.showStatus && !m.useEnglish && !m.usesEnglishPunctuation);
+    m.showStatus = NO;
+    m.englishPunctuation = YES;
+    m.appLanguage = QPLanguageEnglish;
+    assert(m.useEnglish && [m.statusText isEqual:@"英文直输"]);
+    m.useEnglish = NO;
+    [m enter:term];
+    assert(!m.useEnglish && m.usesEnglishPunctuation);
+    [m enter:chat];
+    assert(!m.useEnglish && m.appLanguage == QPLanguageInherit);
+    m.appPunctuation = QPPunctuationChinese;
+    assert(!m.usesEnglishPunctuation && [m.statusText isEqual:@"中文输入 · 中文标点"]);
+    m.useEnglish = YES;
+    [m enter:term];
+    assert(m.useEnglish && m.usesEnglishPunctuation);
+    m.useEnglish = NO;
+    m.appLanguage = QPLanguageRemember;
+    assert(m.hasRememberedLanguages);
+    [m enter:chat];
+    assert(m.useEnglish && !m.usesEnglishPunctuation);
+    m.appLanguage = QPLanguageChinese;
+    m.useEnglish = YES;
+    [m enter:term];
+    assert(!m.useEnglish && !m.remember);
+    assert(![m shouldRestore:term current:@"com.apple.keylayout.ABC" secure:YES]);
+    [m enter:chat];
+    assert(!m.useEnglish);
+    m.englishPunctuation = NO;
+    m.appPunctuation = QPPunctuationEnglish;
+    m = [[InputModes alloc] initWithDefaults:prefs];
+    [m enter:chat];
+    assert(!m.showStatus && m.appLanguage == QPLanguageChinese && m.usesEnglishPunctuation);
+    [m enter:term];
+    assert(m.appLanguage == QPLanguageRemember && !m.useEnglish && !m.usesEnglishPunctuation);
+    m.appLanguage = QPLanguageEnglish;
+    m.useEnglish = NO;
+    assert(![m shouldRestore:term current:@"com.apple.keylayout.ABC" secure:NO]);
+    [m enter:nil];
+    assert(!m.application.length && m.appLanguage == QPLanguageInherit);
+    m.appLanguage = QPLanguageChinese;
+    [m enter:term];
+    assert(m.useEnglish);
+    m.appLanguage = QPLanguageInherit;
+    [m enter:chat];
+    m.appLanguage = QPLanguageInherit;
+    m.appPunctuation = QPPunctuationInherit;
+    assert(!m.usesEnglishPunctuation && ![prefs dictionaryForKey:@"ApplicationLanguages"].count);
+    assert(![prefs dictionaryForKey:@"ApplicationPunctuation"].count);
+    [m forget];
+    assert(!m.hasRememberedLanguages);
+    [prefs removePersistentDomainForName:name];
+}
+
 @interface LimitedEngine : Engine
 @property(nonatomic) NSUInteger limit;
 @end
@@ -255,6 +314,7 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         assert(argc==2);
         checkModes();
+        checkApplicationRules();
         checkPaging(@(argv[1]));
         Engine *e=[[Engine alloc] initWithPath:@(argv[1])];
         assert(e);
@@ -307,6 +367,17 @@ int main(int argc, const char **argv) {
         assert(s.commit.length==10);
         type(s,@";;");
         assert([s.commit isEqual:@"；"]);
+        s.englishPunctuation = YES;
+        type(s,@";;");
+        assert([s.commit isEqual:@";"]);
+        type(s,@";rq1");
+        assert(s.commit.length == 10);
+        type(s,@"xi'an!");
+        assert([s.commit isEqual:@"西安!"]);
+        for (NSString *mark in @[@".", @":", @"!", @"?", @",", @"/", @"@"]) {
+            assert(![s key:0 characters:mark flags:0] && !s.raw.length);
+        }
+        s.englishPunctuation = NO;
         type(s,@";xmzhangxiaoming");
         assert([s.items.firstObject.text isEqual:@"张"]);
         type(s,@"1");

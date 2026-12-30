@@ -16,7 +16,14 @@ build/install-tests build/安装字在.app/Contents/Helpers/QingPin.app
 flags+=(-lsqlite3 Sources/Learning.m Sources/English.m Sources/QuickText.m)
 clang "${flags[@]}" Sources/Engine.m Sources/Session.m Tests/SessionTests.m -o build/session-tests
 clang "${flags[@]}" Sources/Engine.m Tools/query.m -o build/query
-clang "${flags[@]}" -DQINGPIN_TESTING -DQINGPIN_NO_MAIN -framework InputMethodKit Sources/{Engine,Session,Client,Layout,Panel,InputModes,Controller,main}.m Tests/ClientTests.m -o build/client-tests
+controller=(-DQINGPIN_TESTING -DQINGPIN_NO_MAIN -framework InputMethodKit Sources/{Engine,Session,Client,Layout,Panel,InputModes,UserEntries,Settings,Controller,main}.m)
+clang "${flags[@]}" "${controller[@]}" Tests/ClientTests.m -o build/client-tests
+clang "${flags[@]}" "${controller[@]}" Tests/MacP0Tests.m -o build/mac-p0-tests
+build/mac-p0-tests "$db"
+clang "${flags[@]}" "${controller[@]}" Tests/SettingsTests.m "$ranker" -lc++ -framework Accelerate -o build/settings-tests
+build/settings-tests "$db"
+clang "${flags[@]}" "${controller[@]}" -framework WebKit Tests/WebInputTests.m -o build/web-input-tests
+build/web-input-tests "$db"
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/LearningTests.m -o build/learning-tests
 build/learning-tests "$db"
 clang "${flags[@]}" Sources/{Engine,Session,Client}.m Tests/PersonalizationTests.m -o build/personalization-tests

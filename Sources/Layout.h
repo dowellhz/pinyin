@@ -7,6 +7,9 @@ typedef struct {
     BOOL canGoBack, canGoForward;
 } CandidateLayout;
 
+CandidateLayout layoutCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
+                                  NSInteger start, NSInteger total, CGFloat leading,
+                                  BOOL expanded, NSInteger columns, CGFloat fontSize);
 CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
                                    NSInteger start, NSInteger total, CGFloat leading,
                                    BOOL expanded);

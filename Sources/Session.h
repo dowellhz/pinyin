@@ -33,6 +33,10 @@ enum {
 @property(nonatomic, readonly) NSInteger selection;
 @property(nonatomic, readonly) NSInteger pageStart;
 @optional
+#if TARGET_OS_OSX
+@property(nonatomic, readonly) NSInteger candidateCount;
+@property(nonatomic, readonly) NSInteger candidateFontSize;
+#endif
 @property(nonatomic, readonly) BOOL predicting;
 @property(nonatomic, readonly) BOOL expanded;
 @property(nonatomic, readonly) NSString *syllableLabel;
@@ -64,12 +68,20 @@ enum { MaxInlinePrefix = 128 };
 @property(nonatomic) BOOL predictionsEnabled;
 #if TARGET_OS_OSX
 @property(nonatomic) QPPagingKeys pagingKeys;
+@property(nonatomic) QPSpelling spelling;
+@property(nonatomic) NSUInteger fuzzySounds;
+@property(nonatomic) BOOL quickPick;
+@property(nonatomic) NSInteger candidateCount;
+@property(nonatomic) NSInteger candidateFontSize;
+@property(nonatomic) BOOL pairPunctuation;
+@property(nonatomic) BOOL englishPunctuation;
 #endif
 #if TARGET_OS_IOS
 @property(nonatomic) BOOL t9Mode;
 @property(nonatomic, readonly) NSArray<NSString *> *t9Syllables;
 @property(nonatomic, copy, readonly) NSString *t9FilterSyllable;
 - (BOOL)selectT9Syllable:(NSString *)syllable;
+- (void)stageInlineCommitAt:(NSUInteger)location;
 #endif
 @property(nonatomic) BOOL clientMarked;
 @property(nonatomic) BOOL deliveringClient;

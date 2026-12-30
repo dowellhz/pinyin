@@ -3,10 +3,51 @@
 import Cocoa
 import Carbon
 
-let bundleID = "local.inputmethod.QingPin"
+let store = CommandLine.arguments.contains("--store")
+let bundleID = store ? "com.linlu.zizai.inputmethod.ZiZai" : "local.inputmethod.QingPin"
 func sourceID(_ item: TISInputSource) -> String {
     guard let value = TISGetInputSourceProperty(item, kTISPropertyInputSourceID) else { return "" }
     return Unmanaged<CFString>.fromOpaque(value).takeUnretainedValue() as String
+}
+
+// The default mode may report enabled while its parent is absent from the enabled list.
+// Run this probe in a separate process from registration so its cache cannot mask failure.
+func sourceStatus() -> Int32 {
+    let mode = bundleID + ".pinyin"
+    // Enumerating disabled sources also changes what a fresh NSTextView sees in this process.
+    // Snapshot AppKit and the enabled list before the first includeAllInstalled query.
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    app.finishLaunching()
+    let editor = NSTextView(frame: .zero)
+    let available = editor.inputContext?.keyboardInputSources?.contains(mode) == true
+    print("Checking", bundleID)
+    print("AppKit editor offers mode", available)
+    var enabled = false
+    for all in [false, true] {
+        guard let sources = TISCreateInputSourceList(nil, all)?.takeRetainedValue() as? [TISInputSource]
+        else { print("Input source query failed"); return 1 }
+        let ids = Set(sources.compactMap { item -> String? in
+            guard let raw = TISGetInputSourceProperty(item, kTISPropertyBundleID),
+                  Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String == bundleID
+            else { return nil }
+            let id = sourceID(item)
+            if id == mode {
+                guard let value = TISGetInputSourceProperty(item, kTISPropertyInputSourceIsSelectCapable),
+                      CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(value).takeUnretainedValue())
+                else { return nil }
+            }
+            return id
+        })
+        print(all ? "Listed" : "Enabled", "parent", ids.contains(bundleID), "mode", ids.contains(mode))
+        let present = ids.contains(bundleID) && ids.contains(mode)
+        if all && !present { return 2 }
+        if !all { enabled = present }
+    }
+    if !enabled { return 3 }
+    if !available { return 4 }
+    print("The editor offers the enabled mode. Selection and text delivery still require the window test.")
+    return 0
 }
 
 func waitForInput(_ interval: TimeInterval) {
@@ -41,12 +82,20 @@ func waitForCandidatePanel(visible: Bool) -> Bool {
 func test() -> Int32 {
     let app = NSApplication.shared
     guard let screen = NSScreen.main else { print("No visible screen"); return 77 }
-    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Input Methods/QingPin.app")
-    let registered = TISRegisterInputSource(url as CFURL)
+    guard !IsSecureEventInputEnabled() else { print("Secure input active. No keyboard changes made."); return 77 }
+    if !store {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Input Methods/QingPin.app")
+        let status = TISRegisterInputSource(url as CFURL)
+        if status != noErr { print("Registration returned", status) }
+    }
     let sources = TISCreateInputSourceList(nil, false)?.takeRetainedValue() as? [TISInputSource] ?? []
+    if store && !sources.contains(where: {sourceID($0) == bundleID}) {
+        print("The store input method has not been enabled in Keyboard settings")
+        return 2
+    }
     guard let pinyin = sources.first(where: {sourceID($0) == bundleID + ".pinyin"}),
           let original = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
-    else { print("No enabled QingPin mode", registered); return 2 }
+    else { print("No enabled mode or current keyboard source for", bundleID); return 2 }
 
     let previous = NSWorkspace.shared.frontmostApplication
     app.setActivationPolicy(.accessory)
@@ -75,7 +124,8 @@ func test() -> Int32 {
     }
     guard app.isActive, window.isKeyWindow else { print("Test window inactive"); return 3 }
     text.inputContext?.activate()
-    guard TISSelectInputSource(pinyin) == noErr else { print("Unable to select IME"); return 4 }
+    let result = TISSelectInputSource(pinyin)
+    guard result == noErr else { print("Unable to select IME", result); return 4 }
     waitForInput(0.6)
     guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), sourceID(current) == sourceID(pinyin)
     else { print("Selection did not persist"); return 5 }
@@ -191,5 +241,8 @@ func test() -> Int32 {
         }
     }
     return 0
+}
+if CommandLine.arguments.contains("--status") {
+    exit(sourceStatus())
 }
 exit(test())

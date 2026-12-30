@@ -25,5 +25,8 @@ typedef NS_ENUM(NSInteger, WordPreference) {
 - (BOOL)performBatch:(void (^)(void))block;
 - (NSString *)predictionAfter:(NSString *)word application:(NSString *)app;
 - (BOOL)setPreference:(WordPreference)action code:(NSString *)code word:(NSString *)word;
+#if TARGET_OS_OSX
+- (NSArray<NSArray<NSString *> *> *)managedWordsMatching:(NSString *)query;
+#endif
 - (BOOL)erase;
 @end

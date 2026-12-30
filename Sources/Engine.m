@@ -1822,6 +1822,44 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
         return invalidVocabulary(error,@"请选择不超过 512 KiB 的普通文本文件。");
     NSString *data=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:error];
     if (!data) return NO;
+    return [Engine parseVocabulary:data into:self error:error];
+}
+
+#if TARGET_OS_OSX
+- (NSString *)literalWordForSounds:(NSArray<NSString *> *)sounds {
+    char key[MaxInput+1] = {0};
+    int n = 0;
+    uint64_t cuts = 0;
+    for (NSString *sound in sounds) {
+        if (!sound.length || sound.length > 6 || n + sound.length > MaxInput) return nil;
+        if (n) cuts |= 1ULL << n;
+        for (NSUInteger i = 0; i < sound.length; ++i) {
+            unichar c = [sound characterAtIndex:i];
+            if (c < 'a' || c > 'z') return nil;
+            key[n++] = (char)c;
+        }
+    }
+    if (!n) return nil;
+    uint32_t start = [self firstIndex:key length:n];
+    for (uint32_t i = start; i < _count && i-start < 32; ++i) {
+        const Row *r = [self row:i];
+        if (!r || r->keySize != n || memcmp(r->data,key,n)) break;
+        if (r->breaks == cuts && r->textSize == 3*sounds.count) return word(r);
+    }
+    return nil;
+}
+
++ (BOOL)validateVocabularyText:(NSString *)data error:(NSError **)error {
+    return [self parseVocabulary:data into:nil error:error];
+}
+- (BOOL)loadVocabularyText:(NSString *)data error:(NSError **)error {
+    if (!data || [data lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 512*1024)
+        return invalidVocabulary(error,@"请选择不超过 512 KiB 的词表。");
+    return [Engine parseVocabulary:data into:self error:error];
+}
+#endif
+
++ (BOOL)parseVocabulary:(NSString *)data into:(Engine *)engine error:(NSError **)error {
     NSMutableDictionary *index=[NSMutableDictionary dictionary];
     NSCharacterSet *letters=[NSCharacterSet characterSetWithRange:NSMakeRange('a',26)];
     NSCharacterSet *other=letters.invertedSet;
@@ -1850,6 +1888,7 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
             [weight rangeOfCharacterFromSet:nonDigit].location!=NSNotFound || !text.length || full.length>MaxInput || parts.count!=text.length ||
             shortKey.length!=parts.count || [text rangeOfCharacterFromSet:nonHan].location!=NSNotFound)
             return invalidVocabulary(error,[NSString stringWithFormat:@"第 %lu 行有误。每行写汉字、制表符和空格分隔的逐字拼音。",(unsigned long)line]);
+        if (!engine) continue;
         weights[text]=@(weight.integerValue);
         for (NSString *key in @[full,shortKey.copy]) {
             if (key.length==1 && ![key isEqual:full]) continue;
@@ -1861,8 +1900,10 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
         index[key]=[[index[key] array] sortedArrayWithOptions:NSSortStable usingComparator:
             ^NSComparisonResult(NSString *a,NSString *b) { return [weights[b] compare:weights[a]]; }];
     }
-    _extra=index;
-    _vocabularyCount=count;
+    if (engine) {
+        engine->_extra = index;
+        engine->_vocabularyCount = count;
+    }
     return YES;
 }
 

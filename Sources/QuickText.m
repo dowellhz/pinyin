@@ -104,6 +104,23 @@
     }
     return [NSWorkspace.sharedWorkspace openURL:_file];
 }
+// Keep legacy single-line entries literal, including paths and backslashes.
++ (NSArray<NSString *> *)parsePhraseLine:(NSString *)line {
+    if ([line hasPrefix:@"#qp-json "]) {
+        NSData *data = [[line substringFromIndex:9] dataUsingEncoding:NSUTF8StringEncoding];
+        id fields = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![fields isKindOfClass:NSArray.class] || [fields count] != 2 ||
+            ![fields[0] isKindOfClass:NSString.class] || ![fields[1] isKindOfClass:NSString.class] ||
+            ![fields[0] length] || [fields[0] length] > 24 || ![fields[1] length] || [fields[1] length] > 2000) return nil;
+        return @[[fields[0] lowercaseString], fields[1]];
+    }
+    NSRange r = [line rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet];
+    if (!r.location || r.location > 24 || [line hasPrefix:@"#"]) return nil;
+    NSString *value = [[line substringFromIndex:NSMaxRange(r)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (!value.length || value.length > 2000) return nil;
+    return @[[line substringToIndex:r.location].lowercaseString, value];
+}
+- (void)invalidatePhrases { _modified = nil; }
 #endif
 - (void)refresh {
     NSDictionary *attr=[NSFileManager.defaultManager attributesOfItemAtPath:_file.path error:nil];
@@ -115,11 +132,17 @@
     NSString *data=[NSString stringWithContentsOfURL:_file encoding:NSUTF8StringEncoding error:nil];
     [data enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
         (void)stop;
+#if TARGET_OS_OSX
+        NSArray *fields = [QuickText parsePhraseLine:line];
+        if (!fields) return;
+        NSString *key = fields[0], *value = fields[1];
+#else
         NSRange r=[line rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet];
         if (!r.location || r.location>24 || [line hasPrefix:@"#"]) return;
         NSString *key=[line substringToIndex:r.location].lowercaseString;
         NSString *value=[[line substringFromIndex:NSMaxRange(r)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
         if (!value.length || value.length>2000) return;
+#endif
         if (!groups[key]) groups[key]=[NSMutableOrderedSet orderedSet];
         [groups[key] addObject:value];
     }];

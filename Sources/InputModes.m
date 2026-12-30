@@ -36,19 +36,67 @@
 @implementation InputModes {
     NSUserDefaults *_settings;
     NSMutableDictionary *_saved;
+    NSMutableDictionary *_languages, *_punctuation;
+    NSStatusItem *_indicator;
+    BOOL _selected;
     BOOL _manual;
 }
 - (instancetype)initWithDefaults:(NSUserDefaults *)settings {
     if ((self=[super init])) {
         _settings=settings;
+        NSInteger layout = [settings integerForKey:@"SpellingLayout"];
+        _spelling = layout == QPFlypy || layout == QPNatural ? layout : QPFullPinyin;
+        _fuzzySounds = [settings integerForKey:@"FuzzySounds"] & QPFuzzyMask;
+        _quickPick = [settings boolForKey:@"QuickPick"];
+        NSInteger width = [settings integerForKey:@"CandidateCount"];
+        _candidateCount = width == 5 || width == 7 ? width : 8;
+        NSInteger size = [settings integerForKey:@"CandidateFontSize"];
+        _candidateFontSize = size >= 13 && size <= 24 ? size : 16;
+        _punctuationShortcut = ![settings boolForKey:@"DisablePunctuationShortcut"];
+        _pairPunctuation = [settings boolForKey:@"PairPunctuation"];
         NSNumber *paging = [settings objectForKey:@"CandidatePagingKeys"];
         _pagingKeys = [paging isKindOfClass:NSNumber.class]
             ? paging.unsignedIntegerValue & (QPPageSogou | QPPageTab) : QPPageSogou;
         _tapEnabled=![settings boolForKey:@"DisableShiftTap"];
         _remember=[settings boolForKey:@"RememberApps"];
+        _englishPunctuation = [settings boolForKey:@"EnglishPunctuation"];
+        _showStatus = ![settings boolForKey:@"HideInputStatus"];
         _saved=[[settings dictionaryForKey:@"ApplicationModes"] mutableCopy] ?: [NSMutableDictionary dictionary];
+        _languages = [[settings dictionaryForKey:@"ApplicationLanguages"] mutableCopy] ?: [NSMutableDictionary dictionary];
+        _punctuation = [[settings dictionaryForKey:@"ApplicationPunctuation"] mutableCopy] ?: [NSMutableDictionary dictionary];
     }
     return self;
+}
+- (void)setSpelling:(QPSpelling)layout {
+    if (layout < QPFullPinyin || layout > QPNatural) return;
+    _spelling = layout;
+    [_settings setInteger:layout forKey:@"SpellingLayout"];
+}
+- (void)setFuzzySounds:(NSUInteger)mask {
+    _fuzzySounds = mask & QPFuzzyMask;
+    [_settings setInteger:_fuzzySounds forKey:@"FuzzySounds"];
+}
+- (void)setQuickPick:(BOOL)enabled {
+    _quickPick = enabled;
+    [_settings setBool:enabled forKey:@"QuickPick"];
+}
+- (void)setCandidateCount:(NSInteger)value {
+    if (value != 5 && value != 7 && value != 8) return;
+    _candidateCount = value;
+    [_settings setInteger:value forKey:@"CandidateCount"];
+}
+- (void)setCandidateFontSize:(NSInteger)value {
+    if (value < 13 || value > 24) return;
+    _candidateFontSize = value;
+    [_settings setInteger:value forKey:@"CandidateFontSize"];
+}
+- (void)setPunctuationShortcut:(BOOL)value {
+    _punctuationShortcut = value;
+    [_settings setBool:!value forKey:@"DisablePunctuationShortcut"];
+}
+- (void)setPairPunctuation:(BOOL)value {
+    _pairPunctuation = value;
+    [_settings setBool:value forKey:@"PairPunctuation"];
 }
 - (void)setPagingKeys:(QPPagingKeys)value {
     _pagingKeys = value;
@@ -58,31 +106,104 @@
     _tapEnabled=value;
     [_settings setBool:!value forKey:@"DisableShiftTap"];
 }
+- (NSString *)statusText {
+    return _useEnglish ? @"英文直输" : self.usesEnglishPunctuation ? @"中文输入 · 英文标点" : @"中文输入 · 中文标点";
+}
+- (void)refreshIndicator {
+    if (!_selected || !_showStatus) {
+        if (_indicator) [NSStatusBar.systemStatusBar removeStatusItem:_indicator];
+        _indicator = nil;
+        return;
+    }
+    if (!_indicator) {
+        _indicator = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"字在输入法"];
+        if (_openSettings)
+            [menu addItemWithTitle:@"字在设置…" action:@selector(showSettings:) keyEquivalent:@""].target = self;
+        [menu addItemWithTitle:@"隐藏输入状态" action:@selector(hideIndicator:) keyEquivalent:@""].target = self;
+        _indicator.menu = menu;
+    }
+    _indicator.button.title = _useEnglish ? @"英" : self.usesEnglishPunctuation ? @"中." : @"中。";
+    _indicator.button.toolTip = [@"字在 · " stringByAppendingString:self.statusText];
+    [_indicator.button setAccessibilityLabel:_indicator.button.toolTip];
+}
+- (void)showSettings:(id)sender { (void)sender; if (_openSettings) _openSettings(); }
+- (void)hideIndicator:(id)sender { (void)sender; self.showStatus = NO; }
+- (void)setShowStatus:(BOOL)value {
+    _showStatus = value;
+    [_settings setBool:!value forKey:@"HideInputStatus"];
+    [self refreshIndicator];
+}
+- (void)updateSelectedSource {
+    TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+    NSString *identifier = source ? (__bridge NSString *)TISGetInputSourceProperty(source,kTISPropertyInputSourceID) : nil;
+    _selected = [identifier isEqual:[NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".pinyin"]];
+    if (source) CFRelease(source);
+    [self refreshIndicator];
+}
+- (BOOL)usesEnglishPunctuation {
+    return _appPunctuation == QPPunctuationEnglish || (_appPunctuation == QPPunctuationInherit && _englishPunctuation);
+}
+- (void)setEnglishPunctuation:(BOOL)value {
+    _englishPunctuation = value;
+    [_settings setBool:value forKey:@"EnglishPunctuation"];
+    [self refreshIndicator];
+}
+- (void)setAppPunctuation:(QPAppPunctuation)value {
+    if (!_application.length || value < QPPunctuationInherit || value > QPPunctuationEnglish) return;
+    _appPunctuation = value;
+    _punctuation[_application] = value ? @(value) : nil;
+    [_settings setObject:_punctuation forKey:@"ApplicationPunctuation"];
+    [self refreshIndicator];
+}
+- (BOOL)remembersLanguage {
+    return _appLanguage == QPLanguageRemember || (_appLanguage == QPLanguageInherit && _remember);
+}
+- (BOOL)hasRememberedLanguages { return _saved.count > 0; }
+- (void)applyLanguage {
+    if (_appLanguage == QPLanguageChinese || _appLanguage == QPLanguageEnglish) {
+        _useEnglish = _appLanguage == QPLanguageEnglish;
+    } else if (_application.length && self.remembersLanguage) {
+        NSNumber *saved = _saved[_application];
+        _useEnglish = [saved isKindOfClass:NSNumber.class] ? saved.boolValue : QPIsTerminal(_application) ||
+            [_application isEqual:@"com.microsoft.VSCode"] || [_application isEqual:@"com.apple.dt.Xcode"];
+    } else {
+        _useEnglish = _manual;
+    }
+    [self refreshIndicator];
+}
+- (void)setAppLanguage:(QPAppLanguage)value {
+    if (!_application.length || value < QPLanguageInherit || value > QPLanguageEnglish) return;
+    _appLanguage = value;
+    _languages[_application] = value ? @(value) : nil;
+    [_settings setObject:_languages forKey:@"ApplicationLanguages"];
+    if (value == QPLanguageRemember) self.useEnglish = _useEnglish;
+    else [self applyLanguage];
+}
 - (void)setRemember:(BOOL)value {
     _remember=value;
     [_settings setBool:value forKey:@"RememberApps"];
-    if (_remember && _application.length) {
-        NSString *current=_application;
-        _application=nil;
-        [self enter:current];
-    }
-    if (!_remember) _useEnglish=_manual;
+    if (_appLanguage == QPLanguageInherit) [self applyLanguage];
 }
 - (void)enter:(NSString *)identifier {
-    if (!identifier.length || [identifier isEqual:_application] ||
+    if ([identifier isEqual:_application] ||
         [identifier isEqual:NSBundle.mainBundle.bundleIdentifier]) return;
-    _application=identifier.copy;
-    if (!_remember) return;
-    NSNumber *saved=_saved[identifier];
-    _useEnglish=saved ? saved.boolValue : QPIsTerminal(identifier) ||
-        [identifier isEqual:@"com.microsoft.VSCode"] || [identifier isEqual:@"com.apple.dt.Xcode"];
+    _application = identifier.length ? identifier.copy : nil;
+    NSNumber *language = _application ? _languages[_application] : nil;
+    NSNumber *marks = _application ? _punctuation[_application] : nil;
+    _appLanguage = [language isKindOfClass:NSNumber.class] && language.unsignedIntegerValue <= QPLanguageEnglish
+        ? language.integerValue : QPLanguageInherit;
+    _appPunctuation = [marks isKindOfClass:NSNumber.class] && marks.unsignedIntegerValue <= QPPunctuationEnglish
+        ? marks.integerValue : QPPunctuationInherit;
+    [self applyLanguage];
 }
 - (void)setUseEnglish:(BOOL)value {
     _useEnglish=value;
-    if (_remember && _application.length) {
+    if (self.remembersLanguage && _application.length) {
         _saved[_application]=@(value);
         [_settings setObject:_saved forKey:@"ApplicationModes"];
-    } else _manual=value;
+    } else if (_appLanguage == QPLanguageInherit) _manual=value;
+    [self refreshIndicator];
 }
 - (void)forget {
     [_saved removeAllObjects];
@@ -92,8 +213,8 @@
     return [self shouldRestore:identifier current:source secure:secure sourceChanged:NO];
 }
 - (BOOL)shouldRestore:(NSString *)identifier current:(NSString *)source secure:(BOOL)secure sourceChanged:(BOOL)changed {
-    return _remember && !secure && !changed && [identifier isEqual:_application] &&
-           [source isEqual:@"com.apple.keylayout.ABC"] && _saved[identifier] &&
+    return self.remembersLanguage && !_useEnglish && !secure && !changed && [identifier isEqual:_application] &&
+           [source isEqual:@"com.apple.keylayout.ABC"] && [_saved[identifier] isKindOfClass:NSNumber.class] &&
            ![_saved[identifier] boolValue];
 }
 @end
@@ -102,6 +223,8 @@
 // Restore only a Chinese preference explicitly saved by Shift or the menu.
 void ObserveInputApps(InputModes *modes) {
     NSWorkspace *workspace=NSWorkspace.sharedWorkspace;
+    [modes enter:workspace.frontmostApplication.bundleIdentifier];
+    [modes updateSelectedSource];
     __block NSUInteger generation=0;
     __block NSUInteger sourceGeneration=0;
     __block BOOL selectingSource=NO;
@@ -109,6 +232,7 @@ void ObserveInputApps(InputModes *modes) {
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
         (void)notification;
         if (!selectingSource) ++sourceGeneration;
+        dispatch_async(dispatch_get_main_queue(), ^{ [modes updateSelectedSource]; });
     }];
     [workspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {

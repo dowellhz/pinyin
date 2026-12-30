@@ -1046,7 +1046,29 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
             [engine twoCharShortExactScores:key into:qpsScores];
             // When the leading 2-char word is already dialogue-calibrated in short.qps, preserve its exact rank;
             // only invoke 8M neural tie-breaking when out[0] came solely from words.bin without short.qps backing!
-            if (qpsScores[first.text] != nil) return list;
+            if (qpsScores[first.text] != nil) {
+#if TARGET_OS_OSX
+                // Leave the original page intact if it offers a spelling repair.
+                for (NSUInteger i = 1; i < MIN(list.count,(NSUInteger)PageSize); ++i)
+                    if (list[i].corrected) return list;
+                NSArray<NSString *> *order = [qpsScores.allKeys sortedArrayUsingComparator:
+                    ^NSComparisonResult(NSString *a, NSString *b) {
+                        NSComparisonResult cmp = [qpsScores[b] compare:qpsScores[a]];
+                        return cmp == NSOrderedSame ? [a compare:b] : cmp;
+                    }];
+                // Leave the top three unchanged. Fill the next two positions
+                // with exact whole words before combinations of single characters.
+                NSUInteger slot = 3;
+                for (NSString *text in order) {
+                    if (slot >= 5 || slot > list.count) break;
+                    BOOL visible = NO;
+                    for (NSUInteger i = 0; i < slot; ++i)
+                        if ([list[i].text isEqual:text]) { visible = YES; break; }
+                    if (!visible) list = placeCandidate(list,text,key.length,slot++);
+                }
+#endif
+                return list;
+            }
             BOOL anyQpsOther = NO;
             for (NSUInteger j = 1; j < litChoices.count; ++j) {
                 if (qpsScores[litChoices[j].text] != nil) { anyQpsOther = YES; break; }
@@ -1750,12 +1772,31 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         }
         *strongContext=gap>=1.0;
     }
+#if TARGET_OS_OSX
+    if (!best && !pureInitContest) return extra.apply(list,key.length);
+#else
     if (!best) return extra.apply(list,key.length);
+#endif
 
     double lead=scores[best].doubleValue-scores[0].doubleValue;
     BOOL promote=context.length ? lead>=0.2 : (list.firstObject.composedInitials && lead>=(sameHead ? 0.55 : 0.72));
     NSUInteger target=promote ? 0 : 1;
-    return extra.apply(placeCandidate(list,pool[best],key.length,target),key.length);
+    if (best) list = placeCandidate(list,pool[best],key.length,target);
+#if TARGET_OS_OSX
+    if (pureInitContest && !context.length && list.count >= 2) {
+        // Reuse scores already computed for the initials, without another inference.
+        NSMutableArray<NSNumber *> *order = [NSMutableArray array];
+        for (NSUInteger i = 0; i < pool.count; ++i)
+            if (pool[i].length == key.length && ![pool[i] isEqual:list[0].text] && ![pool[i] isEqual:list[1].text])
+                [order addObject:@(i)];
+        [order sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+            return [scores[b.unsignedIntegerValue] compare:scores[a.unsignedIntegerValue]];
+        }];
+        for (NSUInteger i = 0; i < MIN(order.count, 4u); ++i)
+            list = placeCandidate(list,pool[order[i].unsignedIntegerValue],key.length,i+2);
+    }
+#endif
+    return extra.apply(list,key.length);
 }
 
 @interface QPRankState () {

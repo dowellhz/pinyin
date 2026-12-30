@@ -9,17 +9,45 @@ typedef NS_OPTIONS(NSUInteger, QPPagingKeys) {
     QPPageSogou = QPPageCommaPeriod | QPPageBrackets | QPPageArrows
 };
 
+typedef NS_ENUM(NSInteger, QPAppLanguage) {
+    QPLanguageInherit, QPLanguageRemember, QPLanguageChinese, QPLanguageEnglish
+};
+typedef NS_ENUM(NSInteger, QPAppPunctuation) {
+    QPPunctuationInherit, QPPunctuationChinese, QPPunctuationEnglish
+};
+
 static inline BOOL QPIsTerminal(NSString *identifier) {
     return [identifier isEqual:@"com.apple.Terminal"] || [identifier isEqual:@"com.googlecode.iterm2"] ||
            [identifier isEqual:@"dev.warp.Warp-Stable"] || [identifier isEqual:@"com.mitchellh.ghostty"];
 }
 
+typedef NS_ENUM(NSInteger, QPSpelling) {
+    QPFullPinyin, QPFlypy, QPNatural
+};
+enum { QPFuzzyCount = 9, QPFuzzyMask = (1 << QPFuzzyCount) - 1 };
+
 // Preferences are shared across input sessions.
 @interface InputModes : NSObject
+@property(nonatomic, readonly) NSUserDefaults *settings;
+@property(nonatomic, copy) dispatch_block_t openSettings;
 @property(nonatomic) QPPagingKeys pagingKeys;
+@property(nonatomic) QPSpelling spelling;
+@property(nonatomic) NSUInteger fuzzySounds;
+@property(nonatomic) BOOL quickPick;
+@property(nonatomic) NSInteger candidateCount;
+@property(nonatomic) NSInteger candidateFontSize;
+@property(nonatomic) BOOL punctuationShortcut;
+@property(nonatomic) BOOL pairPunctuation;
 @property(nonatomic) BOOL remember;
+@property(nonatomic, readonly) BOOL hasRememberedLanguages;
 @property(nonatomic) BOOL tapEnabled;
 @property(nonatomic) BOOL useEnglish;
+@property(nonatomic) BOOL englishPunctuation;
+@property(nonatomic) BOOL showStatus;
+@property(nonatomic) QPAppLanguage appLanguage;
+@property(nonatomic) QPAppPunctuation appPunctuation;
+@property(nonatomic, readonly) BOOL usesEnglishPunctuation;
+@property(nonatomic, readonly) NSString *statusText;
 @property(nonatomic, readonly) NSString *application;
 - (instancetype)initWithDefaults:(NSUserDefaults *)settings;
 - (void)enter:(NSString *)identifier;

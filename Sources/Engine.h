@@ -51,6 +51,11 @@ typedef struct {
 @property(nonatomic) BOOL disableEnglish;
 - (instancetype)initWithPath:(NSString *)path;
 // Replace an optional, bounded vocabulary without changing the mapped dictionary.
+#if TARGET_OS_OSX
+- (NSString *)literalWordForSounds:(NSArray<NSString *> *)sounds;
++ (BOOL)validateVocabularyText:(NSString *)data error:(NSError **)error;
+- (BOOL)loadVocabularyText:(NSString *)data error:(NSError **)error;
+#endif
 - (BOOL)loadVocabulary:(NSURL *)file error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger vocabularyCount;
 - (NSArray<Candidate *> *)lookup:(NSString *)input;

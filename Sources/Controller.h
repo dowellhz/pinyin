@@ -6,6 +6,7 @@
 NSURL *QPVocabularyFileURL(void);
 
 @interface QingInputController : IMKInputController
+- (void)showPreferences:(id)sender;
 + (void)configureSharedEngine:(Engine *)engine
                        ranker:(SmartRanker *)ranker
                      learning:(LearnedWords *)learning

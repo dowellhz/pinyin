@@ -411,6 +411,28 @@ static BOOL pureLowercasePinyinCode(NSString *code) {
     return NO;
 }
 
+#if TARGET_OS_OSX
+// Read only on explicit user request. Never expose app IDs or context links.
+- (NSArray<NSArray<NSString *> *> *)managedWordsMatching:(NSString *)query {
+    const char *sql =
+        "WITH entries AS (SELECT code,word FROM words UNION SELECT code,word FROM preferences)"
+        " SELECT code,word,COALESCE(state,0) FROM entries LEFT JOIN preferences USING(code,word)"
+        " WHERE instr(code,?1) OR instr(word,?1) ORDER BY 3 DESC,1,2 LIMIT 500";
+    sqlite3_stmt *q = NULL;
+    if (sqlite3_prepare_v2(_db, sql, -1, &q, NULL) != SQLITE_OK) return @[];
+    sqlite3_bind_text(q, 1, query.lowercaseString.UTF8String ?: "", -1, SQLITE_TRANSIENT);
+    NSMutableArray *rows = [NSMutableArray array];
+    while (sqlite3_step(q) == SQLITE_ROW) {
+        const char *code = (const char *)sqlite3_column_text(q, 0);
+        const char *word = (const char *)sqlite3_column_text(q, 1);
+        if (code && word && valid(@(code), @(word)))
+            [rows addObject:@[@(code), @(word), [@(sqlite3_column_int(q, 2)) stringValue]]];
+    }
+    sqlite3_finalize(q);
+    return rows;
+}
+#endif
+
 - (BOOL)erase {
     if (sqlite3_exec(_db,"BEGIN IMMEDIATE; DELETE FROM words; DELETE FROM links;"
                          "DELETE FROM preferences; COMMIT",NULL,NULL,NULL)!=SQLITE_OK) {

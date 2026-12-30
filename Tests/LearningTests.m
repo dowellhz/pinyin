@@ -82,9 +82,47 @@ static int queryDataVersion(sqlite3 *db) {
     return v;
 }
 
+static void checkInterruptedBatch(void) {
+    NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSFileManager *files = NSFileManager.defaultManager;
+    assert([files createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:nil]);
+    NSString *path = [folder stringByAppendingPathComponent:@"test.db"];
+    NSTask *writer = [NSTask new];
+    writer.executableURL = NSBundle.mainBundle.executableURL;
+    writer.arguments = @[@"--interrupt", path];
+    assert([writer launchAndReturnError:nil]);
+    [writer waitUntilExit];
+    assert(writer.terminationReason == NSTaskTerminationReasonExit && writer.terminationStatus == 73);
+    @autoreleasepool {
+        LearnedWords *store = [[LearnedWords alloc] initWithPath:path];
+        assert([[store rank:@[] input:@"nihao"].firstObject.text isEqual:@"你好"]);
+        assert(![store rank:@[] input:@"shijie"].count);
+        [store record:@{@"shijie":@"世界"}];
+        assert([[store rank:@[] input:@"shijie"].firstObject.text isEqual:@"世界"]);
+        sqlite3 *db = NULL;
+        assert(sqlite3_open_v2(path.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+        sqlite3_stmt *check = NULL;
+        assert(sqlite3_prepare_v2(db, "PRAGMA integrity_check", -1, &check, NULL) == SQLITE_OK);
+        assert(sqlite3_step(check) == SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(check, 0), "ok"));
+        sqlite3_finalize(check);
+        sqlite3_close(db);
+    }
+    assert([files removeItemAtPath:folder error:nil]);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc == 3 && !strcmp(argv[1], "--interrupt")) {
+            LearnedWords *store = [[LearnedWords alloc] initWithPath:@(argv[2])];
+            [store record:@{@"nihao":@"你好"}];
+            [store performBatch:^{
+                [store record:@{@"shijie":@"世界"}];
+                _Exit(73);
+            }];
+            return 1;
+        }
         assert(argc == 2);
+        checkInterruptedBatch();
         NSString *file = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         Engine *e = [[Engine alloc] initWithPath:@(argv[1])];
         Session *s = [[Session alloc] initWithEngine:e];

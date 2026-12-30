@@ -76,7 +76,7 @@ int main(int argc,char **argv) {
         s.refreshCandidates=^(dispatch_block_t apply){ apply(); ++updates; };
         // Hold the worker until the UI thread has acted on the provisional
         // candidates. Missing a deadline must never change a previous choice.
-        for (int mode=0;mode<8;mode++) {
+        for (int mode=0;mode<12;mode++) {
             [s clear];
             s.learning=[[LearnedWords alloc] initWithPath:@":memory:"];
             smart.expire=NO;
@@ -97,11 +97,24 @@ int main(int argc,char **argv) {
                 case 5: Check([s key:kVK_Delete characters:@"\x7f" flags:0]); break;
                 case 6: engine.disableCorrections=YES; break;
                 case 7: [s resetContext]; break;
+                case 8:
+                    Check([s key:kVK_Delete characters:@"\x7f" flags:0]);
+                    Check(type(s,@"n") && [s.raw isEqual:keys]);
+                    Check([s choose:0] && [s.commit isEqual:literal]);
+                    break;
+                case 9:
+                    s.englishPunctuation=YES;
+                    Check(type(s,@"!") && [s.commit isEqual:[literal stringByAppendingString:@"!"]]);
+                    s.englishPunctuation=NO;
+                    break;
+                case 10: smart.enabled=NO; break;
+                case 11: [s activateForClient:[NSObject new]]; break;
             }
             NSString *before=s.items.firstObject.text;
             dispatch_semaphore_signal(go);
             finish(worker);
             engine.disableCorrections=NO;
+            if (mode==10) smart.enabled=YES;
             if (!mode) {
                 if (updates!=1 || ![s.items.firstObject.text isEqual:word]) {
                     fprintf(stderr,"Variant mode 0 mismatch: updates=%u got=%s expected=%s\n",

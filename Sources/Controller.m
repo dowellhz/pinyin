@@ -1,4 +1,5 @@
 #import "Controller.h"
+#import "Settings.h"
 #import <Carbon/Carbon.h>
 
 static Engine *gEngine;
@@ -8,6 +9,7 @@ static LearnedWords *gLearning;
 static InputModes *gModes;
 static QuickText *gShortcuts;
 static BOOL gPredictions;
+enum { QPFirstPunctuationTag = QPLanguageEnglish + 1 };
 static __weak QingInputController *gOwner;
 
 NSURL *QPVocabularyFileURL(void) {
@@ -68,7 +70,7 @@ static BOOL isCommitTriggerKey(NSUInteger key, NSString *chars, unichar ch, BOOL
     return (ch == ' ') || (ch >= '1' && ch <= '0' + PageSize) ||
            (key == kVK_Return) || (key == kVK_ANSI_KeypadEnter) ||
            (includeTab && key == kVK_Tab) ||
-           (ch && [@",.? !:;()[]<>\\" rangeOfString:chars].location != NSNotFound);
+           (ch && [@",.? !:;()[]<>\\\"'" rangeOfString:chars].location != NSNotFound);
 }
 
 typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
@@ -91,6 +93,7 @@ enum { NilFocusDisplacedCap = 8 };
 @implementation QingInputController {
     Session *_session;
     ShiftTap *_shift;
+    NSUInteger _candidateGeneration;
     const void *_boundClientPtr;
     __weak id<IMKTextInput> _weakBoundClient;
     __weak id<IMKTextInput> _activeServerClient;
@@ -127,6 +130,7 @@ enum { NilFocusDisplacedCap = 8 };
     gSmart = ranker;
     gLearning = learning;
     gModes = modes;
+    modes.openSettings = ^{ [[QingInputController new] showPreferences:nil]; };
     gShortcuts = shortcuts;
     gPredictions = predictions;
 }
@@ -418,7 +422,7 @@ enum { NilFocusDisplacedCap = 8 };
     NSRect savedCaret = _caret;
     BOOL hadCaret = _hasCaret;
     id<IMKTextInput> target = tipClient ?: [self currentClient];
-    if (_session.raw.length || _session.inlinePrefix.length) {
+    if (_session.hasActiveComposition) {
         BOOL verifyMark = _deferredUnderNilFocus || ![self currentClient] || !_boundClientHadFocus;
         _deferredUnderNilFocus = NO;
         [_session finishIn:target secure:QPIsSecureInputActive() verifyMark:verifyMark];
@@ -451,17 +455,63 @@ enum { NilFocusDisplacedCap = 8 };
 - (void)toggleEnglish:(id)sender {
     (void)sender;
     gEngine.disableEnglish = !gEngine.disableEnglish;
-    [NSUserDefaults.standardUserDefaults setBool:gEngine.disableEnglish forKey:@"DisableEnglish"];
+    [self.activeModes.settings setBool:gEngine.disableEnglish forKey:@"DisableEnglish"];
 }
 
-- (void)toggleApps:(id)sender { (void)sender; self.activeModes.remember = !self.activeModes.remember; }
+- (void)toggleApps:(id)sender {
+    (void)sender;
+    if (_session.hasActiveComposition) { NSBeep(); return; }
+    self.activeModes.remember = !self.activeModes.remember;
+    [self resetLanguageContext];
+}
+- (void)resetLanguageContext {
+    [_shift cancel];
+    [_session resetContext];
+    [_session breakPhrase];
+    [self hidePalettes];
+}
+- (void)toggleStatus:(id)sender { (void)sender; self.activeModes.showStatus = !self.activeModes.showStatus; }
+- (void)togglePunctuation:(id)sender {
+    (void)sender;
+    self.activeModes.englishPunctuation = !self.activeModes.englishPunctuation;
+}
+- (void)applyAppRule:(id)sender {
+    NSMenuItem *item = [sender isKindOfClass:NSDictionary.class] ? sender[(NSString *)kIMKCommandMenuItemName] : sender;
+    InputModes *modes = self.activeModes;
+    // A menu can outlive its originating application during a focus change.
+    if (![item isKindOfClass:NSMenuItem.class] || ![modes.application isEqual:item.representedObject]) return;
+    if (item.tag >= QPFirstPunctuationTag) {
+        modes.appPunctuation = item.tag - QPFirstPunctuationTag;
+    } else {
+        if (_session.hasActiveComposition) { NSBeep(); return; }
+        modes.appLanguage = item.tag;
+        [self resetLanguageContext];
+    }
+}
+- (NSMenu *)appRulesMenu:(InputModes *)modes {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"当前应用"];
+    NSArray *languages = @[@"跟随全局语言设置", @"记住上次的中英文", @"进入时用中文", @"进入时用英文"];
+    NSArray *marks = @[@"跟随全局标点设置", @"中文标点 ，。！？", @"英文标点 ,.!?"];
+    for (NSArray *group in @[languages, marks]) {
+        BOOL punctuation = group == marks;
+        if (punctuation) [menu addItem:NSMenuItem.separatorItem];
+        NSInteger selected = punctuation ? (NSInteger)modes.appPunctuation : (NSInteger)modes.appLanguage;
+        for (NSInteger i = 0; i < (NSInteger)group.count; ++i) {
+            [self addOption:group[i] menu:menu action:@selector(applyAppRule:) checked:selected == i];
+            NSMenuItem *item = menu.itemArray.lastObject;
+            item.tag = i + (punctuation ? QPFirstPunctuationTag : 0);
+            item.representedObject = modes.application;
+        }
+    }
+    return menu;
+}
 - (void)resetApps:(id)sender { (void)sender; [self.activeModes forget]; }
 - (void)editPhrases:(id)sender { (void)sender; if (![gShortcuts edit]) NSBeep(); }
 
 - (void)togglePredictions:(id)sender {
     (void)sender;
     gPredictions = !gPredictions;
-    [NSUserDefaults.standardUserDefaults setBool:gPredictions forKey:@"PredictNext"];
+    [self.activeModes.settings setBool:gPredictions forKey:@"PredictNext"];
     _session.predictionsEnabled = gPredictions;
     if (_session.predicting) [self hidePalettes];
 }
@@ -511,7 +561,7 @@ enum { NilFocusDisplacedCap = 8 };
 - (void)toggleHistory:(id)sender {
     (void)sender;
     gShortcuts.historyEnabled = !gShortcuts.historyEnabled;
-    [NSUserDefaults.standardUserDefaults setBool:gShortcuts.historyEnabled forKey:@"ClipboardHistory"];
+    [self.activeModes.settings setBool:gShortcuts.historyEnabled forKey:@"ClipboardHistory"];
     if ([_session.raw isEqual:@";jt"]) {
         [_session clear];
         [_session deliverTo:[self currentClient]];
@@ -598,6 +648,14 @@ enum { NilFocusDisplacedCap = 8 };
     return menu;
 }
 
+- (void)showPreferences:(id)sender {
+    (void)sender;
+    static QPSettings *settings;
+    if (!settings) settings = [[QPSettings alloc] initWithModes:self.activeModes engine:gEngine
+        learning:gLearning shortcuts:gShortcuts vocabulary:QPVocabularyFileURL()];
+    [settings presentFrom:self];
+}
+
 - (NSMenu *)menu {
     InputModes *activeModes = self.activeModes;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"字在输入法"];
@@ -606,15 +664,25 @@ enum { NilFocusDisplacedCap = 8 };
         [menu addItemWithTitle:@"恢复当前窗口输入" action:@selector(recoverBlockedInput:) keyEquivalent:@""].target = self;
         [menu addItem:NSMenuItem.separatorItem];
     }
+    [menu addItemWithTitle:@"字在设置…" action:@selector(showPreferences:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:activeModes.statusText action:nil keyEquivalent:@""];
     [menu addItemWithTitle:activeModes.useEnglish ? @"切到中文" : @"切到英文"
                     action:@selector(changeLanguage:)
              keyEquivalent:@""].target = self;
     [self addOption:@"轻点 Shift 切换中英文" menu:menu action:@selector(toggleShift:) checked:activeModes.tapEnabled];
+    [self addOption:@"在菜单栏显示输入状态" menu:menu action:@selector(toggleStatus:) checked:activeModes.showStatus];
+    [self addOption:@"中文输入时默认用英文标点" menu:menu action:@selector(togglePunctuation:) checked:activeModes.englishPunctuation];
+    if (activeModes.application.length) {
+        NSRunningApplication *app = self.isHeadlessTest ? nil : NSWorkspace.sharedWorkspace.frontmostApplication;
+        NSString *name = [app.bundleIdentifier isEqual:activeModes.application] ? app.localizedName : nil;
+        NSString *title = [@"当前应用 · " stringByAppendingString:name ?: activeModes.application];
+        [menu addItemWithTitle:title action:nil keyEquivalent:@""].submenu = [self appRulesMenu:activeModes];
+    }
     [menu addItemWithTitle:@"候选翻页" action:nil keyEquivalent:@""].submenu = [self pagingMenu];
     [self addOption:@"中文模式下推荐英文单词" menu:menu action:@selector(toggleEnglish:) checked:!gEngine.disableEnglish];
     [self addOption:@"按应用记住中英文" menu:menu action:@selector(toggleApps:) checked:activeModes.remember];
-    if (activeModes.remember) {
-        [menu addItemWithTitle:@"忘记应用偏好" action:@selector(resetApps:) keyEquivalent:@""].target = self;
+    if (activeModes.hasRememberedLanguages) {
+        [menu addItemWithTitle:@"忘记已记住的中英文" action:@selector(resetApps:) keyEquivalent:@""].target = self;
     }
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"编辑常用短语…" action:@selector(editPhrases:) keyEquivalent:@""].target = self;
@@ -646,13 +714,13 @@ enum { NilFocusDisplacedCap = 8 };
     if (_session.predicting) [self hidePalettes];
     gSmart.enabled = !gSmart.enabled;
     [_session resetContext];
-    [NSUserDefaults.standardUserDefaults setBool:!gSmart.enabled forKey:@"DisableSmartRanking"];
+    [self.activeModes.settings setBool:!gSmart.enabled forKey:@"DisableSmartRanking"];
 }
 
 - (void)toggleCorrections:(id)sender {
     (void)sender;
     gEngine.disableCorrections = !gEngine.disableCorrections;
-    [NSUserDefaults.standardUserDefaults setBool:gEngine.disableCorrections forKey:@"DisableCorrections"];
+    [self.activeModes.settings setBool:gEngine.disableCorrections forKey:@"DisableCorrections"];
 }
 
 - (void)toggleLearning:(id)sender {
@@ -660,7 +728,7 @@ enum { NilFocusDisplacedCap = 8 };
     if (!gLearning) { NSBeep(); return; }
     if (_session.predicting) [self hidePalettes];
     gLearning.paused = !gLearning.paused;
-    [NSUserDefaults.standardUserDefaults setBool:gLearning.paused forKey:@"PauseLearning"];
+    [self.activeModes.settings setBool:gLearning.paused forKey:@"PauseLearning"];
     [_session discardPendingChoices];
     [_session resetContext];
     [_session breakPhrase];
@@ -904,10 +972,12 @@ enum { NilFocusDisplacedCap = 8 };
     NSRect caret = _hasCaret ? _caret : NSZeroRect;
     if (gOwner != self) [gOwner hidePalettes];
     gOwner = self;
+    // An IMK controller can present another set of candidates before an old click returns.
+    const NSUInteger displayed = ++_candidateGeneration;
     __weak QingInputController *weakSelf = self;
     void (^onClick)(NSInteger) = ^(NSInteger index) {
         QingInputController *controller = weakSelf;
-        if (!controller || gOwner != controller) return;
+        if (!controller || gOwner != controller || displayed != controller->_candidateGeneration) return;
         Session *s = controller->_session;
         if (!s.clientActive) { [controller hidePalettes]; return; }
         id<IMKTextInput> clickClient = [controller effectiveBoundClient];
@@ -960,6 +1030,7 @@ enum { NilFocusDisplacedCap = 8 };
                 return;
             }
         }
+        if (gOwner != controller || displayed != controller->_candidateGeneration) return;
         BOOL finished = NO;
         if (index == PreviousPage || index == NextPage) {
             [s turnPage:index == PreviousPage ? -1 : 1];
@@ -1026,6 +1097,8 @@ enum { NilFocusDisplacedCap = 8 };
         return NO;
     }
 
+    // Even a key handed back to the host by a focus or ownership guard ends a tap.
+    if (event.type != NSEventTypeFlagsChanged || (!focused && _boundClientHadFocus)) [_shift cancel];
     BOOL needDeferredReconcile = NO;
     BOOL wasPostBlurReconcile = NO;
     if ([_session isBoundToClient:sender]) {
@@ -1199,12 +1272,11 @@ enum { NilFocusDisplacedCap = 8 };
         if (event.type == NSEventTypeFlagsChanged) {
             if (!markUnconfirmed && !unconfirmedContinuousTyping && activeModes.tapEnabled &&
                 [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp] &&
-                !_session.raw.length && !_session.inlinePrefix.length) {
+                !_session.hasActiveComposition) {
                 [self changeLanguageForClient:sender];
             }
             return NO;
         }
-        [_shift cancel];
         if (event.type != NSEventTypeKeyDown) return NO;
 
         NSUInteger key = event.keyCode;
@@ -1216,16 +1288,29 @@ enum { NilFocusDisplacedCap = 8 };
         if (activeModes.useEnglish) {
             if (orphanHostMark && !hasCmdOptCtrl) [_session retractOrphanMarkInClient:sender];
             else if (!markUnconfirmed && !unconfirmedContinuousTyping &&
-                     (_session.raw.length || _session.inlinePrefix.length)) {
+                     _session.hasActiveComposition) {
                 [self commitComposition:sender];
             }
             return NO;
+        }
+
+        if (activeModes.punctuationShortcut && !_session.hasActiveComposition && !orphanHostMark &&
+            !markUnconfirmed && !unconfirmedContinuousTyping && focused &&
+            (flags & NSEventModifierFlagDeviceIndependentFlagsMask) == NSEventModifierFlagControl &&
+            key == kVK_ANSI_Period && [event.charactersIgnoringModifiers isEqual:@"."]) {
+            if (event.isARepeat) return YES;
+            if (activeModes.appPunctuation == QPPunctuationInherit)
+                activeModes.englishPunctuation = !activeModes.englishPunctuation;
+            else activeModes.appPunctuation = activeModes.usesEnglishPunctuation ? QPPunctuationChinese : QPPunctuationEnglish;
+            [self resetLanguageContext];
+            return YES;
         }
 
         if (markUnconfirmed || unconfirmedContinuousTyping) {
             if (hasDisallowedMods) return NO;
             NSString *chars = event.characters;
             unichar ch = (chars.length == 1) ? [chars characterAtIndex:0] : 0;
+            if (_session.quickPick && ch == '/' && _session.raw.length) return YES;
             if (markUnconfirmed) {
                 if (key == kVK_Escape || key == kVK_Delete) {
                     [_session discardPendingChoices];
@@ -1290,7 +1375,19 @@ enum { NilFocusDisplacedCap = 8 };
                 return NO;
             }
         }
+        // Keep the current row stable until the next composition.
+        if (!_session.hasActiveComposition && !_session.predicting) {
+            _session.candidateCount = activeModes.candidateCount;
+            _session.candidateFontSize = activeModes.candidateFontSize;
+            _session.pairPunctuation = activeModes.pairPunctuation;
+        }
+        if (!_session.hasActiveComposition) {
+            _session.spelling = activeModes.spelling;
+            _session.fuzzySounds = activeModes.fuzzySounds;
+            _session.quickPick = activeModes.quickPick;
+        }
         _session.pagingKeys = activeModes.pagingKeys;
+        _session.englishPunctuation = activeModes.usesEnglishPunctuation;
         if (![_session key:key characters:event.characters flags:flags]) {
             if (orphanHostMark && !hasCmdOptCtrl) [_session retractOrphanMarkInClient:sender];
             if (hadPrediction) [self hidePalettes];

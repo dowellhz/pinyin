@@ -6,13 +6,6 @@ static NSColor *inkColor(unsigned rgb) {
                                blue:(rgb & 255)/255.0 alpha:1];
 }
 
-static NSFont *wordFont(void) {
-    static NSFont *f;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ f = [NSFont systemFontOfSize:16]; });
-    return f;
-}
-
 static NSFont *syllableFont(void) {
     static NSFont *f;
     static dispatch_once_t once;
@@ -49,6 +42,8 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     // NSView owns -layout. Do not synthesize a structure-returning getter for it.
     CandidateLayout _geometry;
     BOOL _predicting;
+    NSInteger _columns;
+    NSDictionary *_wordStyle;
     NSRect _lastVisible;
     NSRect _lastCaret;
     NSInteger _lastTotal;
@@ -61,7 +56,11 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     NSInteger start = session.pageStart;
     BOOL expanded = [session respondsToSelector:@selector(expanded)] && session.expanded;
     NSInteger total = (NSInteger)session.items.count;
-    NSInteger count = MIN(expanded ? GridSize : PageSize, total - start);
+    NSInteger columns = [session respondsToSelector:@selector(candidateCount)] ? session.candidateCount : PageSize;
+    if (columns != 5 && columns != 7) columns = PageSize;
+    NSInteger size = [session respondsToSelector:@selector(candidateFontSize)] ? session.candidateFontSize : 16;
+    if (size < 13 || size > 24) size = 16;
+    NSInteger count = MIN(expanded ? 3 * columns : columns, total - start);
     NSString *syl = [session respondsToSelector:@selector(syllableLabel)] ? session.syllableLabel : nil;
     NSInteger sel = session.selection - start;
 
@@ -74,7 +73,8 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
         [labels addObject:label];
     }
 
-    if (_labels && _predicting == predicting && _selected == sel &&
+    NSFont *font = _wordStyle[NSFontAttributeName];
+    if (_labels && _columns == columns && font.pointSize == size && _predicting == predicting && _selected == sel &&
         _lastStart == start && _lastTotal == total && _lastExpanded == expanded &&
         NSEqualRects(_lastVisible, visible) && NSEqualRects(_lastCaret, caret) &&
         ((_syllableLabel == syl) || (_syllableLabel && syl && [_syllableLabel isEqualToString:syl])) &&
@@ -90,24 +90,24 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     _lastTotal = total;
     _lastExpanded = expanded;
 
-    static NSDictionary *wordMeasureStyle;
+    _columns = columns;
+    if (font.pointSize != size) _wordStyle = @{NSFontAttributeName:[NSFont systemFontOfSize:size]};
     static NSDictionary *sylMeasureStyle;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        wordMeasureStyle = @{NSFontAttributeName: wordFont()};
         sylMeasureStyle = @{NSFontAttributeName: syllableFont()};
     });
 
     CGFloat widths[GridSize] = {0};
     for (NSInteger i = 0; i < count; ++i) {
-        widths[i] = [labels[(NSUInteger)i] sizeWithAttributes:wordMeasureStyle].width;
+        widths[i] = [labels[(NSUInteger)i] sizeWithAttributes:_wordStyle].width;
     }
     self.syllableLabel = syl;
     CGFloat leading = 0;
     if (_syllableLabel.length) {
         leading = ceil([_syllableLabel sizeWithAttributes:sylMeasureStyle].width)+23;
     }
-    _geometry = positionCandidates(visible, caret, widths, start, total, leading, expanded);
+    _geometry = layoutCandidates(visible, caret, widths, start, total, leading, expanded, columns, size);
     self.labels = labels;
     self.selected = sel;
     if (outChanged) *outChanged = YES;
@@ -181,7 +181,7 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     }
     static NSString *const kDigits[9] = {@"1",@"2",@"3",@"4",@"5",@"6",@"7",@"8",@"9"};
     NSFont *dFont = digitFont();
-    NSFont *wFont = wordFont();
+    NSFont *wFont = _wordStyle[NSFontAttributeName];
     NSParagraphStyle *style = truncatingParagraphStyle();
     NSDictionary *activeDigitAttrs = @{NSFontAttributeName: dFont, NSForegroundColorAttributeName: accent};
     NSDictionary *idleDigitAttrs = @{NSFontAttributeName: dFont, NSForegroundColorAttributeName: secondary};
@@ -196,12 +196,12 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
             [shape fill];
             if (contrast) { [accent setStroke]; [shape stroke]; }
         }
-        NSString *number = _predicting ? @"⇥" : (i/PageSize == _selected/PageSize ? kDigits[i % PageSize] : @"");
+        NSString *number = _predicting ? @"⇥" : (i/_columns == _selected/_columns ? kDigits[i % _columns] : @"");
         if (number.length) {
             [number drawAtPoint:NSMakePoint(NSMinX(box)+8, NSMidY(box)-7)
                  withAttributes:(active ? activeDigitAttrs : idleDigitAttrs)];
         }
-        NSRect line = NSMakeRect(NSMinX(box)+20, NSMidY(box)-11, MAX(0,NSWidth(box)-28), 22);
+        NSRect line = NSMakeRect(NSMinX(box)+20, NSMidY(box)-ceil(wFont.pointSize/2)-3, MAX(0,NSWidth(box)-28), wFont.pointSize+7);
         [_labels[i] drawInRect:line withAttributes:(active ? activeWordAttrs : idleWordAttrs)];
     }
 }

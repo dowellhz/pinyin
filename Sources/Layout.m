@@ -1,20 +1,22 @@
 #import "Layout.h"
 
-CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
+CandidateLayout layoutCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
                                    NSInteger start, NSInteger total, CGFloat leading,
-                                   BOOL expanded) {
+                                   BOOL expanded, NSInteger columns, CGFloat fontSize) {
     CandidateLayout result = {0};
     if (start < 0 || start >= total) return result;
-    NSInteger capacity = expanded ? GridSize : PageSize;
+    if (columns != 5 && columns != 7) columns = PageSize;
+    CGFloat pitch = 32 + MAX(0, fontSize - 16);
+    NSInteger capacity = expanded ? columns * 3 : columns;
     result.count = MIN(capacity, total-start);
-    NSInteger rows = (result.count + PageSize-1)/PageSize;
+    NSInteger rows = (result.count + columns-1)/columns;
     result.canGoBack = start > 0;
     result.canGoForward = start + capacity < total;
     CGFloat controls = total > capacity ? 48 : 0;
-    CGFloat height = 8 + 32*rows;
+    CGFloat height = 8 + pitch*rows;
     CGFloat width = 0;
     for (NSInteger row=0; row<rows; ++row) {
-        NSInteger count = MIN(PageSize, result.count-row*PageSize);
+        NSInteger count = MIN(columns, result.count-row*columns);
         CGFloat available = NSWidth(visible)-10-leading-controls-2*(count-1);
         // Give short labels their natural width and share the remaining space
         // between long ones, so the last suggestion never gets just an ellipsis.
@@ -23,7 +25,7 @@ CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *
             CGFloat remaining=available;
             NSInteger flexible=count;
             for (NSInteger i=0; i<count; ++i) {
-                CGFloat natural=ceil(widths[row*PageSize+i])+30;
+                CGFloat natural=ceil(widths[row*columns+i])+30;
                 if (natural<=cap) { remaining-=natural; --flexible; }
             }
             if (!flexible || floor(remaining/flexible)<=cap) break;
@@ -31,16 +33,16 @@ CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *
         }
         CGFloat x = 5+leading;
         for (NSInteger i=0; i<count; ++i) {
-            NSInteger k = row*PageSize+i;
+            NSInteger k = row*columns+i;
             CGFloat w = MIN(ceil(widths[k])+30, cap);
-            result.choices[k] = NSMakeRect(x,5+(rows-row-1)*32,w,30);
+            result.choices[k] = NSMakeRect(x,5+(rows-row-1)*pitch,w,pitch-2);
             x += w+2;
         }
         width = MAX(width,x+3+controls);
     }
     if (controls) {
-        result.previous = NSMakeRect(width-51, 4+(rows-1)*16, 24, 32);
-        result.next = NSMakeRect(width-27, 4+(rows-1)*16, 24, 32);
+        result.previous = NSMakeRect(width-51, 4+(rows-1)*pitch/2, 24, pitch);
+        result.next = NSMakeRect(width-27, 4+(rows-1)*pitch/2, 24, pitch);
     }
     CGFloat left = MAX(NSMinX(visible), MIN(NSMinX(caret), NSMaxX(visible)-width));
     CGFloat bottom = NSMinY(caret)-height-4;
@@ -48,6 +50,11 @@ CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *
     bottom = MAX(NSMinY(visible), MIN(bottom, NSMaxY(visible)-height));
     result.frame = NSMakeRect(round(left), round(bottom), width, height);
     return result;
+}
+
+CandidateLayout positionCandidates(NSRect visible, NSRect caret, const CGFloat *widths,
+                                   NSInteger start, NSInteger total, CGFloat leading, BOOL expanded) {
+    return layoutCandidates(visible, caret, widths, start, total, leading, expanded, PageSize, 16);
 }
 
 NSInteger choiceAtPoint(CandidateLayout layout, NSPoint point) {

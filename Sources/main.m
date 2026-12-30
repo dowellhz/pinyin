@@ -130,6 +130,12 @@ int main(int argc, const char **argv) {
         }
 
         ObserveInputApps(modes);
+#if !QP_MAC_STORE
+        if (argc == 2 && !strcmp(argv[1], "--settings")) {
+            // An explicit launch can precede the first IMK client. Use the shared preferences.
+            dispatch_async(dispatch_get_main_queue(), modes.openSettings);
+        }
+#endif
         [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
                                                         object:NSApp
                                                          queue:nil
