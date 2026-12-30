@@ -283,6 +283,7 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
             NSButton *item = button(sidebar,title,NSMakeRect(14,482-48*(NSInteger)buttons.count,172,41),self,@selector(changePage:));
             item.tag = buttons.count;
             item.bordered = NO;
+            item.focusRingType = NSFocusRingTypeNone;
             item.alignment = NSTextAlignmentLeft;
             item.wantsLayer = YES;
             item.layer.cornerRadius = 10;

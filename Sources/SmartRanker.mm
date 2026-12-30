@@ -1615,38 +1615,120 @@ static NSArray<Candidate *> *rerankT9(Engine *engine, LocalRank *model, NSString
 #endif
 
 #if TARGET_OS_OSX && defined(QP_NATIVE_ONLY)
-// Score each half once. Weight the join twice because the dictionaries
-// already rank the halves independently. Only the best new pairs need the LM.
-static void expandInitialPairs(Engine *engine, NSData *pairs, NSString *key,
-                               NSMutableOrderedSet<NSString *> *pool) {
-    NSArray<NSString *> *left = [engine twoCharacterWordsForInitials:[key substringToIndex:2]];
-    NSArray<NSString *> *right = [engine twoCharacterWordsForInitials:[key substringFromIndex:2]];
-    if (!left.count || !right.count) return;
-    qp_readings::Transitions transitions(pairs);
-    struct Tail { unichar first; int cost; };
-    std::vector<Tail> tails;
-    tails.reserve(right.count);
-    for (NSString *word in right) {
-        unichar first = [word characterAtIndex:0];
-        tails.push_back({first, transitions.cost(first, [word characterAtIndex:1])});
-    }
-    struct Join { int cost; NSUInteger left, right; };
-    std::vector<Join> joins;
-    joins.reserve(left.count * right.count);
-    for (NSUInteger i = 0; i < left.count; ++i) {
-        unichar first = [left[i] characterAtIndex:0];
-        unichar last = [left[i] characterAtIndex:1];
-        int head = transitions.cost(0, first) + transitions.cost(first, last);
-        for (NSUInteger j = 0; j < tails.size(); ++j) {
-            int join = transitions.cost(last, tails[j].first);
-            joins.push_back({head + 2 * join + tails[j].cost + 5 * int(i + j), i, j});
+// Fill gaps only after literal ranking and spelling repair have settled. A
+// fallback unigram probability is not evidence that two characters go together.
+static NSArray<Candidate *> *completeTwoSyllables(Engine *engine, LocalRank *model, NSString *key,
+                                                  NSArray<Candidate *> *list) {
+    Candidate *first = list.firstObject;
+    if (key.length < 3 || key.length > 12 || list.count < 3 || first.consumed != key.length ||
+        first.text.length != 2 || !han(first.text) || first.composedInitials || !model.pairs) return list;
+    NSUInteger visible = MIN(list.count, (NSUInteger)PageSize);
+    NSUInteger room = PageSize - visible, prefix = visible;
+    for (NSUInteger i = 0; i < visible; ++i) {
+        Candidate *item = list[i];
+        if (item.corrected || item.personalName || item.customWord || item.modelName) return list;
+        if (item.consumed < key.length) {
+            if (prefix == visible) prefix = i;
+            else ++room;
         }
     }
-    std::stable_sort(joins.begin(), joins.end(), [](const Join &a, const Join &b) { return a.cost < b.cost; });
+    // A page with five complete readings already has enough whole-word choices.
+    if (!room || prefix >= 5) return list;
+    NSArray<NSString *> *parts = [engine syllables:key];
+    if (parts.count != 2 || ![[parts componentsJoinedByString:@""] isEqual:key]) return list;
+    qp_readings::Letters left, right;
+    if (!qp_readings::letters(engine, model, parts[0], left) ||
+        !qp_readings::letters(engine, model, parts[1], right)) return list;
+
+    qp_readings::Transitions table(model.pairs);
+    struct Pair { int cost, rank; unichar text[2]; };
+    std::vector<Pair> pairs;
+    for (int i = 0; i < std::min(16, left.count); ++i) {
+        unichar a = left.chars[i];
+        int start = table.cost(0, a);
+        for (int j = 0; j < std::min(16, right.count); ++j) {
+            unichar b = right.chars[j];
+            bool attested;
+            int cost = table.cost(a, b, &attested);
+            if (attested) pairs.push_back({start + cost, i + j, {a, b}});
+        }
+    }
+    if (pairs.empty()) return list;
+    std::stable_sort(pairs.begin(), pairs.end(), [](const Pair &a, const Pair &b) {
+        return a.cost != b.cost ? a.cost < b.cost : a.rank < b.rank;
+    });
+    NSArray *page = [list subarrayWithRange:NSMakeRange(0, visible)];
+    NSMutableDictionary *direct = [NSMutableDictionary dictionary];
+    [engine twoCharDirectCosts:key into:direct];
+    NSUInteger slot = direct[list[2].text] ? MIN(5u, list.count) : 2;
+    room = MIN(room, 2u);
+    for (const Pair &pair : pairs) {
+        NSString *word = [NSString stringWithCharacters:pair.text length:2];
+        BOOL shown = NO;
+        for (Candidate *item in page) {
+            if ([item.text isEqual:word]) { shown = YES; break; }
+        }
+        if (shown) continue;
+        NSArray *next = placeCandidate(list, word, key.length, slot);
+        if (next == list) continue;
+        list = next;
+        if (--room == 0) break;
+        slot = MIN(list.count, MAX(slot + 1, 5u));
+    }
+    // Keep the first selectable cut on even the smallest page.
+    if (prefix == 4 && prefix < visible && list[prefix] != page[prefix]) {
+        Candidate *cut = page[prefix];
+        list = placeCandidate(list, cut.text, cut.consumed, prefix);
+    }
+    return list;
+}
+
+// Score the four characters in order, including the boundary between words.
+// Prefer balanced cuts on close scores. Repeated joins share one model slot.
+static void expandInitialPairs(Engine *engine, NSData *pairs, NSString *key,
+                               NSMutableOrderedSet<NSString *> *pool) {
+    qp_readings::Transitions transitions(pairs);
+    struct Join { int cost, cut; NSUInteger left, right; };
+    std::vector<Join> joins;
+    joins.reserve(24 * 24 + 2 * 8 * 8);
+    NSArray<NSString *> *heads[4], *tails[4];
+    for (int cut : {2, 1, 3}) {
+        heads[cut] = [engine segmentWordsForInitials:[key substringToIndex:cut]];
+        tails[cut] = [engine segmentWordsForInitials:[key substringFromIndex:cut]];
+        if (!heads[cut].count || !tails[cut].count) continue;
+        struct Tail { unichar first; int cost; };
+        std::vector<Tail> ends;
+        ends.reserve(tails[cut].count);
+        for (NSString *word in tails[cut]) {
+            unichar t[3];
+            [word getCharacters:t range:NSMakeRange(0, 4 - cut)];
+            int cost = 0;
+            for (int j = 1; j < 4 - cut; ++j) cost += transitions.cost(t[j-1], t[j]);
+            ends.push_back({t[0], cost});
+        }
+        for (NSUInteger i = 0; i < heads[cut].count; ++i) {
+            unichar t[3];
+            [heads[cut][i] getCharacters:t range:NSMakeRange(0, cut)];
+            int head = transitions.cost(0, t[0]) + (cut == 2 ? 0 : 6);
+            for (int j = 1; j < cut; ++j) head += transitions.cost(t[j-1], t[j]);
+            for (NSUInteger j = 0; j < ends.size(); ++j) {
+                int join = transitions.cost(t[cut-1], ends[j].first);
+                joins.push_back({head + join + ends[j].cost + 3 * int(i + j), cut, i, j});
+            }
+        }
+    }
+    auto worse = [](const Join &a, const Join &b) {
+        if (a.cost != b.cost) return a.cost > b.cost;
+        if (a.cut != b.cut) return a.cut > b.cut;
+        return a.left != b.left ? a.left > b.left : a.right > b.right;
+    };
+    std::make_heap(joins.begin(), joins.end(), worse);
     const NSUInteger limit = MIN(pool.count + 8, 40u);
-    for (const Join &join : joins) {
-        if (pool.count >= limit) break;
-        [pool addObject:[left[join.left] stringByAppendingString:right[join.right]]];
+    while (!joins.empty() && pool.count < limit) {
+        const Join &best = joins.front();
+        [pool addObject:[heads[best.cut][best.left] stringByAppendingString:tails[best.cut][best.right]]];
+        std::pop_heap(joins.begin(), joins.end(), worse);
+        joins.pop_back();
     }
 }
 #endif
@@ -2152,6 +2234,10 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                                              allowEdits,state ? &state->search : nullptr);
             } catch (const std::exception &) { /* Keep the completed lexical ranking. */ }
         }
+#if TARGET_OS_OSX
+        if (net && net->modern && !context.length && !t9)
+            localResult = completeTwoSyllables(self->_fragments, self->_model, key, localResult);
+#endif
         if (net) net->prefix=nullptr;
         if (late && state && publish && localResult!=items && ticket==state->request.load()) {
             dispatch_async(dispatch_get_main_queue(),^{

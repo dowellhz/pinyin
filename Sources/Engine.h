@@ -91,7 +91,7 @@ typedef struct {
 - (NSString *)continuationForInput:(NSString *)input context:(NSString *)context;
 - (NSArray<NSString *> *)pureInitialPhrasesForInput:(NSString *)input limit:(NSUInteger)limit;
 #if TARGET_OS_OSX
-- (NSArray<NSString *> *)twoCharacterWordsForInitials:(NSString *)input;
+- (NSArray<NSString *> *)segmentWordsForInitials:(NSString *)input;
 #endif
 - (NSArray<NSString *> *)syllables:(NSString *)input;
 // Each set bit marks a syllable belonging to a dictionary word of at least three characters.

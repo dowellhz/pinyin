@@ -1756,28 +1756,32 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
 
 #if TARGET_OS_OSX
 // Read the two indexes directly. A normal lookup also returns partial words,
-// spelling corrections and mixed spellings that cannot form a 2 + 2 split.
-- (NSArray<NSString *> *)twoCharacterWordsForInitials:(NSString *)input {
-    if (input.length != 2) return @[];
-    char key[3] = {0};
+// spelling corrections and mixed spellings unrelated to this segment.
+- (NSArray<NSString *> *)segmentWordsForInitials:(NSString *)input {
+    if (!input.length || input.length > 3) return @[];
+    int n = (int)input.length;
+    char key[4] = {0};
     uint32_t initials = 0;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < n; ++i) {
         unichar c = [input characterAtIndex:i];
         if (c < 'a' || c > 'z' || strchr("aeiouv", c)) return @[];
         key[i] = (char)c;
         initials = (initials << 5) | (c - 'a' + 1);
     }
-    Matches m = [self tagged:key length:2 marker:'~' limit:ShortLimit];
-    ShortList compact = {0};
-    if (_short.words) shortMatches(&_short, &compact, initials, 2, 0, 0);
+    // With every initial unrestricted the mapped group is already in score order.
+    const uint32_t segmentLimit = n == 2 ? 24 : 8;
+    Matches m = [self tagged:key length:n marker:'~' limit:segmentLimit];
+    const ShortWord *compact = NULL;
+    uint32_t count = n == 1 ? 0 : shortGroup(&_short, initials, &compact);
     NSMutableOrderedSet<NSString *> *words = [NSMutableOrderedSet orderedSet];
-    for (int i = 0; i < ShortLimit && words.count < ShortLimit; ++i) {
+    for (uint32_t i = 0; i < segmentLimit && words.count < segmentLimit; ++i) {
         if (m.start + i < m.end) {
             const Row *r = [self row:m.start + i];
-            NSString *text = r && r->textSize == 6 ? word(r) : nil;
-            if (text.length == 2 && isHanPoolText(text)) [words addObject:text];
+            NSString *text = r && r->textSize == 3*n ? word(r) : nil;
+            if (text.length == (NSUInteger)n && isHanPoolText(text)) [words addObject:text];
         }
-        if (i < compact.count && words.count < ShortLimit) [words addObject:shortText(compact.items[i])];
+        if (i < count && words.count < segmentLimit && shortValidText(compact + i, n))
+            [words addObject:shortText(compact + i)];
     }
     return words.array;
 }

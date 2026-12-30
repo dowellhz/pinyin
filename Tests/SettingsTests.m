@@ -330,6 +330,10 @@ static void openPage(QPSettings *settings, NSInteger index) {
     assert(nav.count == 7 && button.tag == index);
     assert([button sendAction:button.action to:button.target]);
     assert(button.state == NSControlStateValueOn);
+    for (NSButton *item in nav) {
+        assert(item.focusRingType == NSFocusRingTypeNone);
+        assert(item.state == (item == button ? NSControlStateValueOn : NSControlStateValueOff));
+    }
 }
 
 static void choose(NSPopUpButton *button, NSInteger index) {

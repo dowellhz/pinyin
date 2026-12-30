@@ -392,13 +392,34 @@ static void checkSentence(Engine *engine, SmartRanker *smart, NSString *key,
     assert([s.context isEqual:expected]);
 }
 
+static void checkTwoSyllables(Engine *engine, SmartRanker *smart) {
+    NSArray<Candidate *> *base = [engine lookup:@"shia"];
+    for (NSNumber *size in @[@5, @7, @8]) {
+        Session *session = [[Session alloc] initWithEngine:engine];
+        session.ranker = smart;
+        session.candidateCount = size.integerValue;
+        Editor *editor = [Editor new];
+        type(session, editor, @"shia");
+        NSArray *texts = [session.items valueForKey:@"text"];
+        assert([texts[0] isEqual:base[0].text] && [texts[1] isEqual:base[1].text]);
+        assert([NSSet setWithArray:texts].count == texts.count);
+        for (Candidate *item in base) assert([texts containsObject:item.text]);
+        assert([texts[2] isEqual:@"是啊"] && session.items[2].consumed == 4);
+        NSUInteger cut = [texts indexOfObject:@"是"];
+        assert(cut < size.unsignedIntegerValue && session.items[cut].consumed == 3);
+        type(session, editor, @"3");
+        assert([session.commit isEqual:@"是啊"] && !session.raw.length && !editor.marked);
+    }
+}
+
 static void checkInitialPairs(Engine *engine, SmartRanker *smart) {
-    for (NSString *key in @[@"", @"x", @"x'x", @"xi", @"XX", @"字母", @"x1"])
-        assert(![engine twoCharacterWordsForInitials:key].count);
-    for (NSString *key in @[@"xx", @"jh"]) {
-        NSArray *words = [engine twoCharacterWordsForInitials:key];
-        assert(words.count && words.count <= 16 && [NSSet setWithArray:words].count == words.count);
-        for (NSString *word in words) assert(word.length == 2);
+    for (NSString *key in @[@"", @"xxxx", @"x'x", @"xi", @"XX", @"字母", @"x1"])
+        assert(![engine segmentWordsForInitials:key].count);
+    for (NSString *key in @[@"w", @"xx", @"jh", @"srf"]) {
+        NSArray *words = [engine segmentWordsForInitials:key];
+        assert(words.count && words.count <= (key.length == 2 ? 24u : 8u));
+        assert([NSSet setWithArray:words].count == words.count);
+        for (NSString *word in words) assert(word.length == key.length);
     }
     Session *session = [[Session alloc] initWithEngine:engine];
     session.ranker = smart;
@@ -477,6 +498,7 @@ int main(int argc, char **argv) {
         dispatch_sync([smart valueForKey:@"queue"],^{});
         checkDeadline(smart,base);
         smart.waitForScores=YES;
+        checkTwoSyllables(e,smart);
         checkInitialPairs(e,smart);
         checkWorkContexts(e,smart);
         checkSentence(e,smart,@"duchangdouzaiyingye",@"赌场都在营业",@"赌场都在营业");

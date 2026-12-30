@@ -48,7 +48,8 @@ struct Transitions {
         fallback = start + count;
         edges = fallback + count;
     }
-    int cost(unichar prev, unichar next) const {
+    int cost(unichar prev, unichar next, bool *attested = nullptr) const {
+        if (attested) *attested = false;
         int j = next - 0x4e00, i = prev - 0x4e00;
         if (j < 0 || j >= count) return 255;
         if (i < 0 || i >= count) return start[j];
@@ -59,7 +60,10 @@ struct Transitions {
             int dest = edge[0] + 256 * edge[1];
             if (dest < j) lo = mid + 1;
             else if (dest > j) hi = mid;
-            else return edge[2];
+            else {
+                if (attested) *attested = true;
+                return edge[2];
+            }
         }
         return fallback[j];
     }

@@ -55,26 +55,37 @@ typedef struct {
     int count;
 } ShortList;
 
+static uint32_t shortGroup(const ShortIndex *db, uint32_t initials, const ShortWord **words) {
+    const ShortKey *group = shortFind(db->groups, db->groupCount, initials);
+    if (!group) return 0;
+    uint32_t end = group+1 == db->groups+db->groupCount ? db->wordCount : group[1].value;
+    if (end > db->wordCount || group->value >= end || end-group->value > 4096) return 0;
+    *words = db->words + group->value;
+    return end - group->value;
+}
+
+static int shortValidText(const ShortWord *word, int length) {
+    int j = 0;
+    while (j < length && word->text[j] >= 0x4e00 && word->text[j] <= 0x9fff) ++j;
+    if (j != length) return 0;
+    while (j < 4 && !word->text[j]) ++j;
+    return j == 4;
+}
+
 static void shortMatches(const ShortIndex *db, ShortList *out, uint32_t initials,
                          int length, uint32_t mask, uint32_t slots) {
-    const ShortKey *group = shortFind(db->groups, db->groupCount, initials);
-    if (!group) return;
-    uint32_t end = group+1 == db->groups+db->groupCount ? db->wordCount : group[1].value;
-    if (end > db->wordCount || group->value >= end || end-group->value > 4096) return;
+    const ShortWord *words = NULL;
+    uint32_t count = shortGroup(db, initials, &words);
     int exact = length == 2 && mask == 0xfff;
-    for (uint32_t i = group->value; i < end; ++i) {
-        const ShortWord *word = db->words + i;
+    for (uint32_t i = 0; i < count; ++i) {
+        const ShortWord *word = words + i;
         if ((word->reading & mask) != slots) continue;
         uint8_t score = word->reading >> (exact ? 16 : 24);
         if (out->count == ShortLimit && score <= out->scores[ShortLimit-1]) {
             if (exact) continue;
             break;
         }
-        int j = 0;
-        while (j < length && word->text[j] >= 0x4e00 && word->text[j] <= 0x9fff) ++j;
-        if (j != length) continue;
-        while (j < 4 && !word->text[j]) ++j;
-        if (j != 4) continue;
+        if (!shortValidText(word, length)) continue;
         int pos = 0;
         while (pos < out->count && out->scores[pos] >= score) ++pos;
         if (out->count < ShortLimit) ++out->count;
