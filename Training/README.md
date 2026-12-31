@@ -8,6 +8,9 @@
 
 | 文档 | 内容说明 |
 |---|---|
+| [RECIPE_8M.md](RECIPE_8M.md) | **五组等量重训** · 每组 2.4 亿个目标，对话占比、余弦退火、标点边界、跨句拼接与权重平均的影响 |
+| [PROGRESSIVE_8M.md](PROGRESSIVE_8M.md) | **8M 从零训练实测** · [验证损失曲线](figures/progressive-8m.svg)、17 次测量、双端八类命中率和逐键延迟 |
+| [NEXT_8M.md](NEXT_8M.md) | **新一轮 8M 设计** · 四键简拼漏召回定位、轻量初筛、从零训练的数据边界和停止条件 |
 | [MODEL.md](MODEL.md) | **模型实操指南** · [训练曲线与发布权重](MODEL.md#从训练日志追到发布权重)、[数据集清单](CORPUS.md#八层模型的训练数据)、三组 CPU 续训对照、从零训练、INT8 导出、[1,000 题复测](MODEL.md#公开题库实测)与[八类误差分析](MODEL.md#八类诊断与误差分析) |
 | [MODEL_HISTORY.md](MODEL_HISTORY.md) | **十二代演进通俗全记录**：从初代实验、`1.2–1.3` `ModernLM-8M` 到当前 `ModernLMv2-8M`（`QPCAUS10`）的痛点、取舍与搜狗/百度完整对比 |
 | [TRAINING_LESSONS.md](TRAINING_LESSONS.md) | **`ModernLMv2-8M`（`QPCAUS10`）训练与协同教训**：INT4 vs INT8 取舍、16M 跨尺度蒸馏、`<bos>` 后半句根因训练、双模态防误纠与神经词格经验总结 |

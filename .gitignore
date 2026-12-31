@@ -1,5 +1,8 @@
 /build/
 /Store.local.xcconfig
+# Local submission and release notes
+/docs/MAC_APP_STORE_REVIEW.md
+/docs/RELEASE_READINESS.md
 /Experiments/
 /AccuracyBench/
 /Tools/retain_backup.swift

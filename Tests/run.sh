@@ -39,9 +39,10 @@ clang "${flags[@]}" -DQINGPIN_TESTING Sources/Engine.m Sources/Session.m Sources
 build/productivity-tests "$db"
 build/session-tests "$db"
 build/client-tests "$db"
-python3 Tools/lexicon.py build/small.bin
+python3 -m Tests.build_small_lexicon "$db"
 build/session-tests build/small.bin
 build/client-tests build/small.bin
+build/web-input-tests build/small.bin
 codesign --verify --strict build/QingPin.app
 build/QingPin.app/Contents/MacOS/QingPin --check
 BENCH=1 build/query "$db" nihao shijie shurufa zhongguo nh zgrm pinyinshurufa woaini jintiantianqihenhao woshizhongguoren wojintianqushanghai

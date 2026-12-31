@@ -347,11 +347,11 @@ static void checkContinuousWebInput(Engine *engine) {
 // Keep the host behind for the entire event. A test which catches up in
 // selectedRange only exercises the synchronous recovery path.
 static void checkDelayedWebInput(Engine *engine) {
-    enum { OneEmpty, Two, TwoEmpty, Three, LateEmpty, MovedEmpty, Ongoing };
+    enum { OneEmpty, Two, TwoEmpty, Three, LateEmpty, MovedEmpty, LeftTwo, RightTwo, Ongoing };
     for (int mode = OneEmpty; mode <= Ongoing; ++mode) {
         for (NSString *key in @[@" ",@"1",@"\r"]) {
             Document *doc = [Document new];
-            doc.text = @"前";
+            doc.text = mode == LeftTwo ? @"前😀" : @"前";
             _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
             client.target = doc;
             QingInputController *ctl = serverController(engine,client,nil);
@@ -367,6 +367,9 @@ static void checkDelayedWebInput(Engine *engine) {
             if (mode == OneEmpty) doc.marked = @"an";
             if (mode == Two || mode == TwoEmpty || mode == Three || mode == Ongoing) doc.marked = @"a";
             if (mode == MovedEmpty) doc.text = @"";
+            // A surrogate pair moves the mark by exactly two UTF-16 units.
+            if (mode == LeftTwo) doc.text = @"前";
+            if (mode == RightTwo) doc.text = @"前😀";
             assert(ctl.candidatesVisible);
             NSString *before = doc.text;
             NSString *expected = [key isEqual:@"\r"] ? ctl.session.raw : ctl.session.items.firstObject.text;
@@ -534,10 +537,10 @@ static void checkWebCommitRetry(Engine *engine) {
 }
 
 static void checkWebRetryGuards(Engine *engine) {
-    enum { Persistent, FarMove, DistantCaret, Overlap };
+    enum { Persistent, FarMove, LeftThree, RightThree, DistantCaret, Overlap };
     for (int mode = Persistent; mode <= Overlap; ++mode) {
         Document *doc = [Document new];
-        doc.text = @"前文";
+        doc.text = mode == LeftThree ? @"前😀" : @"前文";
         _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
         client.target = doc;
         QingInputController *ctl = serverController(engine,client,nil);
@@ -558,6 +561,8 @@ static void checkWebRetryGuards(Engine *engine) {
         } else {
             doc.nilAttributedSubstringCount = 20;
             if (mode == FarMove) doc.text = @"一段完全不同的前文";
+            else if (mode == LeftThree) doc.text = @"";
+            else if (mode == RightThree) doc.text = @"前文后😀";
             else {
                 doc.marked = @"a";
                 doc.useOverrideSelectedRange = YES;

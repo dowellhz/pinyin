@@ -22,6 +22,8 @@
 
 发版提交时**请勿盲目使用 `git add -A`**。先执行 `git status --short` 检查 `docs/` 下是否存在无需随正式版入库的未跟踪临时审查草稿（如 `docs/*_REVIEW.md`、`docs/IME_SYSTEM_AUDIT.md`、`docs/MACOS_STABILITY_TESTS.md`），仅暂存正式跟踪的源码、资源与文档。
 
+暂存后运行 `python3 Tools/check_doc_links.py`。脚本只读取 Git 暂存区，检查 Markdown 正文中的相对文件和目录链接，不校验外部网址或页内锚点。修改训练说明时，把引用的实验报告、曲线和原始表格一并暂存。未暂存的文件即使本地存在，检查也会报缺失。
+
 ---
 
 ## 二、模型资源与 SHA-256 清单强绑定约束

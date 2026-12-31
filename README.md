@@ -165,7 +165,7 @@
 需 Apple Silicon Mac、Xcode Command Line Tools 与 Python 3.9+（构建期仅用标准库编译词表与校验 SHA-256，运行时无需 Python）：
 
 ```sh
-./build.sh                            # 构建默认精简词库版 build/QingPin.app（116,507 条基础字词，索引 9.13 MiB）
+./build.sh                            # 构建默认公开词库版 build/QingPin.app（116,507 条基础字词，索引 9.13 MiB）
 ./build.sh --local                    # 构建本机扩充版（结合 macOS 系统简体词典，仅限本机自用，请勿分发）
 ./build.sh --local 自定义.tsv            # 追加自定义三列 TSV 词表（格式见 Data/phrases.tsv）
 ./installer.sh                        # 重新构建公开词库版及图形安装器 build/安装字在.app

@@ -141,7 +141,7 @@ def continuations(entries):
                 yield '^' + key, word, cut
 
 
-def build(output, local, imports):
+def build(output, local, imports, *, include_second_tier=True):
     # File layout: magic + count + uint32 offsets. Rows are ordered by key
     # then cost. Store syllable boundaries so xi'an cannot match 先.
     rows = {}
@@ -221,11 +221,12 @@ def build(output, local, imports):
     for word, parts, freq in read_tsv(ROOT / 'Data/domains.tsv'):
         known.setdefault(word, parts)
         add(word, parts, freq)
-    # Keep the second tier out of the abbreviation and one-edit indexes.
-    # A small prior lets the local model recover homophones without giving
-    # these words the same standing as a high-frequency spelling.
-    for word, parts, freq in read_tsv(ROOT / 'Data/common.tsv'):
-        add(word, parts, min(600, freq // 50))
+    if include_second_tier:
+        # Keep the second tier out of the abbreviation and one-edit indexes.
+        # A small prior lets the local model recover homophones without giving
+        # these words the same standing as a high-frequency spelling.
+        for word, parts, freq in read_tsv(ROOT / 'Data/common.tsv'):
+            add(word, parts, min(600, freq // 50))
     # Keep two-letter shortcuts from being flooded by new homophones.
     online = list(read_tsv(ROOT / 'Data/online.tsv'))
     colloquial = list(read_tsv(ROOT / 'Data/colloquial.tsv'))

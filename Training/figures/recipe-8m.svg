@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 590" width="1120" height="590" role="img" aria-labelledby="title desc"><title id="title">五组等量预训练</title><desc id="desc">每组使用 2.4 亿个有效预测目标。左侧显示七次验证的最后一步权重交叉熵，右侧显示末三次权重平均后的交叉熵。</desc><rect width="1120" height="590" rx="18" fill="#fafbf9"/><g font-family="system-ui, PingFang SC, Microsoft YaHei, sans-serif">
+<text x="52" y="51" font-size="27" fill="#183333" font-weight="700" text-anchor="start">同样训练 2.4 亿个目标，哪一步改善了验证损失？</text>
+<text x="52" y="85" font-size="16" fill="#506766" font-weight="450" text-anchor="start">10,000 条固定验证样本  ·  每字交叉熵越低越好  ·  折线使用单次检查点</text>
+<line x1="112" y1="438.0" x2="802" y2="438.0" stroke="#d7e1dc" stroke-width="1" stroke-dasharray="none"/>
+<text x="93" y="443.0" font-size="16" fill="#183333" font-weight="450" text-anchor="end">4.0</text>
+<line x1="112" y1="396.50000000000017" x2="802" y2="396.50000000000017" stroke="#d7e1dc" stroke-width="1" stroke-dasharray="none"/>
+<text x="93" y="401.50000000000017" font-size="16" fill="#183333" font-weight="450" text-anchor="end">4.1</text>
+<line x1="112" y1="354.99999999999994" x2="802" y2="354.99999999999994" stroke="#d7e1dc" stroke-width="1" stroke-dasharray="none"/>
+<text x="93" y="359.99999999999994" font-size="16" fill="#183333" font-weight="450" text-anchor="end">4.2</text>
+<line x1="112" y1="313.50000000000006" x2="802" y2="313.50000000000006" stroke="#d7e1dc" stroke-width="1" stroke-dasharray="none"/>
+<text x="93" y="318.50000000000006" font-size="16" fill="#183333" font-weight="450" text-anchor="end">4.3</text>
+<line x1="112" y1="271.9999999999999" x2="802" y2="271.9999999999999" stroke="#d7e1dc" stroke-width="1" stroke-dasharray="none"/>
+<text x="93" y="276.9999999999999" font-size="16" fill="#183333" font-weight="450" text-anchor="end">4.4</text>
+<line x1="112" y1="230.5" x2="802" y2="230.5" stroke="#d7e1dc" stroke-width="1" stroke-dasharray="none"/>
+<text x="93" y="235.5" font-size="16" fill="#183333" font-weight="450" text-anchor="end">4.5</text>
+<line x1="112" y1="189.00000000000014" x2="802" y2="189.00000000000014" stroke="#d7e1dc" stroke-width="1" stroke-dasharray="none"/>
+<text x="93" y="194.00000000000014" font-size="16" fill="#183333" font-weight="450" text-anchor="end">4.6</text>
+<line x1="112" y1="147.49999999999994" x2="802" y2="147.49999999999994" stroke="#d7e1dc" stroke-width="1" stroke-dasharray="none"/>
+<text x="93" y="152.49999999999994" font-size="16" fill="#183333" font-weight="450" text-anchor="end">4.7</text>
+<text x="112.0" y="467" font-size="16" fill="#183333" font-weight="450" text-anchor="middle">50</text>
+<text x="293.57894736842104" y="467" font-size="16" fill="#183333" font-weight="450" text-anchor="middle">100</text>
+<text x="475.1578947368421" y="467" font-size="16" fill="#183333" font-weight="450" text-anchor="middle">150</text>
+<text x="656.7368421052631" y="467" font-size="16" fill="#183333" font-weight="450" text-anchor="middle">200</text>
+<text x="802.0" y="467" font-size="16" fill="#183333" font-weight="450" text-anchor="middle">240</text>
+<text x="450" y="511" font-size="16" fill="#183333" font-weight="450" text-anchor="middle">累计有效目标（百万）</text>
+<line x1="112" y1="419.3330510000001" x2="802" y2="419.3330510000001" stroke="#434b4b" stroke-width="1.4" stroke-dasharray="5 5"/>
+<text x="120" y="410" font-size="14" fill="#183333" font-weight="450" text-anchor="start">发布版 4.0450</text>
+<text x="846" y="154" font-size="18" fill="#183333" font-weight="650" text-anchor="start">末三次权重平均</text>
+<polyline fill="none" stroke="#68747d" stroke-linejoin="round" stroke-width="2.7" points="112.04,199.53 293.60,225.58 475.21,257.07 656.77,304.27 729.38,285.82 765.69,290.37 802.00,326.55"/>
+<circle cx="112.04499163157895" cy="199.52525477456243" r="3.4" fill="#68747d"/>
+<circle cx="293.5983545263158" cy="225.58241465711805" r="3.4" fill="#68747d"/>
+<circle cx="475.2111554736842" cy="257.06782897988256" r="3.4" fill="#68747d"/>
+<circle cx="656.7728165263158" cy="304.2700976045944" r="3.4" fill="#68747d"/>
+<circle cx="729.3834231052632" cy="285.82291801539867" r="3.4" fill="#68747d"/>
+<circle cx="765.690264368421" cy="290.3653286813194" r="3.4" fill="#68747d"/>
+<circle cx="802.0" cy="326.54546916983315" r="3.4" fill="#68747d"/>
+<text x="846" y="201" font-size="16" fill="#68747d" font-weight="550" text-anchor="start">A 原方案</text>
+<text x="1069" y="201" font-size="17" fill="#68747d" font-weight="650" text-anchor="end">4.2111</text>
+<polyline fill="none" stroke="#a05f28" stroke-linejoin="round" stroke-width="2.7" points="112.02,231.06 293.61,282.42 475.19,308.09 656.78,320.71 729.38,338.82 765.70,301.61 802.00,316.62"/>
+<circle cx="112.01885152631579" cy="231.06147763795252" r="3.4" fill="#a05f28"/>
+<circle cx="293.60774215789473" cy="282.41596236381076" r="3.4" fill="#a05f28"/>
+<circle cx="475.1884108947368" cy="308.0864024752094" r="3.4" fill="#a05f28"/>
+<circle cx="656.7768838947369" cy="320.70516384969915" r="3.4" fill="#a05f28"/>
+<circle cx="729.3838952105264" cy="338.815961341678" r="3.4" fill="#a05f28"/>
+<circle cx="765.695860631579" cy="301.6073745967882" r="3.4" fill="#a05f28"/>
+<circle cx="802.0" cy="316.6189171838428" r="3.4" fill="#a05f28"/>
+<text x="846" y="244" font-size="16" fill="#a05f28" font-weight="550" text-anchor="start">B 调高对话占比</text>
+<text x="1069" y="244" font-size="17" fill="#a05f28" font-weight="650" text-anchor="end">4.1622</text>
+<polyline fill="none" stroke="#345bc2" stroke-linejoin="round" stroke-width="2.7" points="112.02,234.91 293.61,298.25 475.19,351.45 656.78,380.99 729.38,391.24 765.70,385.45 802.00,398.88"/>
+<circle cx="112.01885152631579" cy="234.91388633827472" r="3.4" fill="#345bc2"/>
+<circle cx="293.60774215789473" cy="298.24992753935703" r="3.4" fill="#345bc2"/>
+<circle cx="475.1884108947368" cy="351.4462227489277" r="3.4" fill="#345bc2"/>
+<circle cx="656.7768838947369" cy="380.98693462251964" r="3.4" fill="#345bc2"/>
+<circle cx="729.3838952105264" cy="391.24182574579527" r="3.4" fill="#345bc2"/>
+<circle cx="765.695860631579" cy="385.4505561278996" r="3.4" fill="#345bc2"/>
+<circle cx="802.0" cy="398.87747460238194" r="3.4" fill="#345bc2"/>
+<text x="846" y="287" font-size="16" fill="#345bc2" font-weight="550" text-anchor="start">C 加余弦退火</text>
+<text x="1069" y="287" font-size="17" fill="#345bc2" font-weight="650" text-anchor="end">4.0938</text>
+<polyline fill="none" stroke="#067664" stroke-linejoin="round" stroke-width="2.7" points="112.00,251.57 293.60,305.96 475.21,339.47 656.78,395.41 729.40,402.02 765.73,407.74 802.00,403.68"/>
+<circle cx="112.000207" cy="251.57256565351742" r="3.4" fill="#067664"/>
+<circle cx="293.60018121052633" cy="305.95998219268677" r="3.4" fill="#067664"/>
+<circle cx="475.2077054736842" cy="339.46947392382623" r="3.4" fill="#067664"/>
+<circle cx="656.7751298421052" cy="395.4110781074172" r="3.4" fill="#067664"/>
+<circle cx="729.402409" cy="402.015257540982" r="3.4" fill="#067664"/>
+<circle cx="765.7335201052632" cy="407.7433340649548" r="3.4" fill="#067664"/>
+<circle cx="802.0" cy="403.6758795366341" r="3.4" fill="#067664"/>
+<text x="846" y="330" font-size="16" fill="#067664" font-weight="550" text-anchor="start">D 加标点边界</text>
+<text x="1069" y="330" font-size="17" fill="#067664" font-weight="650" text-anchor="end">4.0621</text>
+<polyline fill="none" stroke="#95386f" stroke-linejoin="round" stroke-width="2.7" points="112.05,220.80 293.61,304.90 475.18,359.51 656.79,388.13 729.39,403.39 765.71,404.56 802.00,406.05"/>
+<circle cx="112.0514122631579" cy="220.7994379482938" r="3.4" fill="#95386f"/>
+<circle cx="293.6065873157895" cy="304.90458236271" r="3.4" fill="#95386f"/>
+<circle cx="475.17687336842107" cy="359.50987068945494" r="3.4" fill="#95386f"/>
+<circle cx="656.7917370526316" cy="388.12679554112776" r="3.4" fill="#95386f"/>
+<circle cx="729.3948371578947" cy="403.3907403925333" r="3.4" fill="#95386f"/>
+<circle cx="765.706969631579" cy="404.5623448043169" r="3.4" fill="#95386f"/>
+<circle cx="802.0" cy="406.0468282305365" r="3.4" fill="#95386f"/>
+<text x="846" y="373" font-size="16" fill="#95386f" font-weight="550" text-anchor="start">E 加跨句拼接</text>
+<text x="1069" y="373" font-size="17" fill="#95386f" font-weight="650" text-anchor="end">4.0640</text>
+<text x="52" y="559" font-size="16" fill="#506766" font-weight="450" text-anchor="start">B 到 E 依次在上一组的基础上调整一项训练设置。每组独立从同一随机起点训练。</text>
+</g></svg>
