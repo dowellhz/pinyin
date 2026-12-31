@@ -712,6 +712,7 @@ static Candidate *cloneCandidateWithConsumed(Candidate *src, NSUInteger consumed
     dst.personalName = src.personalName;
     dst.shortFullWord = src.shortFullWord;
     dst.customWord = src.customWord;
+    dst.customTieCount = src.customTieCount;
     dst.modelName = src.modelName;
     dst.rawLetters = src.rawLetters;
     return dst;

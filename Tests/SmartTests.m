@@ -475,6 +475,33 @@ static void compare(Engine *e, SmartRanker *smart, NSString *file) {
            base,ranked,total,second,page,(unsigned long)elapsed.count,[elapsed[elapsed.count*95/100] doubleValue]);
 }
 
+static void checkCustomTies(Engine *engine, TestRanker *smart) {
+    NSString *ctx=@"病毒发生了";
+    assert([engine loadVocabularyText:@"编译\tbian yi\n变异\tbian yi\n便衣\tbian yi\t1\n" error:nil]);
+    for (NSString *key in @[@"bianyi",@"by"]) {
+        NSArray<Candidate *> *base=[engine lookup:key];
+        assert(base.firstObject.customTieCount==2 && [base.firstObject.text isEqual:@"编译"]);
+        assert([smart rank:base input:key context:@""]==base);
+        NSArray<Candidate *> *ranked=[smart rank:base input:key context:ctx];
+        assert(ranked.count==base.count && ranked[0]==base[1] && ranked[1]==base[0]);
+        assert([ranked.firstObject.text isEqual:@"变异"] && ranked.firstObject.customWord);
+        for (NSUInteger i=2;i<base.count;++i) assert(ranked[i]==base[i]);
+    }
+    assert([engine loadVocabularyText:@"编译\tbian yi\t2\n变异\tbian yi\t1\n" error:nil]);
+    NSArray<Candidate *> *priority=[engine lookup:@"bianyi"];
+    assert(!priority.firstObject.customTieCount && [smart rank:priority input:@"bianyi" context:ctx]==priority);
+    assert([engine loadVocabularyText:@"编译\tbian yi\n便衣\tbian yi\n变异\tbian yi\t1\n" error:nil]);
+    NSArray<Candidate *> *limited=[smart rank:[engine lookup:@"bianyi"] input:@"bianyi" context:ctx];
+    assert([limited[2].text isEqual:@"变异"] && limited[2].customWord);
+    assert([engine loadVocabularyText:@"西安\txi an\n先\txian\n" error:nil]);
+    NSArray<Candidate *> *mixed=[engine lookup:@"xian"];
+    assert(mixed.firstObject.customTieCount==2 && [smart rank:mixed input:@"xian" context:@"请"]==mixed);
+    assert([engine loadVocabularyText:@"音乐\tyin yue\t5\n音悦\tyin yue\t3\n音乐\tyin le\t1\n" error:nil]);
+    assert([[engine lookup:@"yinyue"].firstObject.text isEqual:@"音乐"]);
+    assert([engine loadVocabularyText:@"" error:nil]);
+    assert(![engine lookup:@"bianyi"].firstObject.customWord);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         assert(argc>=2);
@@ -498,6 +525,7 @@ int main(int argc, char **argv) {
         dispatch_sync([smart valueForKey:@"queue"],^{});
         checkDeadline(smart,base);
         smart.waitForScores=YES;
+        checkCustomTies(e,smart);
         checkTwoSyllables(e,smart);
         checkInitialPairs(e,smart);
         checkWorkContexts(e,smart);

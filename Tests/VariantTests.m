@@ -44,6 +44,20 @@ int main(int argc,char **argv) {
         [smart warmUp];
         finish(worker);
         Check(smart.ready && smart.supportsVariants);
+        // A confirmed keyboard repair and its strongest rival both stay
+        // selectable. A valid longer mixed reading can still win outright.
+        for (NSArray<NSString *> *pair in @[@[@"jaiyou",@"加油",@"还有"],
+                                             @[@"kixin",@"开心",@"迷信"],
+                                             @[@"shru",@"输入",@"收入"],
+                                             @[@"jhban",@"胶合板",@"举办"]]) {
+            NSString *input=pair[0];
+            NSArray<Candidate *> *items=[engine lookup:input];
+            Check(items.firstObject.corrected);
+            NSArray<Candidate *> *ranked=[smart rank:items input:input context:@""];
+            Check(ranked.count>=2 && [ranked[0].text isEqual:pair[1]] && [ranked[1].text isEqual:pair[2]]);
+            Check(ranked[0].consumed==input.length && ranked[1].consumed==input.length);
+            Check([NSSet setWithArray:[ranked valueForKey:@"text"]].count==ranked.count);
+        }
         Session *s=[[Session alloc] initWithEngine:engine];
         s.ranker=smart;
         s.learning=[[LearnedWords alloc] initWithPath:@":memory:"];

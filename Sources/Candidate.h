@@ -22,6 +22,8 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 @property(nonatomic) BOOL shortFullWord;
 // A literal entry from the user's optional vocabulary.
 @property(nonatomic) BOOL customWord;
+// Only on the leading custom word. Zero unless the top weights tie.
+@property(nonatomic) uint8_t customTieCount;
 // Full-spelling name with a confident context-free score from the bundled model.
 @property(nonatomic) BOOL modelName;
 // Unrecognized raw letters, distinct from a dictionary English match.

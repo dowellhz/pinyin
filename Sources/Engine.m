@@ -174,6 +174,7 @@ typedef struct {
 @implementation Engine {
     English *_english;
     NSDictionary<NSString *,NSArray<NSString *> *> *_extra;
+    NSDictionary<NSString *,NSNumber *> *_extraTies;
     NSDictionary<NSString *,NSString *> *_nameReadings;
     NSData *_file;
     NSData *_shortFile;
@@ -1948,7 +1949,7 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
     NSCharacterSet *other=letters.invertedSet;
     NSCharacterSet *nonHan=[NSCharacterSet characterSetWithRange:NSMakeRange(0x4e00,0x5200)].invertedSet;
     NSCharacterSet *nonDigit=[NSCharacterSet characterSetWithRange:NSMakeRange('0',10)].invertedSet;
-    NSMutableDictionary *weights=[NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *,NSMutableDictionary<NSString *,NSNumber *> *> *weights=[NSMutableDictionary dictionary];
     NSUInteger line=0,count=0;
 #if TARGET_OS_OSX
     NSMutableSet *groups = [NSMutableSet set];
@@ -1994,10 +1995,15 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
         if (disabled) { ++inactive; continue; }
 #endif
         if (!engine) continue;
-        weights[text]=@(weight.integerValue);
         for (NSString *key in @[full,shortKey.copy]) {
             if (key.length==1 && ![key isEqual:full]) continue;
-            if (!index[key]) index[key]=[NSMutableOrderedSet orderedSet];
+            if (!index[key]) {
+                index[key]=[NSMutableOrderedSet orderedSet];
+                weights[key]=[NSMutableDictionary dictionary];
+            }
+            // A different reading of the same word can have a different weight.
+            NSNumber *old=weights[key][text];
+            if (!old || old.integerValue<weight.integerValue) weights[key][text]=@(weight.integerValue);
             [index[key] addObject:text];
         }
     }
@@ -2005,12 +2011,19 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
     if (grouped) return invalidVocabulary(error,@"缺少词库分组结束标记。");
     count -= inactive;
 #endif
+    NSMutableDictionary *ties=[NSMutableDictionary dictionary];
     for (NSString *key in index.allKeys) {
-        index[key]=[[index[key] array] sortedArrayWithOptions:NSSortStable usingComparator:
-            ^NSComparisonResult(NSString *a,NSString *b) { return [weights[b] compare:weights[a]]; }];
+        NSDictionary *scores=weights[key];
+        NSArray<NSString *> *words=[[index[key] array] sortedArrayWithOptions:NSSortStable usingComparator:
+            ^NSComparisonResult(NSString *a,NSString *b) { return [scores[b] compare:scores[a]]; }];
+        index[key]=words;
+        NSUInteger count=1;
+        while (count<words.count && [scores[words[count]] isEqual:scores[words.firstObject]]) ++count;
+        if (count>1 && count<=PageSize) ties[key]=@(count);
     }
     if (engine) {
         engine->_extra = index;
+        engine->_extraTies = ties;
         engine->_vocabularyCount = count;
     }
     return YES;
@@ -2191,11 +2204,12 @@ static BOOL invalidVocabulary(NSError **error, NSString *message) {
 #endif
     NSArray *extra=_extra[input];
     if (extra.count) {
-        NSMutableArray *merged=[NSMutableArray array];
+        NSMutableArray<Candidate *> *merged=[NSMutableArray array];
         for (NSString *text in extra) {
             if (merged.count>=64) break;
             append(merged,text,input.length).customWord=YES;
         }
+        merged.firstObject.customTieCount=_extraTies[input].unsignedCharValue;
         NSSet *seen=[NSSet setWithArray:[merged valueForKey:@"text"]];
         for (Candidate *item in out) if (![seen containsObject:item.text]) [merged addObject:item];
         return merged;

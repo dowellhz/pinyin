@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1120" viewBox="-20 0 1120 1120" role="img" aria-labelledby="title description" lang="zh-Hans">
   <title id="title">字在怎样把 bianyi 变成候选词</title>
-  <desc id="description">内置词库与 Mac 扩展词库分别按键串查词。没有命中扩展词时，智能排序可按上文选出变异或编译。导入便衣并命中后，跳过模型重排。经过本机偏好调整，用户可以分段选词或确认上屏。</desc>
+  <desc id="description">内置词库与 Mac 扩展词库分别按键串查词。没有命中扩展词时，智能排序可按上文选出变异或编译。单独导入便衣后优先显示它。若扩展词并列最高且字数相同，模型可按上文在其中选词。经过本机偏好调整，用户可以分段选词或确认上屏。</desc>
   <defs>
     <style>
       text { font-family: "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-size: 23px; fill: #162e32 }
@@ -102,13 +102,13 @@
   <text x="437" y="733" text-anchor="middle" class="green" font-weight="700">编译</text>
 
   <rect x="554" y="549" width="454" height="210" rx="20" fill="#eef5ff" stroke="#b9d3f2" stroke-width="2"/>
-  <text x="584" y="595" class="head blue">跳过模型重排</text>
-  <text x="584" y="633" class="detail">导入“便衣”并启用该分组</text>
+  <text x="584" y="595" class="head blue">优先显示扩展词</text>
+  <text x="584" y="633" class="detail">只导入“便衣”时，跳过模型重排</text>
   <rect x="582" y="649" width="398" height="57" rx="13" fill="white"/>
   <rect x="592" y="654" width="98" height="47" rx="9" fill="#d8e8fd"/>
   <text x="606" y="686"><tspan class="blue" font-weight="700">1 便衣</tspan><tspan x="718">2 编译</tspan><tspan x="832">3 变异</tspan><tspan x="935">…</tspan></text>
 
-  <text x="781" y="741" text-anchor="middle" class="sub blue">停用该组后，基础首选恢复为“编译”</text>
+  <text x="781" y="741" text-anchor="middle" class="sub blue">同权重、同字数时，可结合上文选词</text>
 
   <rect x="72" y="810" width="936" height="108" rx="20" class="panel"/>
   <text x="102" y="856" class="head">按本机偏好调整顺序</text>

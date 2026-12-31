@@ -736,12 +736,12 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
 }
 
 inline NSArray<Candidate *> *promote(NSArray<Candidate *> *list, NSUInteger consumed,
-                                    NSString *winner, Source source) {
+                                    NSString *winner, Source source, NSUInteger slot = 0) {
     if (!winner || ([winner isEqual:list.firstObject.text] && list.firstObject.consumed == consumed)) return list;
     for (Candidate *item in list) {
         if (![item.text isEqual:winner]) continue;
         if (item.consumed != consumed) return list;
-        return placeCandidate(list, winner, consumed, 0);
+        return placeCandidate(list, winner, consumed, slot);
     }
     Candidate *item = [Candidate new];
     item.text = winner;
@@ -749,7 +749,7 @@ inline NSArray<Candidate *> *promote(NSArray<Candidate *> *list, NSUInteger cons
     item.corrected = source == Source::edit;
     item.composedInitials = source == Source::beam;
     NSMutableArray *ranked = [list mutableCopy];
-    [ranked insertObject:item atIndex:0];
+    [ranked insertObject:item atIndex:slot];
     return ranked;
 }
 
@@ -1812,9 +1812,18 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                                  ? std::min(prior, 0.65 * prior + 0.35 * double(rawSp.comb))
                                  : prior;
 
-    const float origMixedComp = (!parseable && hasVowel && original && index.matches(original, key, true))
-                                    ? index.mixedCompressionBonus(original, key)
-                                    : 0.0f;
+    const bool originalMixed = !parseable && hasVowel && original && index.matches(original, key, true);
+    const float origMixedComp = originalMixed ? index.mixedCompressionBonus(original, key) : 0.0f;
+
+    // recordCand skips the incumbent. If the spelling search independently
+    // found the same repair, compare both sides with their keyboard evidence.
+    double repairEvidenceAtHead = 0.0;
+    if (!context.length && !parseable && first.corrected && original.length == 2) {
+        for (const auto &item : options) {
+            if (item.source == Source::edit && [item.text isEqual:original])
+                repairEvidenceAtHead = std::max(repairEvidenceAtHead, item.evidence);
+        }
+    }
 
     struct MergedCand {
         NSString *text;
@@ -1951,6 +1960,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     };
 
     double topNetMargin = -INFINITY;
+    bool keepRepair = false;
     NSString *winner = nil;
     Source winnerSource = Source::direct;
     const bool hasPairs = (localModel && localModel.pairs != nil);
@@ -2049,9 +2059,17 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
             topNetMargin = netMargin;
             winner = mc.text;
             winnerSource = mc.bestSource;
+            // Preserve fluent, longer mixed spellings. If both readings match
+            // the same abbreviation, that match alone cannot break the tie.
+            const bool expansion = exactMixed && mc.bestSource == Source::direct &&
+                                   mc.text.length > original.length && mc.sp.comb > origSp.comb;
+            const double sharedBonus = originalMixed && exactMixed ? std::max(0.f, residual) : 0.0;
+            keepRepair = repairEvidenceAtHead > 0 && !expansion &&
+                         netMargin - sharedBonus < repairEvidenceAtHead;
         }
     }
 
-    return topNetMargin >= 0.0 ? promote(base, input.length, winner, winnerSource) : base;
+    // Keep the challenger selectable even when it cannot displace the repair.
+    return topNetMargin >= 0.0 ? promote(base, input.length, winner, winnerSource, keepRepair ? 1 : 0) : base;
 }
 } // namespace qp_variant

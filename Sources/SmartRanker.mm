@@ -981,8 +981,11 @@ static NSArray<Candidate *> *rankTwoCharUncontextualized(Engine *engine, LocalRa
             return list;
         }
         NSString *litWord = litChoices[bestLit].text;
-        NSArray<NSNumber *> *c1Arr = [model scores:@[[litWord substringToIndex:1]] context:@"" key:nil includeEos:NO];
-        const float c1Sc = c1Arr.count ? c1Arr.firstObject.floatValue : -7.5f;
+        // scoresWithParts just scored this word with empty context. Its first
+        // character uses the root row, so no second forward pass is needed.
+        const auto token = model.network->ids[[litWord characterAtIndex:0]];
+        const float c1Sc = model.network->tokenScore(0, token);
+        if (!std::isfinite(c1Sc)) return list;
         const float c2GivenC1 = 2.0f * vCAvg[bsi] - c1Sc;
         if ((strongAttestedLit && litScore >= -7.35f && litScore >= corrScore - 3.90f) ||
             (attestedLit && litScore >= -6.95f && litScore >= corrScore - 3.30f) ||
@@ -1587,6 +1590,29 @@ static void expandInitialPairs(Engine *engine, NSData *pairs, NSString *key,
 }
 #endif
 
+// Limit contextual decisions to the tied highest-weight group. Never extend
+// the pool, or mix dictionary words and user entries in the same competition.
+static NSArray<Candidate *> *rankCustomTie(LocalRank *model, NSString *context, NSString *key,
+                                           NSArray<Candidate *> *items, BOOL *strongContext) {
+    Candidate *head=items.firstObject;
+    NSUInteger count=head.customTieCount;
+    if (!context.length || count<2 || count>PageSize || count>items.count) return items;
+    NSMutableArray<NSString *> *words=[NSMutableArray arrayWithCapacity:count];
+    for (NSUInteger i=0;i<count;++i) {
+        Candidate *c=items[i];
+        if (!c.customWord || c.consumed!=key.length || c.text.length!=head.text.length || !han(c.text))
+            return items;
+        [words addObject:c.text];
+    }
+    NSArray<NSNumber *> *scores=[model scores:words context:context];
+    if (scores.count!=count) return items;
+    NSUInteger best=bestIndex(scores);
+    for (NSUInteger i=0;i<count;++i)
+        if (i!=best && scores[best].doubleValue-scores[i].doubleValue<1.0) return items;
+    *strongContext=YES;
+    return best ? placeCandidate(items,words[best],key.length,0) : items;
+}
+
 static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *context,
                                     NSString *key, NSArray<Candidate *> *list, BOOL *strongContext
 #ifdef QP_NATIVE_ONLY
@@ -1594,7 +1620,8 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                                     NSDictionary<NSString *, NSArray *> *learnedPhrases = nil
 #endif
                                     ) {
-    if (list.firstObject.customWord || list.firstObject.modelName) return list;
+    if (list.firstObject.customWord) return rankCustomTie(model,context,key,list,strongContext);
+    if (list.firstObject.modelName) return list;
 #ifdef QP_NATIVE_ONLY
     if (!context.length && model.network && model.network->modern &&
         list.firstObject.text.length == 2 && list.firstObject.consumed == key.length &&
@@ -1934,7 +1961,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                        context:(NSString *)context state:(QPRankState *)state {
     [state cancelPending];
     state.strongContext=NO;
-    if (!_enabled || !key.length || items.firstObject.modelName || items.firstObject.customWord) return items;
+    if (!_enabled || !key.length || items.firstObject.modelName) return items;
+    const BOOL custom=items.firstObject.customWord;
+    if (custom && (!context.length || items.firstObject.customTieCount<2)) return items;
     if (_started) [self resetIdleTimer];
     else [self warmUp];
     BOOL t9 = NO;
@@ -1943,6 +1972,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
 #endif
     BOOL ordinary = NO;
     BOOL variants = NO;
+    if (custom) {
+        ordinary=YES;
+    } else
 #if TARGET_OS_IOS || defined(QP_ENABLE_T9)
     if (t9) {
         ordinary = items.count >= 1 && items.firstObject.consumed == key.length &&
@@ -2092,7 +2124,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
             } catch (const std::exception &) { /* Keep the completed lexical ranking. */ }
         }
 #if TARGET_OS_OSX
-        if (net && net->modern && !context.length && !t9)
+        if (net && net->modern && !context.length && !t9 && !custom)
             localResult = completeTwoSyllables(self->_fragments, self->_model, key, localResult);
 #endif
         if (net) net->prefix=nullptr;
