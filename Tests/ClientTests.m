@@ -483,6 +483,8 @@ static void checkController(Engine *engine) {
     checkWebSelectionGuards(engine);
     checkContinuousWebInput(engine);
     checkDelayedWebInput(engine);
+    checkEditedWebInput(engine);
+    checkEditedWebGuards(engine);
     checkWebCommitRetry(engine);
     checkWebRetryGuards(engine);
     checkConflictingWebCommit(engine);

@@ -123,6 +123,18 @@ int main(int argc, char **argv) {
             assert([evaluate(web,script) hasSuffix:[candidate stringByAppendingString:@"你好"]]);
             assert(!editor.hasMarkedText && !ctl.session.raw.length);
             assert([evaluate(web, @"starts===10 && ends===10") boolValue]);
+            type(ctl,editor,@"ang\x7f ");
+            assert([evaluate(web,script) hasSuffix:candidate] && !editor.hasMarkedText);
+            type(ctl,editor,@"shurufa");
+            NSUInteger prefix = [[ctl.session.items valueForKey:@"text"] indexOfObject:@"输入"];
+            assert(prefix < (NSUInteger)ctl.session.candidateCount && ctl.candidateClickHandler);
+            ctl.candidateClickHandler((NSInteger)prefix);
+            assert([evaluate(web,script) hasSuffix:@"输入fa"]);
+            NSString *tail = ctl.session.items.firstObject.text;
+            type(ctl,editor,@"1nihao ");
+            NSString *suffix = [NSString stringWithFormat:@"输入%@你好",tail];
+            assert([evaluate(web,script) hasSuffix:suffix] && !editor.hasMarkedText);
+            assert([evaluate(web, @"starts===13 && ends===13") boolValue]);
             [ctl deactivateServer:editor];
         }
         [ctl setSimulatesServerClientTracking:YES];

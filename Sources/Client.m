@@ -199,6 +199,7 @@ static inline QPTargetBinding qpEmptyTargetBinding(void) {
 - (void)advanceFrom:(NSString *)previous;
 - (void)observe:(NSString *)echo expected:(NSString *)expected;
 - (BOOL)matches:(NSString *)echo previous:(BOOL)previous;
+- (BOOL)matchesPreviousWrite:(NSString *)echo;
 @end
 
 @implementation QPInlineHistory {
@@ -230,6 +231,10 @@ static inline QPTargetBinding qpEmptyTargetBinding(void) {
     }
 }
 - (BOOL)lagging { return _stale != nil; }
+- (BOOL)matchesPreviousWrite:(NSString *)echo {
+    // A stale substring observed in the host is not proof of what we wrote.
+    return echo.length == _previousLength && [_previous isEqual:[self tag:echo]];
+}
 - (BOOL)matches:(NSString *)echo previous:(BOOL)previous {
     NSData *tag = [self tag:echo];
     if (!tag) return NO;
@@ -805,14 +810,29 @@ static QPMarkInspection inspectLiveMark(QPRPCGuard *g, const QPMarkExpectation *
     if (!text) return unavailable;
 
     BOOL sameStart = exp->rangeSupported && mark.location == expected.location;
-    NSString *echo = qpCanonicalMarkString(text);
-    BOOL exact = text.length == mark.length && [echo isEqualToString:canonical];
-    BOOL previous = sameStart && mark.length == exp->history.previousLength && mark.length < expected.length;
+    BOOL previous = sameStart && mark.length == exp->history.previousLength;
     BOOL follows = selection.location >= mark.location && selection.location - mark.location == relative.location &&
                    selection.length == relative.length;
-    BOOL known = !exact && (sameStart || follows) && (previous || mark.length == expected.length) &&
-                 [exp->history matches:text previous:previous];
-    if (!exact && !known) {
+    if (mark.length > expected.length) {
+        // The browser may report the new range and then return the old one.
+        // Prefer continuity on an empty echo only for the exact preceding
+        // span and a compatible selection. A failed read returned above.
+        if (!previous || (!follows && !QPSelectionAtOldMark(selection, mark))) return conflict;
+        if (text.length && ![text isEqual:exp->expectedText] && ![exp->history matchesPreviousWrite:text])
+            return conflict;
+        if (!text.length) QP_COUNT(stablePartial);
+        return (QPMarkInspection){ .state = QPMarkReconcileIntact, .resolvedLoc = mark.location };
+    }
+    NSString *echo = qpCanonicalMarkString(text);
+    BOOL accepted = text.length == mark.length && [echo isEqualToString:canonical];
+    if (!accepted && mark.length == expected.length && (sameStart || follows)) {
+        accepted = [exp->history matches:text previous:NO];
+        if (!accepted && previous && (follows || QPSelectionAtOldMark(selection, mark)))
+            accepted = [exp->history matchesPreviousWrite:text];
+    } else if (!accepted && previous) {
+        accepted = [exp->history matches:text previous:YES];
+    }
+    if (!accepted) {
         BOOL prefix = !text.length || (echo.length && text.length <= mark.length &&
                                       echo.length < canonical.length && [canonical hasPrefix:echo]);
         if (priorConflict || !prefix ||
@@ -903,7 +923,9 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
 
     NSString *canonExpected = qpCanonicalMarkString(exp->expectedText);
     BOOL readable = [(id)g->client respondsToSelector:@selector(attributedSubstringFromRange:)];
-    if (exp->history && readable && canonExpected.length && nowMarked.length <= expectedLen + 8) {
+    BOOL precedingRange = exp->rangeSupported && nowMarked.location == exp->expectedLoc &&
+                          nowMarked.length == exp->history.previousLength;
+    if (exp->history && readable && canonExpected.length && (nowMarked.length <= expectedLen + 8 || precedingRange)) {
         return inspectLiveMark(g, exp, nowMarked, canonExpected);
     }
     if (!canonExpected.length || nowMarked.length < canonExpected.length || nowMarked.length > expectedLen + 8) {

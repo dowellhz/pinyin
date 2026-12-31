@@ -12,6 +12,13 @@ static inline BOOL QPSelectionFitsLiveMark(NSRange selection, NSRange mark, NSRa
            selection.location >= NSMaxRange(mark);
 }
 
+// During a shortening edit the host may still place its caret at the
+// preceding end. A disjoint selection cannot verify an old span.
+static inline BOOL QPSelectionAtOldMark(NSRange selection, NSRange mark) {
+    return NSEqualRanges(selection, mark) ||
+           (selection.location == NSMaxRange(mark) && !selection.length);
+}
+
 // A partial echo carries less evidence than a full match. When the host
 // has moved the mark, require the caret to have moved with it. A newly
 // reported range must also be consistent with the first observed caret.

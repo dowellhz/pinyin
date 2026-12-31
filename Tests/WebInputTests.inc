@@ -385,6 +385,123 @@ static void checkDelayedWebInput(Engine *engine) {
     }
 }
 
+// Keep the old range visible through the post-write probe, or let the
+// client report the new range before its cache falls back to the old one.
+static void editWebMark(QingInputController *ctl, _IPMDServerClientWrapperTestMock *client,
+                        NSString *raw, NSString *pick, BOOL delayed) {
+    Document *doc = client.target;
+    for (NSUInteger i = 0; i < raw.length; ++i)
+        assert(sendServerKey(ctl,client,[raw substringWithRange:NSMakeRange(i,1)]));
+    NSString *old = doc.marked;
+    if (delayed) {
+        __weak Document *target = doc;
+        doc.onSetMarkedText = ^{ target.marked = old; };
+    }
+    doc.turnMutations = 0;
+    if (!pick.length) {
+        assert([ctl handleEvent:keyDownEvent(kVK_Delete,@"",0,gSimEventClock += 0.03) client:client]);
+    } else {
+        NSUInteger index = [[ctl.session.items valueForKey:@"text"] indexOfObject:pick];
+        assert(index < (NSUInteger)ctl.session.candidateCount && ctl.candidateClickHandler);
+        ctl.candidateClickHandler((NSInteger)index);
+    }
+    assert(ctl.candidatesVisible && doc.turnMutations == 1 && !doc.insertCalls);
+    assert(![old isEqual:ctl.session.markedClientText] && ctl.session.markedClientText.length);
+}
+
+static void checkEditedWebInput(Engine *engine) {
+    enum { OldText, EmptyThroughout, CurrentCaret, OldTextAfterUpdate, EmptyAfterUpdate };
+    for (NSArray *edit in @[@[@"ang",@""], @[@"shurufa",@"输入"], @[@"anihao",@"啊"],
+                             @[@"zhonghuarenmingongheguofa",@"中华人民共和国"]]) {
+        for (int mode = OldText; mode <= EmptyAfterUpdate; ++mode) {
+            for (NSString *key in @[@" ",@"1",@"\r",@"g"]) {
+                Document *doc = [Document new];
+                doc.text = @"前";
+                _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+                client.target = doc;
+                QingInputController *ctl = serverController(engine,client,nil);
+                editWebMark(ctl,client,edit[0],edit[1],mode == OldText || mode == EmptyThroughout);
+                NSString *current = ctl.session.markedClientText;
+                if (mode == CurrentCaret) {
+                    doc.useOverrideSelectedRange = YES;
+                    doc.overrideSelectedRange = NSMakeRange(doc.text.length + current.length,0);
+                }
+                if (mode == EmptyAfterUpdate) assert([doc.marked isEqual:current]);
+                if (mode == EmptyThroughout || mode == CurrentCaret || mode == EmptyAfterUpdate)
+                    doc.nilAttributedSubstringCount = 10;
+                doc.marked = edit[0];
+                NSString *suffix = [key isEqual:@"\r"] ? ctl.session.raw : ctl.session.items.firstObject.text;
+                NSString *expected = [edit[1] stringByAppendingString:suffix];
+                NSUInteger reads = doc.attributedSubstringCalls;
+                assert(sendServerKey(ctl,client,key) && doc.turnMutations == 1);
+                if (current.length < [edit[0] length] && ![key isEqual:@"g"])
+                    assert(doc.attributedSubstringCalls == reads + 1);
+                if ([key isEqual:@"g"]) {
+                    assert(!doc.insertCalls && ctl.candidatesVisible && [ctl.session.raw hasSuffix:@"g"]);
+                    assert([doc.marked isEqual:ctl.session.markedClientText]);
+                } else {
+                    assert(doc.insertCalls == 1 && !doc.marked.length && !ctl.candidatesVisible);
+                    assert([doc.text isEqual:[@"前" stringByAppendingString:expected]]);
+                }
+                if (mode == EmptyAfterUpdate) {
+                    doc.nilAttributedSubstringCount = 0;
+                    if ([key isEqual:@"g"]) assert(sendServerKey(ctl,client,@" "));
+                    for (NSString *letter in @[@"n",@"i",@"h",@"a",@"o",@" "])
+                        assert(sendServerKey(ctl,client,letter));
+                    assert(doc.insertCalls == 2 && [doc.text hasSuffix:@"你好"]);
+                }
+                [ctl inputControllerWillClose];
+            }
+        }
+    }
+}
+
+static void checkEditedWebGuards(Engine *engine) {
+    enum { Foreign, Intermediate, OldStale, ReadFailed, Outside, Shifted, Click, ClickDuringRead, SecureDuringRead };
+    for (int mode = Foreign; mode <= SecureDuringRead; ++mode) {
+        Document *doc = [Document new], *other = [Document new];
+        doc.text = other.text = @"前";
+        _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+        client.target = doc;
+        QingInputController *ctl = serverController(engine,client,nil);
+        doc.staleSubstring = mode == OldStale;
+        editWebMark(ctl,client,@"shurufa",@"输入",NO);
+        other.marked = mode == Intermediate ? @"short" : @"xxxxxxx";
+        if (mode == Intermediate || mode >= Outside) other.nilAttributedSubstringCount = 10;
+        if (mode == ReadFailed) other.throwAttributedSubstringCount = 10;
+        if (mode == Outside) {
+            other.useOverrideSelectedRange = YES;
+            other.overrideSelectedRange = NSMakeRange(0,0);
+        }
+        if (mode == Shifted) {
+            other.text = @"前文";
+            other.marked = @"shurufa";
+            other.nilAttributedSubstringCount = 0;
+        }
+        if (mode == Click) ++ctl.simulatedMouseDownCount;
+        if (mode == ClickDuringRead) other.onSelectedRangeQuery = ^{ ++ctl.simulatedMouseDownCount; };
+        if (mode == SecureDuringRead) other.onSelectedRangeQuery = ^{ simulatedSecureInput = YES; };
+        client.target = other;
+        BOOL handled = sendServerKey(ctl,client,@" ");
+        assert(!other.insertCalls);
+        if (mode == SecureDuringRead) {
+            assert(simulatedSecureInput && !ctl.candidatesVisible && !ctl.session.hasActiveComposition);
+            simulatedSecureInput = NO;
+        } else {
+            assert(!other.turnMutations);
+        }
+        if (mode == ReadFailed) {
+            assert(handled && ctl.candidatesVisible);
+            for (NSString *key in @[@"1",@"\r",@" "]) {
+                assert(sendServerKey(ctl,client,key) && !other.turnMutations && ctl.candidatesVisible);
+            }
+            client.target = doc;
+            assert(sendServerKey(ctl,client,@" ") && doc.insertCalls == 1);
+        }
+        [ctl inputControllerWillClose];
+    }
+}
+
 static void checkWebCommitRetry(Engine *engine) {
     enum { NoRange, RangeException, TextException, NoCaret };
     for (int failure = NoRange; failure <= NoCaret; ++failure) {
