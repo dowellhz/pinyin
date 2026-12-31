@@ -695,8 +695,19 @@ typedef struct {
     BOOL unverifiedHostMark;
 } QPMarkInspection;
 
-// Inspects ONLY the client's active markedRange (never surrounding document text) to classify
-// a deferred or unresolved mark into Intact, Gone, Unknown, or Aborted.
+// Web editors may report a page selection or an autocomplete suffix separately
+// from the inline mark. Only a selection that cuts into the mark conflicts with
+// the composition. A caret inside it must still match the input method's caret.
+static BOOL selectionCompatibleWithLiveMark(NSRange selection, NSRange mark, NSRange relative) {
+    if (selection.location >= NSNotFound || selection.length > NSNotFound - selection.location) return NO;
+    NSRange expected = NSMakeRange(mark.location + relative.location, relative.length);
+    if (NSEqualRanges(selection, expected) || NSEqualRanges(selection, mark)) return YES;
+    if (!selection.length)
+        return selection.location < mark.location || selection.location > NSMaxRange(mark);
+    return NSMaxRange(selection) <= mark.location || selection.location >= NSMaxRange(mark);
+}
+
+// Inspect only the active markedRange, never the surrounding document.
 static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpectation *exp) {
     QPMarkInspection res = {
         .state = QPMarkReconcileUnknown,
@@ -756,21 +767,16 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
         return res;
     }
 
-    // Some editors return document offsets for the selection but local offsets
-    // for the mark. An out-of-span caret is not proof of a focus change when
-    // the just-written text was already stale. Require a stable live mark.
+    // Only trust geometry when the echo was stale at write time and focus
+    // stayed uninterrupted. Bracket the selection query with identical marks.
     if (exp->useLiveSelection && nowMarked.location == exp->expectedLoc &&
         nowMarked.length == expectedLen && nowMarked.location < NSNotFound - expectedLen) {
         NSRange selection;
-        NSRange expected = g->session.markedClientSelection;
-        expected.location += nowMarked.location;
         if (!qpRPCReadSelection(g, &selection)) {
             res.state = QPMarkReconcileAborted;
             return res;
         }
-        BOOL outside = selection.location != NSNotFound && !selection.length &&
-                       (selection.location < nowMarked.location || selection.location > NSMaxRange(nowMarked));
-        if (NSEqualRanges(selection, expected) || outside || NSEqualRanges(selection, nowMarked)) {
+        if (selectionCompatibleWithLiveMark(selection, nowMarked, g->session.markedClientSelection)) {
             NSRange again;
             if (!qpRPCReadMarkedRange(g, &again, NULL)) {
                 res.state = QPMarkReconcileAborted;

@@ -881,6 +881,10 @@ enum { NilFocusDisplacedCap = 8 };
         [self hidePalettes];
         return QPDeferredOwnershipBlocked;
     }
+    // A click during synchronous mark/selection queries can move focus to a
+    // different editor that reports exactly the same marked span.
+    if (uninterrupted && [self discardAfterOutsideClickInClient:client panelClick:NO])
+        return QPDeferredOwnershipBlocked;
     if (!_session.hasActiveComposition) {
         [self clearNilFocusDisplaced];
         [self hidePalettes];

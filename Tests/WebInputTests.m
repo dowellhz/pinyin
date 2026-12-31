@@ -125,9 +125,25 @@ int main(int argc, char **argv) {
             assert([evaluate(web, @"starts===10 && ends===10") boolValue]);
             [ctl deactivateServer:editor];
         }
+        [ctl setSimulatesServerClientTracking:YES];
+        // A page can retain the selected excerpt even when focusing the floating
+        // field replaces the browser's live selection with an insertion point.
+        evaluate(web, @"const excerpt=document.createElement('p');excerpt.textContent='保留这段原文';"
+            "document.body.append(excerpt);plain.style.cssText='position:fixed;top:60px';"
+            "getSelection().selectAllChildren(excerpt);const quote=getSelection().getRangeAt(0).cloneRange();"
+            "plain.value='';plain.focus();true");
+        assert([evaluate(web, @"document.activeElement===plain && quote.toString()===excerpt.textContent") boolValue]);
+        [ctl activateServer:editor];
+        type(ctl,editor,@"an");
+        assert(ctl.candidatesVisible && [evaluate(web, @"plain.value") isEqual:@"an"]);
+        type(ctl,editor,@" nihao ");
+        assert([evaluate(web, @"plain.value") isEqual:@"安你好"]);
+        assert([evaluate(web, @"quote.toString()") isEqual:@"保留这段原文"]);
+        [ctl deactivateServer:editor];
+        evaluate(web, @"getSelection().removeAllRanges();excerpt.remove();plain.removeAttribute('style');true");
+
         // The web process can finish composition before IMK delivers its
         // session-end callback. Never insert the old raw spelling in the new field.
-        [ctl setSimulatesServerClientTracking:YES];
         for (int deactivate = 0; deactivate < 2; ++deactivate) {
             evaluate(web, @"plain.value='B:';rich.textContent='';rich.focus();true");
             [ctl activateServer:editor];

@@ -1006,6 +1006,90 @@ static void checkStaleMarkReadback(Engine *engine) {
     }
 }
 
+static void checkIndependentWebSelection(Engine *engine) {
+    // A document selection or an autocomplete suffix can outlive the first key.
+    // The host's marked span still follows every edit, but its text cache lags.
+    typedef NS_ENUM(int, Selection) { QuoteBefore, QuoteAfter, Completion, OnlyAtCommit };
+    for (Selection selection = QuoteBefore; selection <= OnlyAtCommit; ++selection) {
+        for (int choice = 0; choice < 3; ++choice) {
+            Document *doc = [Document new];
+            doc.text = @"前文";
+            doc.staleSubstring = YES;
+            _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+            client.target = doc;
+            QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+                ranker:nil learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:nil client:(id)client];
+            [ctl setSimulatesServerClientTracking:YES];
+            [ctl activateServer:client];
+            NSTimeInterval time = 1;
+            for (NSString *raw in @[@"an", @"nihao"]) {
+                for (NSUInteger i = 0; i <= raw.length; ++i) {
+                    BOOL commit = i == raw.length;
+                    doc.useOverrideSelectedRange = selection != OnlyAtCommit || commit;
+                    doc.overrideSelectedRange = selection == QuoteBefore ? NSMakeRange(0, 2) :
+                        selection == Completion ? NSMakeRange(doc.text.length + doc.marked.length, 7) :
+                        NSMakeRange(100, 20);
+                    doc.turnMutations = 0;
+                    if (!commit) {
+                        NSString *key = [raw substringWithRange:NSMakeRange(i, 1)];
+                        assert([ctl handleEvent:keyDownEvent(0, key, 0, time) client:client]);
+                        assert(ctl.candidatesVisible && [ctl.session.raw isEqual:[raw substringToIndex:i + 1]]);
+                    } else if (choice == 2) {
+                        ++ctl.simulatedMouseDownCount;
+                        ctl.candidateClickHandler(0);
+                    } else {
+                        assert([ctl handleEvent:keyDownEvent(choice ? kVK_ANSI_1 : kVK_Space,
+                            choice ? @"1" : @" ", 0, time) client:client]);
+                    }
+                    time += 0.1;
+                    assert(doc.turnMutations == 1);
+                }
+                assert(!doc.marked.length && !ctl.session.raw.length);
+            }
+            assert([doc.text isEqual:@"前文安你好"] && doc.insertCalls == 2);
+            [ctl inputControllerWillClose];
+        }
+    }
+}
+
+static void checkWebSelectionGuards(Engine *engine) {
+    typedef NS_ENUM(int, Guard) { PartialOverlap, InvalidRange, ChangedMark, ClickDuringRead };
+    for (Guard guard = PartialOverlap; guard <= ClickDuringRead; ++guard) {
+        Document *doc = [Document new];
+        doc.text = @"前文";
+        doc.staleSubstring = YES;
+        _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+        client.target = doc;
+        QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine
+            ranker:nil learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:nil client:(id)client];
+        [ctl setSimulatesServerClientTracking:YES];
+        [ctl activateServer:client];
+        assert([ctl handleEvent:keyDownEvent(0, @"a", 0, 1) client:client]);
+        doc.turnMutations = 0;
+        assert([ctl handleEvent:keyDownEvent(0, @"n", 0, 2) client:client]);
+        doc.turnMutations = 0;
+        doc.useOverrideSelectedRange = YES;
+        doc.overrideSelectedRange = NSMakeRange(4, 7);
+        Document *other = [Document new];
+        other.text = doc.text;
+        other.marked = guard == ChangedMark ? @"shi" : @"ni";
+        if (guard == PartialOverlap) doc.overrideSelectedRange = NSMakeRange(3, 2);
+        else if (guard == InvalidRange) doc.overrideSelectedRange = NSMakeRange(NSNotFound - 1, 3);
+        else doc.onSelectedRangeQuery = ^{
+            if (guard == ClickDuringRead) ++ctl.simulatedMouseDownCount;
+            client.target = other;
+        };
+        assert(![ctl handleEvent:keyDownEvent(kVK_Space, @" ", 0, 3) client:client]);
+        assert(!doc.turnMutations && !other.turnMutations);
+        if (client.target == doc) {
+            doc.overrideSelectedRange = NSMakeRange(4, 7);
+            assert([ctl handleEvent:keyDownEvent(kVK_Space, @" ", 0, 4) client:client]);
+            assert([doc.text isEqual:@"前文安"] && doc.insertCalls == 1);
+        }
+        [ctl inputControllerWillClose];
+    }
+}
+
 static void checkServerFailures(Engine *engine) {
     // A failed read is not a focus change. Repeated failures must not turn
     // the next letter into a replacement for a mark we cannot verify.
@@ -1087,6 +1171,8 @@ static void checkController(Engine *engine) {
     checkServerRouting(engine);
     checkWebMarkReadback(engine);
     checkStaleMarkReadback(engine);
+    checkIndependentWebSelection(engine);
+    checkWebSelectionGuards(engine);
     checkServerFailures(engine);
 
     {
