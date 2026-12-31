@@ -4,7 +4,7 @@
 
 字在是一款适用于 Mac、iPhone 和 iPad 的简体拼音输入法。查词、整句选词、纠错和个人词频学习都在设备上完成。日常使用不需要联网，也不需要自己训练模型。
 
-**[下载 Mac 1.0.8](https://github.com/dowellhz/pinyin/releases/download/v1.0.8/QingPin-Installer-1.0.8-universal.zip)** · [Mac 使用指南](docs/MAC_GUIDE.md) · [更新与已知限制](docs/MAC_NEXT.md) · [iPhone 和 iPad 启用方法](iOS/README.md#启用键盘) · [文档目录](docs/README.md) · [版本记录](https://github.com/dowellhz/pinyin/releases)
+**[下载 Mac 1.0.9](https://github.com/dowellhz/pinyin/releases/download/v1.0.9/QingPin-Installer-1.0.9-universal.zip)** · [Mac 使用指南](docs/MAC_GUIDE.md) · [更新与已知限制](docs/MAC_NEXT.md) · [iPhone 和 iPad 启用方法](iOS/README.md#启用键盘) · [文档目录](docs/README.md) · [版本记录](https://github.com/dowellhz/pinyin/releases)
 
 ![字在输入法候选栏预览（整句全拼、简混拼与分号快捷输入）](docs/preview.png)
 
@@ -14,14 +14,14 @@
 
 **Mac 独立版**支持 Apple 芯片和 Intel Mac，最低 macOS 13.0。智能选词和模型纠错需要 macOS 13.4 或更高版本。
 
-1. [下载 QingPin-Installer-1.0.8-universal.zip](https://github.com/dowellhz/pinyin/releases/download/v1.0.8/QingPin-Installer-1.0.8-universal.zip) 并解压（已通过 Apple Developer ID 签名与公证）。
-2. 双击 **安装字在.app**，点击「安装」（已有旧版时自动提示「更新」并保留全部个人词库与学习记录）。
+1. [下载 QingPin-Installer-1.0.9-universal.zip](https://github.com/dowellhz/pinyin/releases/download/v1.0.9/QingPin-Installer-1.0.9-universal.zip) 并解压（已通过 Apple Developer ID 签名与公证）。
+2. 双击 **ZiZaiInstaller.app**（访达可能显示「安装字在」），点击「安装」（已有旧版时自动提示「更新」并保留全部个人词库与学习记录）。
 3. 在系统菜单栏输入法列表中选择「字在输入法」，输入 `nhsj` 按空格即可上屏「你好世界」。
 
 如果菜单栏没有出现字在，打开「系统设置 → 键盘 → 文字输入 → 编辑 → ＋ → 简体中文」，添加「字在输入法」。升级后列表仍未刷新时，保存工作后注销并重新登录。
 
-- **覆盖更新**　1.0.8（构建 48）支持从之前的独立版更新，包括早期编号为 1.4.0 的版本。个人词库和设置会保留。商店版与独立版的数据各自保存。
-- **从源码安装**　公开版运行 `./installer.sh`，双击生成的 `build/ZiZaiInstaller.app`。1.0.8 已发布的压缩包仍使用中文文件名。仅供本机使用的扩充版可双击 [InstallZiZai.command](Installer/InstallZiZai.command)，脚本会安装到个人资源库并尝试注册输入源。
+- **覆盖更新**　1.0.9（构建 49）支持从之前的独立版更新，包括早期编号为 1.4.0 的版本。个人词库和设置会保留。商店版与独立版的数据各自保存。
+- **从源码安装**　公开版运行 `./installer.sh`，双击生成的 `build/ZiZaiInstaller.app`。仅供本机使用的扩充版可双击 [InstallZiZai.command](Installer/InstallZiZai.command)，脚本会安装到个人资源库并尝试注册输入源。
 - **卸载独立版**　切换到其他输入法，在系统设置中移除字在，将 `~/Library/Input Methods/QingPin.app` 移入废纸篓并重新登录。个人数据另存于 `~/Library/Application Support/QingPin/`，可按需备份。
 
 **iPhone 和 iPad**　安装并打开字在 App 后，在系统设置添加键盘，再用地球键切换。无需开启「允许完全访问」。[查看启用、学习设置和真机构建步骤](iOS/README.md)
@@ -35,7 +35,7 @@
 | 切换语言和打开设置 | 空闲时轻点 Shift 切换中英文。点菜单栏的「中。」「中.」或「英」，选择「字在设置…」 |
 | 加词和导入词库 | 在「词库 → 扩展词库」新增词条或导入 TXT、CSV、TSV。拼音和权重可以留空。[示例 CSV](docs/vocabulary.csv) · [导入说明](docs/MAC_GUIDE.md#导入个人词库) |
 | 保存常用回复 | 在「快捷短语」设置缩写，如 `hf`。输入 `;hf` 调出回复 |
-| 网页选词没有上屏 | 候选仍在时等光标恢复，再按一次选词键。[常见情况](docs/MAC_GUIDE.md#网页输入遇到问题) · [1.0.8 已知限制](docs/MAC_NEXT.md) |
+| 网页选词没有上屏 | 候选仍在时等光标恢复，再按一次选词键。[常见情况](docs/MAC_GUIDE.md#网页输入遇到问题) · [1.0.9 已知限制](docs/MAC_NEXT.md) |
 
 **学习和隐私**　智能排序可以利用字在刚上屏的中文，评分最多取最近 32 字。Mac 的本机学习可以暂停或清空。剪贴板历史是独立功能，默认关闭，开启后最多在内存中保留 12 条纯文本。[学习设置](docs/MAC_GUIDE.md#学习快捷短语与工具) · [备份范围](docs/MAC_GUIDE.md#换机或恢复)
 
@@ -49,13 +49,13 @@
 
 在 Mac 上试试导入一行 CSV `便衣,bian yi,`，末尾的权重留空。启用该组后，输全拼 `bianyi` 或简拼 `by` 都能找到「便衣」。停用分组后，`bianyi` 的基础首选恢复为「编译」。导入和停用分组都不改动模型。
 
-**当前源码的变化**　如果「编译」和「变异」都是用户词，且权重并列最高，模型可以根据上文在两者中选词。只有一个词排在最高位时仍跳过模型。个人词频和手动置顶也会影响最终顺序。
+**扩展词如何排序**　如果「编译」和「变异」都是用户词，且权重并列最高，模型可以根据上文在两者中选词。只有一个词排在最高位时仍跳过模型。个人词频和手动置顶也会影响最终顺序。
 
 图中示例使用公开词库和临时导入数据回放，未叠加个人学习。关闭智能选词时仍能查词，模型来不及算完时先显示已有候选。
 
 ## 离线准确率对比
 
-### 当前源码的公开题库复测
+### 1.0.9 的公开题库复测
 
 用调整纠错排序后的 Mac 源码、公开词库和随包模型，在相同题目上比较两种模式。首选命中要求第一个候选等于目标文字且覆盖全部按键。
 
@@ -68,7 +68,7 @@
 
 ### 历史版本与搜狗、百度的对照
 
-以下对照使用另一套题和不同的计分方式。没有用 1.0.8 重测三款输入法，不能把下表与上面的 1,000 题结果直接比较。
+以下对照使用另一套题和不同的计分方式。没有用 1.0.9 重测三款输入法，不能把下表与上面的 1,000 题结果直接比较。
 
 **字在 Mac 1.0（构建 26）** 在 20,352 道离线测试题中首选命中 11,014 道（54.1%）。其中，5,000 道 2–16 字全拼题命中 **3,620 道（72.4%）**。
 
