@@ -53,7 +53,7 @@
 3. 在系统菜单栏输入法列表中选择「字在输入法」，输入 `nhsj` 按空格即可上屏「你好世界」。
 
 - **首次启用**：若菜单栏未出现「字在输入法」，可在「系统设置 → 键盘 → 文字输入 → 编辑 → ＋ → 简体中文」中添加；升级后若列表未刷新，注销重新登录即可。
-- **源码本地安装**：克隆仓库后可双击 [Installer/安装字在.command](Installer/安装字在.command)（自动按 `--local` 构建本机扩充版并注册），或执行 `./installer.sh` 构建公开版。
+- **源码本地安装**：克隆仓库后可双击 [Installer/InstallZiZai.command](Installer/InstallZiZai.command)（自动按 `--local` 构建本机扩充版并注册），或执行 `./installer.sh` 构建公开版安装器 `build/ZiZaiInstaller.app`。
 - **卸载**：切换到其他输入法，在系统设置中移除「字在输入法」，将 `~/Library/Input Methods/QingPin.app` 移入废纸篓并重新登录（个人词库位于 `~/Library/Application Support/QingPin/`，可按需保留或删除）。
 
 ---
@@ -153,7 +153,7 @@
 | [Resources/](Resources) | 应用配置与随包离线模型资源（`Smart/lm.qpc`、`Smart/variants.qpv`、`pairs.qpl`、`short.qps`、`name-scores.json`） |
 | [Data/](Data) | 公开中文词表源文件（MIT 宽松词表、THUOCL 专业词、口语与网络词、地名姓氏）及许可说明 |
 | [Tools/](Tools) | 离线词库编译器（[lexicon.py](Tools/lexicon.py)）、资源摘要校验（[smart.py](Tools/smart.py)）、图标生成与命令行查词工具 |
-| [Installer/](Installer) | 图形安装器 **安装字在.app** 源码、[安装字在.command](Installer/安装字在.command) 一键构建脚本与 `.pkg` 打包配置 |
+| [Installer/](Installer) | 图形安装器 **ZiZaiInstaller.app** 源码、[InstallZiZai.command](Installer/InstallZiZai.command) 一键构建脚本与 `.pkg` 打包配置 |
 | [iOS/](iOS) | iPhone / iPad 原生风 26 键与九宫格离线拼音键盘扩展与宿主应用（复用同一套查词与 8M 语言模型，详见 [iOS/README.md](iOS/README.md)） |
 | [Tests/](Tests) | C11、Objective-C/C++、Swift 与 Python 自动化单元测试及逐键排序回归用例 |
 | [Training/](Training) | `ModernLM-8M` 训练、量化导出、索引生成与研究复现代码 |
@@ -168,7 +168,7 @@
 ./build.sh                            # 构建默认公开词库版 build/QingPin.app（116,507 条基础字词，索引 9.13 MiB）
 ./build.sh --local                    # 构建本机扩充版（结合 macOS 系统简体词典，仅限本机自用，请勿分发）
 ./build.sh --local 自定义.tsv            # 追加自定义三列 TSV 词表（格式见 Data/phrases.tsv）
-./installer.sh                        # 重新构建公开词库版及图形安装器 build/安装字在.app
+./installer.sh                        # 重新构建公开词库版及图形安装器 build/ZiZaiInstaller.app
 ./macOS/build.sh                      # 生成 Mac App Store 本地验证归档
 ./Tests/run.sh                        # 运行全套单元测试与逐键排序回归
 build/QingPin.app/Contents/MacOS/QingPin --check

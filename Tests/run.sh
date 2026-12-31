@@ -11,8 +11,8 @@ ranker=build/SmartRanker.o
 flags=(-std=c11 -ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon)
 ./installer.sh
 clang "${flags[@]}" -framework Security Sources/{Install,Registration}.m Tests/InstallTests.m -o build/install-tests
-codesign --verify --deep --strict build/安装字在.app
-build/install-tests build/安装字在.app/Contents/Helpers/QingPin.app
+codesign --verify --deep --strict build/ZiZaiInstaller.app
+build/install-tests build/ZiZaiInstaller.app/Contents/Helpers/QingPin.app
 flags+=(-lsqlite3 Sources/Candidate.m Sources/Learning.m Sources/English.m Sources/QuickText.m)
 clang "${flags[@]}" Sources/Engine.m Sources/Session.m Tests/SessionTests.m -o build/session-tests
 clang "${flags[@]}" Sources/Engine.m Tools/query.m -o build/query

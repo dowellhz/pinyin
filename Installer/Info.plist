@@ -4,7 +4,7 @@
     <key>CFBundleIdentifier</key><string>local.QingPinInstaller</string>
     <key>CFBundleExecutable</key><string>QingPinInstaller</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleName</key><string>安装字在</string>
+    <key>CFBundleName</key><string>ZiZaiInstaller</string>
     <key>CFBundleDisplayName</key><string>安装字在</string>
     <key>CFBundleIconFile</key><string>QingPin.icns</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>

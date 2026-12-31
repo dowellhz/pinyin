@@ -5,10 +5,10 @@ MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw Resources/
 export MACOSX_DEPLOYMENT_TARGET
 app=build/QingPin.app
 ./build.sh
-installer=build/安装字在.app
+installer=build/ZiZaiInstaller.app
 work=$(mktemp -d "$PWD/build/installer.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-bundle="$work/安装字在.app"
+bundle="$work/ZiZaiInstaller.app"
 contents="$bundle/Contents"
 mkdir -p "$contents"/{Helpers,MacOS,Resources}
 ditto "$app" "$contents/Helpers/QingPin.app"

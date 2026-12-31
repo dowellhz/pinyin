@@ -5,7 +5,7 @@ const v1=require("../bench");
 const {bank,engine,phone,weights}=require("./score");
 const read=file=>fs.readFileSync(file,"utf8");
 const root=path.join(__dirname,"../../build/bench2");
-const page=split=>path.join(root,split==="dev"?"手机评测.html":"留出评测.html");
+const page=split=>path.join(root,split==="dev"?"MobileBench1000.html":"MobileBench1000-Holdout.html");
 const pct=x=>(x*100).toFixed(2)+"%";
 
 function publish(data,results,out){

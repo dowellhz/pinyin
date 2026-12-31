@@ -5,7 +5,7 @@ const B=require("./metrics");
 const read=p=>fs.readFileSync(p,"utf8");
 const local=p=>read(path.join(__dirname,p));
 const dir=path.resolve(__dirname,"../build/mobile-bench");
-const index=path.join(dir,"手机输入法评测.html");
+const index=path.join(dir,"MobileBench.html");
 function load(file){
   const [head,...lines]=local(file).trim().split(/\r?\n/);
   const cols=head.split("\t"), seen=new Set();
