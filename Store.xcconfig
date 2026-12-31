@@ -1,0 +1,3 @@
+// For distribution set the registered host identifier in Store.local.xcconfig.
+ZIZAI_BUNDLE_ID = local.inputmethod.ZiZai
+#include? "Store.local.xcconfig"

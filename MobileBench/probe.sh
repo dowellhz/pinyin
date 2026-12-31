@@ -13,7 +13,7 @@ fi
 export MACOSX_DEPLOYMENT_TARGET=13.0
 python3 Tools/smart.py --check-bundle "$app"
 clang -ISources -O2 -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Accelerate -lc++ \
-    Sources/Engine.m Sources/English.m Sources/Learning.m -lsqlite3 build/SmartRanker.o MobileBench/probe.m -o "$out/probe"
+    Sources/Candidate.m Sources/Engine.m Sources/English.m Sources/Learning.m -lsqlite3 build/SmartRanker.o MobileBench/probe.m -o "$out/probe"
 for mode in base smart; do
     "$out/probe" "$app/Contents" MobileBench/cases.tsv "$mode" "$delay" > "$out/$mode.jsonl"
     node MobileBench/bench.js score "$out/$mode.jsonl" "字在 · $mode" "$out/$mode.json" "$delay"

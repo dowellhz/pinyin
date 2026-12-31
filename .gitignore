@@ -1,4 +1,5 @@
 /build/
+/Store.local.xcconfig
 /Experiments/
 /AccuracyBench/
 /Tools/retain_backup.swift

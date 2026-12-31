@@ -21,11 +21,11 @@ def generate(ios_dir: Path) -> None:
         ("Keyboard/QPKeyboardTheme.m", "sourcecode.c.objc"),
         ("Shared/QPSharedConfig.m", "sourcecode.c.objc"),
         ("../Sources/Learning.m", "sourcecode.c.objc"),
-        ("../Sources/Engine.m", "sourcecode.c.objc"),
-        ("../Sources/English.m", "sourcecode.c.objc"),
+        ("../Sources/Candidate.m", "sourcecode.c.objc"),
     ]
 
     kbd_sources = [
+        ("../Sources/Candidate.m", "sourcecode.c.objc"),
         ("../Sources/Engine.m", "sourcecode.c.objc"),
         ("../Sources/English.m", "sourcecode.c.objc"),
         ("../Sources/Learning.m", "sourcecode.c.objc"),
@@ -70,6 +70,7 @@ def generate(ios_dir: Path) -> None:
 
     bf_assets = oid("bf:app:Assets")
     bf_res_folder = oid("bf:kbd:Resources")
+    manifests = {t: (oid(f"bf:{t}:privacy"), oid(f"ref:{t}:privacy")) for t in ("App", "Keyboard")}
     bf_embed_kbd = oid("bf:app:EmbedKbd")
 
     bf_app_uikit = oid("bf:app:uikit")
@@ -86,6 +87,7 @@ def generate(ios_dir: Path) -> None:
     bf_ui_xctest = oid("bf:ui:xctest")
     bf_ui_found = oid("bf:ui:foundation")
 
+    store_config = oid("store:config")
     main_group = oid("group:main")
     products_group = oid("group:products")
 
@@ -161,6 +163,8 @@ def generate(ios_dir: Path) -> None:
         (bf_ui_found, fw_foundation),
     ]:
         lines.append(f"\t\t{bfid} = {{isa = PBXBuildFile; fileRef = {frid}; }};")
+    for build, ref in manifests.values():
+        lines.append(f"\t\t{build} = {{isa = PBXBuildFile; fileRef = {ref}; }};")
     lines.append("/* End PBXBuildFile section */\n")
 
     lines += [
@@ -197,6 +201,7 @@ def generate(ios_dir: Path) -> None:
     ]
 
     lines.append("/* Begin PBXFileReference section */")
+    lines.append(f'\t\t{store_config} = {{isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "../Store.xcconfig"; sourceTree = SOURCE_ROOT; }};')
     for rel, ftype in sorted(all_files.items()):
         name = Path(rel).name
         lines.append(
@@ -247,6 +252,8 @@ def generate(ios_dir: Path) -> None:
         f'\t\t{fw_xctest} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; '
         f'name = XCTest.framework; path = Library/Frameworks/XCTest.framework; sourceTree = DEVELOPER_DIR; }};'
     )
+    for target, (_, ref) in manifests.items():
+        lines.append(f'\t\t{ref} = {{isa = PBXFileReference; lastKnownFileType = text.xml; path = {target}/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; }};')
     lines.append("/* End PBXFileReference section */\n")
 
     lines += [
@@ -274,7 +281,7 @@ def generate(ios_dir: Path) -> None:
 
     main_children = ", ".join(
         [file_ref_ids[r] for r in sorted(all_files)]
-        + [assets_ref, res_folder_ref, fw_uikit, fw_foundation, fw_imageio, fw_accelerate, fw_sqlite, fw_xctest, products_group]
+        + [store_config, assets_ref, res_folder_ref, fw_uikit, fw_foundation, fw_imageio, fw_accelerate, fw_sqlite, fw_xctest, products_group]
     )
     lines += [
         "/* Begin PBXGroup section */",
@@ -360,13 +367,13 @@ def generate(ios_dir: Path) -> None:
         f"\t\t{app_res_phase} = {{",
         "\t\t\tisa = PBXResourcesBuildPhase;",
         "\t\t\tbuildActionMask = 2147483647;",
-        f"\t\t\tfiles = ({bf_assets}, );",
+        f"\t\t\tfiles = ({bf_assets}, {manifests['App'][0]}, );",
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
         "\t\t};",
         f"\t\t{kbd_res_phase} = {{",
         "\t\t\tisa = PBXResourcesBuildPhase;",
         "\t\t\tbuildActionMask = 2147483647;",
-        f"\t\t\tfiles = ({bf_res_folder}, );",
+        f"\t\t\tfiles = ({bf_res_folder}, {manifests['Keyboard'][0]}, );",
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
         "\t\t};",
         "/* End PBXResourcesBuildPhase section */\n",
@@ -460,7 +467,7 @@ def generate(ios_dir: Path) -> None:
     def proj_settings(opt: str, debug_flag: str) -> str:
         return (
             "\t\t\t\tALWAYS_SEARCH_USER_PATHS = NO;\n"
-            "\t\t\t\tCLANG_CXX_LANGUAGE_STANDARD = \"gnu++17\";\n"
+            "\t\t\t\tCLANG_CXX_LANGUAGE_STANDARD = \"c++17\";\n"
             "\t\t\t\tCLANG_ENABLE_MODULES = YES;\n"
             "\t\t\t\tCLANG_ENABLE_OBJC_ARC = YES;\n"
             "\t\t\t\tCODE_SIGN_STYLE = Automatic;\n"
@@ -472,28 +479,30 @@ def generate(ios_dir: Path) -> None:
             "\t\t\t\tHEADER_SEARCH_PATHS = (\"$(SRCROOT)/../Sources\", \"$(SRCROOT)/Shared\", \"$(SRCROOT)/Keyboard\", \"$(SRCROOT)/App\");\n"
             "\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 16.4;\n"
             "\t\t\t\tOTHER_CFLAGS = (\"-Wall\", \"-Wextra\", \"-Werror\");\n"
-            "\t\t\t\tOTHER_CPLUSPLUSFLAGS = (\"-Wall\", \"-Wextra\", \"-Werror\", \"-O3\", \"-fno-math-errno\");\n"
+            "\t\t\t\tOTHER_CPLUSPLUSFLAGS = (\"-Wall\", \"-Wextra\", \"-Werror\", \"-fno-math-errno\");\n"
             "\t\t\t\tSDKROOT = iphoneos;\n"
             "\t\t\t\tTARGETED_DEVICE_FAMILY = \"1,2\";\n"
         )
 
     app_extra = (
         "\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;\n"
+        "\t\t\t\tCODE_SIGN_ENTITLEMENTS = Shared/ZiZai.entitlements;\n"
         "\t\t\t\tINFOPLIST_FILE = App/Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\");\n"
         "\t\t\t\tMARKETING_VERSION = 1.4.0;\n"
         "\t\t\t\tCURRENT_PROJECT_VERSION = 36;\n"
-        "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios;\n"
+        "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = \"$(ZIZAI_BUNDLE_ID)\";\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
     )
 
     kbd_extra = (
         "\t\t\t\tAPPLICATION_EXTENSION_API_ONLY = YES;\n"
+        "\t\t\t\tCODE_SIGN_ENTITLEMENTS = Shared/ZiZai.entitlements;\n"
         "\t\t\t\tINFOPLIST_FILE = Keyboard/Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\", \"@executable_path/../../Frameworks\");\n"
         "\t\t\t\tMARKETING_VERSION = 1.4.0;\n"
         "\t\t\t\tCURRENT_PROJECT_VERSION = 36;\n"
-        "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.keyboard;\n"
+        "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = \"$(ZIZAI_BUNDLE_ID).keyboard\";\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
         "\t\t\t\tSKIP_INSTALL = YES;\n"
     )
@@ -503,7 +512,7 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\", \"@loader_path/Frameworks\");\n"
         "\t\t\t\tMARKETING_VERSION = 1.4.0;\n"
         "\t\t\t\tCURRENT_PROJECT_VERSION = 36;\n"
-        "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = local.inputmethod.QingPin.ios.uitests;\n"
+        "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = \"$(ZIZAI_BUNDLE_ID).uitests\";\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
         "\t\t\t\tTEST_TARGET_NAME = QingPin;\n"
     )
@@ -512,6 +521,7 @@ def generate(ios_dir: Path) -> None:
         "/* Begin XCBuildConfiguration section */",
         f"\t\t{proj_debug} = {{",
         "\t\t\tisa = XCBuildConfiguration;",
+        f"\t\t\tbaseConfigurationReference = {store_config};",
         "\t\t\tbuildSettings = {",
         proj_settings("0", '"DEBUG=1", ').rstrip("\n"),
         "\t\t\t};",
@@ -519,8 +529,9 @@ def generate(ios_dir: Path) -> None:
         "\t\t};",
         f"\t\t{proj_release} = {{",
         "\t\t\tisa = XCBuildConfiguration;",
+        f"\t\t\tbaseConfigurationReference = {store_config};",
         "\t\t\tbuildSettings = {",
-        proj_settings("s", "").rstrip("\n"),
+        proj_settings("3", "").rstrip("\n"),
         "\t\t\t};",
         "\t\t\tname = Release;",
         "\t\t};",

@@ -101,6 +101,7 @@
     [self typeKeys:@"nihaoshijie"];
     [self tapKey:@"cand_1"];
     [NSThread sleepForTimeInterval:0.15];
+    XCTAssertEqualObjects(field.value, @"你好shi jie", @"Selecting a prefix must preserve it alongside the remaining pinyin");
     [self tapKey:@"key_space"];
     [NSThread sleepForTimeInterval:0.15];
     XCTAssertEqualObjects(field.value, @"你好世界", @"Scenario 2 failed: partial prefix pick + remainder commit");

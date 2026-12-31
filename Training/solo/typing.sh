@@ -20,9 +20,9 @@ ort=build/smart/onnxruntime-osx-arm64-1.23.2
 mkdir -p "$d"
 flags=(-fobjc-arc -ISources -Wall -Wextra -Werror)
 for backend in "${backends[@]}"; do
-  opts=(-Os -isystem "$ort/include")
+  opts=(-Os -DQP_TRAINING_ORT -ITraining/solo -isystem "$ort/include")
   if [[ "$backend" == native ]]; then opts=(-DQP_NATIVE_ONLY -O3 -fno-math-errno); fi
   clang++ "${flags[@]}" "${opts[@]}" -std=c++17 -c Training/solo/typing.mm -o "$d/typing-$backend.o"
-  clang "${flags[@]}" -Os Sources/{English,Engine,Session,Learning,QuickText}.m "$d/typing-$backend.o" \
+  clang "${flags[@]}" -Os Sources/{English,Candidate,Engine,Session,Learning,QuickText}.m "$d/typing-$backend.o" \
       -lc++ -framework Cocoa -framework Accelerate -framework Carbon -lsqlite3 -o "$d/typing-$backend"
 done

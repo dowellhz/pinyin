@@ -4,9 +4,12 @@ import plistlib
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from macOS.identity import host_identifier
+
 host = Path(sys.argv[1])
 ime = host / "Contents/Helpers/ZiZaiIME.app"
-identifier = "com.linlu.zizai"
+identifier = host_identifier()
 service = identifier + ".inputmethod.ZiZai"
 
 
@@ -20,7 +23,7 @@ def verify(app, bid, profile):
     require(info["CFBundleIdentifier"] == bid, f"Unexpected identifier for {app.name}")
     ent = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", ":-", app],
                                                  stderr=subprocess.DEVNULL))
-    expected = plistlib.loads((Path(__file__).parent / profile).read_bytes())
+    expected = plistlib.loads((Path(__file__).parent / profile).read_text().replace("$(PRODUCT_BUNDLE_IDENTIFIER)", bid).encode())
     require(ent.get("com.apple.security.app-sandbox") is True, f"Unsandboxed {app.name}")
     for key, value in expected.items():
         require(ent.get(key) == value, f"Missing or invalid entitlement {key}")

@@ -32,7 +32,8 @@ if [[ "${1:-}" != "--run-only" ]]; then
     clang++ "${common_flags[@]}" -std=c++17 -c "$root/Sources/SmartRanker.mm" -o "$obj_dir/SmartRanker.o"
     clang++ "${common_flags[@]}" -std=c++17 -c "$root/iOS/Tests/verify_ios.mm" -o "$obj_dir/verify_ios.o"
 
-    clang "${common_flags[@]}" \
+    clang "${common_flags[@]}" -std=c11 \
+        "$root/Sources/Candidate.m" \
         "$root/Sources/Engine.m" \
         "$root/Sources/Session.m" \
         "$root/Sources/Learning.m" \

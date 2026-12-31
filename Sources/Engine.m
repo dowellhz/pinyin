@@ -3,9 +3,6 @@
 #import "ShortEdits.h"
 #include <math.h>
 
-@implementation Candidate
-@end
-
 NSArray<Candidate *> *QPCandidatesForDisplay(NSArray<Candidate *> *ranked, NSUInteger inputLength) {
     Candidate *first = ranked.firstObject;
     if (ranked.count < 2 || first.consumed != inputLength || first.text.length < 5 ||

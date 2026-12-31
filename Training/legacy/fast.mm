@@ -1,5 +1,5 @@
 // Isolated replay. Use the exact same bundled decoder scorer for both arms.
-#import "../Sources/SmartRanker.mm"
+#import "../../Sources/SmartRanker.mm"
 #include <chrono>
 #include <cmath>
 

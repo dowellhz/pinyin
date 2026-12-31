@@ -22,7 +22,7 @@ int main(void) {
         NSURL *contents = [helper URLByAppendingPathComponent:@"Contents" isDirectory:YES];
         assert([fm createDirectoryAtURL:contents withIntermediateDirectories:NO attributes:nil error:nil]);
         NSURL *plist = [contents URLByAppendingPathComponent:@"Info.plist"];
-        NSMutableDictionary *info = [@{@"CFBundleIdentifier":imeID, @"CFBundleExecutable":@"Other"} mutableCopy];
+        NSMutableDictionary *info = [@{@"CFBundleIdentifier":inputMethodID(), @"CFBundleExecutable":@"Other"} mutableCopy];
         assert([info writeToURL:plist error:nil] && !validComponent(helper));
         info[@"CFBundleExecutable"] = @"ZiZaiIME";
         assert([info writeToURL:plist error:nil] && validComponent(helper));
@@ -34,7 +34,7 @@ int main(void) {
         assert(lstat(link.fileSystemRepresentation, &before) == 0);
         assert(!changeLink(dir, helper, NO));
         assert(lstat(link.fileSystemRepresentation, &after) == 0 && before.st_ino == after.st_ino);
-        info[@"CFBundleIdentifier"] = imeID;
+        info[@"CFBundleIdentifier"] = inputMethodID();
         assert([info writeToURL:plist error:nil]);
         assert(outdatedLink(link, helper));
         assert(!changeLink(dir, helper, NO));

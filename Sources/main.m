@@ -1,5 +1,6 @@
 #import <InputMethodKit/InputMethodKit.h>
 #import "Controller.h"
+#import "InputProbe.h"
 #if !QP_MAC_STORE
 #import "Install.h"
 #endif
@@ -87,6 +88,9 @@ int main(int argc, const char **argv) {
         NSString *identifier = bundle.bundleIdentifier;
 #if !QP_MAC_STORE
         if (check) identifier = [identifier stringByAppendingString:@".check"];
+#endif
+#ifdef QP_INPUT_PROBE
+        QPStartInputProbe();
 #endif
         __attribute__((objc_precise_lifetime)) IMKServer *server =
             [[IMKServer alloc] initWithName:name bundleIdentifier:identifier];

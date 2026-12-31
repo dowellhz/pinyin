@@ -67,9 +67,16 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     NSArray<NSString *> *_syllables;
     NSString *_selectedSyllable;
     CGFloat _lastWidth;
+    CGRect _lastFoldInScroll;
     NSInteger _activeTouchCount;
     NSInteger _pressedTag;
     Candidate *_pressedCandidate;
+}
+
+- (void)setVerticalFold:(CGRect)verticalFold {
+    if (CGRectEqualToRect(_verticalFold, verticalFold)) return;
+    _verticalFold = verticalFold;
+    [self setNeedsLayout];
 }
 
 - (BOOL)hasActiveCandidateTouch {
@@ -245,6 +252,13 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     _scrollView.frame = CGRectMake(sylW, 0, MAX(0.0, cardW - sylW), cardH);
 }
 
+- (CGRect)activeVerticalFoldInScrollView {
+    if (CGRectIsEmpty(_verticalFold)) return CGRectZero;
+    // Keep the gap fixed in the viewport as the scroll view's bounds origin changes.
+    CGRect gap = [self convertRect:_verticalFold toView:_scrollView];
+    return CGRectOffset(gap, -_scrollView.contentOffset.x, -_scrollView.contentOffset.y);
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat W = CGRectGetWidth(self.bounds);
@@ -269,8 +283,11 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
     [_deleteBtn setNeedsDisplay];
     [_clearBtn setNeedsDisplay];
 
-    if (fabs(_lastWidth - CGRectGetWidth(_scrollView.bounds)) > 0.5) {
+    CGRect foldNow = [self activeVerticalFoldInScrollView];
+    if (fabs(_lastWidth - CGRectGetWidth(_scrollView.bounds)) > 0.5 ||
+        !CGRectEqualToRect(_lastFoldInScroll, foldNow)) {
         _lastWidth = CGRectGetWidth(_scrollView.bounds);
+        _lastFoldInScroll = foldNow;
         [self rebuildGrid];
     }
 }
@@ -369,6 +386,16 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
             return;
         }
 
+        CGRect foldInScroll = [self activeVerticalFoldInScrollView];
+        BOOL splitFold = !CGRectIsEmpty(foldInScroll) &&
+                         CGRectGetMinX(foldInScroll) > 110.0 &&
+                         CGRectGetMaxX(foldInScroll) < (W - 110.0);
+        CGFloat leftPaneW = splitFold ? floor(CGRectGetMinX(foldInScroll) - 4.0) : W;
+        CGFloat rightPaneX = splitFold ? ceil(CGRectGetMaxX(foldInScroll) + 4.0) : 0.0;
+        CGFloat rightPaneW = splitFold ? MAX(80.0, W - rightPaneX) : 0.0;
+        NSUInteger leftCols = (_syllables.count > 0) ? 3u : 4u;
+        NSUInteger rightCols = 4u;
+
         NSUInteger maxCols = (_syllables.count > 0) ? 4u : 5u;
         if (W >= 880.0) {
             maxCols = (_syllables.count > 0) ? 8u : 9u;
@@ -378,23 +405,55 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
         UIFont *font = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
         UIFont *primaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightMedium];
         CGFloat rowH = 43.0;
-        CGFloat unitCol = W / (CGFloat)maxCols;
+        NSUInteger pane = 0; // 0 = single/left pane, 1 = right pane when splitFold
         NSUInteger curCols = 0;
         CGFloat y = 0.0;
 
         for (NSUInteger i = 0; i < _candidates.count; ++i) {
             NSString *text = _candidates[i].text ?: @"";
             CGFloat textW = ceil([text sizeWithAttributes:@{NSFontAttributeName: font}].width) + 20.0;
-            NSUInteger span = MAX(1u, MIN(maxCols, (NSUInteger)ceil(textW / unitCol)));
-            if (curCols + span > maxCols) {
-                UIView *rowLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, W, 0.5)];
-                rowLine.backgroundColor = _theme.dividerColor;
-                [_scrollView addSubview:rowLine];
-                y += rowH;
-                curCols = 0;
+
+            NSUInteger paneMaxCols = splitFold ? (pane == 0 ? leftCols : rightCols) : maxCols;
+            CGFloat paneW = splitFold ? (pane == 0 ? leftPaneW : rightPaneW) : W;
+            CGFloat paneOriginX = splitFold ? (pane == 0 ? 0.0 : rightPaneX) : 0.0;
+            CGFloat unitCol = paneW / (CGFloat)paneMaxCols;
+            NSUInteger span = MAX(1u, MIN(paneMaxCols, (NSUInteger)ceil(textW / unitCol)));
+
+            if (curCols + span > paneMaxCols) {
+                if (splitFold && pane == 0) {
+                    pane = 1;
+                    curCols = 0;
+                    paneMaxCols = rightCols;
+                    paneW = rightPaneW;
+                    paneOriginX = rightPaneX;
+                    unitCol = paneW / (CGFloat)paneMaxCols;
+                    span = MAX(1u, MIN(paneMaxCols, (NSUInteger)ceil(textW / unitCol)));
+                } else {
+                    if (splitFold) {
+                        UIView *lLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, leftPaneW, 0.5)];
+                        lLine.backgroundColor = _theme.dividerColor;
+                        [_scrollView addSubview:lLine];
+                        UIView *rLine = [[UIView alloc] initWithFrame:CGRectMake(rightPaneX, y + rowH - 0.5, rightPaneW, 0.5)];
+                        rLine.backgroundColor = _theme.dividerColor;
+                        [_scrollView addSubview:rLine];
+                    } else {
+                        UIView *rowLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, W, 0.5)];
+                        rowLine.backgroundColor = _theme.dividerColor;
+                        [_scrollView addSubview:rowLine];
+                    }
+                    y += rowH;
+                    pane = 0;
+                    curCols = 0;
+                    paneMaxCols = splitFold ? leftCols : maxCols;
+                    paneW = splitFold ? leftPaneW : W;
+                    paneOriginX = 0.0;
+                    unitCol = paneW / (CGFloat)paneMaxCols;
+                    span = MAX(1u, MIN(paneMaxCols, (NSUInteger)ceil(textW / unitCol)));
+                }
             }
-            CGFloat x = curCols * unitCol;
-            CGFloat cellW = (curCols + span == maxCols) ? (W - x) : (span * unitCol);
+            CGFloat localX = curCols * unitCol;
+            CGFloat cellW = (curCols + span == paneMaxCols) ? (paneW - localX) : (span * unitCol);
+            CGFloat x = paneOriginX + localX;
 
             UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
             btn.frame = CGRectMake(x, y, cellW, rowH);
@@ -411,15 +470,24 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
             [_scrollView addSubview:btn];
 
             curCols += span;
-            if (curCols < maxCols) {
+            if (curCols < paneMaxCols) {
                 UIView *vLine = [[UIView alloc] initWithFrame:CGRectMake(x + cellW - 0.5, y + 10.0, 0.5, rowH - 20.0)];
                 vLine.backgroundColor = _theme.dividerColor;
                 [_scrollView addSubview:vLine];
             }
         }
-        UIView *endLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, W, 0.5)];
-        endLine.backgroundColor = _theme.dividerColor;
-        [_scrollView addSubview:endLine];
+        if (splitFold) {
+            UIView *lEnd = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, leftPaneW, 0.5)];
+            lEnd.backgroundColor = _theme.dividerColor;
+            [_scrollView addSubview:lEnd];
+            UIView *rEnd = [[UIView alloc] initWithFrame:CGRectMake(rightPaneX, y + rowH - 0.5, rightPaneW, 0.5)];
+            rEnd.backgroundColor = _theme.dividerColor;
+            [_scrollView addSubview:rEnd];
+        } else {
+            UIView *endLine = [[UIView alloc] initWithFrame:CGRectMake(0, y + rowH - 0.5, W, 0.5)];
+            endLine.backgroundColor = _theme.dividerColor;
+            [_scrollView addSubview:endLine];
+        }
         _scrollView.contentSize = CGSizeMake(W, y + rowH + 6.0);
         [CATransaction commit];
     }];

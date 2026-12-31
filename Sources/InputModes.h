@@ -69,6 +69,7 @@ typedef NS_ENUM(NSInteger, QPShortcut) {
 @property(nonatomic) BOOL useEnglish;
 @property(nonatomic) BOOL englishPunctuation;
 @property(nonatomic) BOOL showStatus;
+@property(nonatomic) BOOL secureInput;
 @property(nonatomic) QPAppLanguage appLanguage;
 @property(nonatomic) QPAppPunctuation appPunctuation;
 @property(nonatomic, readonly) BOOL usesEnglishPunctuation;

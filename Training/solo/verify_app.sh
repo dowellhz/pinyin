@@ -23,7 +23,7 @@ PY
 mkdir -p build/qp-train/solo
 out=$(mktemp -d build/qp-train/solo/qa.XXXXXXXX)
 flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -Os -framework Cocoa -framework Carbon -lsqlite3)
-common=(Sources/{English,Learning,QuickText,Engine,Session}.m)
+common=(Sources/{English,Learning,QuickText,Candidate,Engine,Session}.m)
 for src in "${common[@]}" Sources/{Client,InputModes,Layout}.m; do
     clang -ISources -Wall -Wextra -Werror -fobjc-arc -Os -c "$src" -o "$out/$(basename "$src" .m).o"
 done

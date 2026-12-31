@@ -55,7 +55,7 @@ def app_proof(names,models):
     script=Path(__file__).with_name("check.sh")
     files=[script,Path("Tests/SmartTests.m"),Path("Tests/RankingCases.tsv"),
            Path("Sources/SmartRanker.mm"),Path("Sources/CandidateTree.hpp"),
-           Path("Sources/NativeRanker.hpp"),Path("Sources/Engine.m"),Path("Sources/Session.m")]
+           Path("Sources/NativeRanker.hpp"),Path("Sources/Candidate.m"),Path("Sources/Engine.m"),Path("Sources/Session.m")]
     proof={p.name:sha(p) for p in files}
     reports={}
     for name in sorted(set(names)):

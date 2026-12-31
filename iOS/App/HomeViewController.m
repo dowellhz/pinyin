@@ -462,6 +462,10 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     UIView *_gridContainer;
     NSMutableArray<QPThemeCardControl *> *_cards;
     CGFloat _lastWidth;
+    CGFloat _lastFoldGap;
+#ifdef QINGPIN_TESTING
+    CGRect _simulatedFoldRegion;
+#endif
 }
 
 - (instancetype)initWithPreviewProvider:(UIImage *(^)(NSString *identifier, BOOL dark))provider {
@@ -540,11 +544,44 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     [self rebuildGrid];
 }
 
+- (CGFloat)activeVerticalFoldGapForWidth:(CGFloat)W height:(CGFloat)H {
+    CGFloat foldGap = 0.0;
+#ifdef QINGPIN_TESTING
+    if (!CGRectIsEmpty(_simulatedFoldRegion) &&
+        _simulatedFoldRegion.size.height > _simulatedFoldRegion.size.width &&
+        _simulatedFoldRegion.size.height >= H * 0.40 &&
+        _simulatedFoldRegion.size.width < W * 0.35 &&
+        CGRectGetMidX(_simulatedFoldRegion) > W * 0.30 &&
+        CGRectGetMidX(_simulatedFoldRegion) < W * 0.70) {
+        foldGap = MAX(foldGap, CGRectGetWidth(_simulatedFoldRegion) + 16.0);
+    }
+#endif
+#if defined(__IPHONE_27_1) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+    if (@available(iOS 27.1, *)) {
+        NSArray<UIViewReservedRegion *> *divs =
+            [self.view reservedRegionsOfKind:[UIViewReservedRegionKind divisionRegionKind]];
+        for (UIViewReservedRegion *r in divs) {
+            if (r.isActive &&
+                r.frame.size.height > r.frame.size.width &&
+                r.frame.size.height >= H * 0.40 &&
+                r.frame.size.width < W * 0.35 &&
+                CGRectGetMidX(r.frame) > W * 0.30 && CGRectGetMidX(r.frame) < W * 0.70) {
+                foldGap = MAX(foldGap, CGRectGetWidth(r.frame) + 16.0);
+            }
+        }
+    }
+#endif
+    return MIN(foldGap, W * 0.25);
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat w = CGRectGetWidth(self.view.bounds);
-    if (w > 200.0 && fabs(w - _lastWidth) > 2.0) {
+    CGFloat h = CGRectGetHeight(self.view.bounds);
+    CGFloat fg = (w > 200.0) ? [self activeVerticalFoldGapForWidth:w height:MAX(200.0, h)] : 0.0;
+    if (w > 200.0 && (fabs(w - _lastWidth) > 2.0 || fabs(fg - _lastFoldGap) > 0.5)) {
         _lastWidth = w;
+        _lastFoldGap = fg;
         [self rebuildGrid];
     }
 }
@@ -562,29 +599,21 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     [_cards removeAllObjects];
 
     CGFloat W = CGRectGetWidth(self.view.bounds);
+    CGFloat H = CGRectGetHeight(self.view.bounds);
     if (W < 200.0) W = 393.0;
+    if (H < 200.0) H = 669.0;
     CGFloat padX = 16.0;
     CGFloat gap = 12.0;
-    CGFloat foldGap = 0.0;
-#if defined(__IPHONE_27_1) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
-    if (@available(iOS 27.1, *)) {
-        NSArray<UIViewReservedRegion *> *divs =
-            [self.view reservedRegionsOfKind:[UIViewReservedRegionKind divisionRegionKind]];
-        for (UIViewReservedRegion *r in divs) {
-            if (r.isActive && CGRectGetMidX(r.frame) > W * 0.30 && CGRectGetMidX(r.frame) < W * 0.70) {
-                foldGap = MAX(foldGap, CGRectGetWidth(r.frame) + 16.0);
-            }
-        }
-    }
-#endif
-    BOOL isDuoFoldSheet = (foldGap > 0.0) ||
+    CGFloat foldGap = [self activeVerticalFoldGapForWidth:W height:H];
+    _lastFoldGap = foldGap;
+    BOOL isFoldableSheet = (foldGap > 0.0) ||
                           (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone && W >= 800.0);
-    NSUInteger cols = (!isDuoFoldSheet && W >= 620.0) ? 3u : 2u;
-    if (isDuoFoldSheet && cols == 2u && foldGap < 36.0) foldGap = 36.0;
+    NSUInteger cols = (!isFoldableSheet && W >= 620.0) ? 3u : 2u;
+    if (isFoldableSheet && cols == 2u && foldGap < 36.0) foldGap = MIN(36.0, W * 0.25);
     CGFloat effGap = (cols == 2u && foldGap > gap) ? foldGap : gap;
-    CGFloat maxGridW = (cols == 3u) ? MIN(W, 860.0) : (isDuoFoldSheet ? MIN(W, 780.0) : W);
+    CGFloat maxGridW = (cols == 3u) ? MIN(W, 860.0) : (isFoldableSheet ? MIN(W, 780.0) : W);
     CGFloat startX = round((W - maxGridW) * 0.5) + padX;
-    CGFloat cardW = floor((maxGridW - padX * 2.0 - effGap * (CGFloat)(cols - 1u)) / (CGFloat)cols);
+    CGFloat cardW = MAX(120.0, floor((maxGridW - padX * 2.0 - effGap * (CGFloat)(cols - 1u)) / (CGFloat)cols));
     CGFloat previewH = round((cardW - 12.0) * (260.0 / 393.0));
     CGFloat cardH = previewH + 34.0;
 
@@ -768,7 +797,7 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     NSMutableArray<QPThemeCardControl *> *_themeCards;
     NSMutableDictionary<NSString *, UIImage *> *_previewCache;
     QPKeyboardLayoutMode _displayedLayoutMode;
-    BOOL _keyboardEnabled;
+    BOOL _settingsReady;
     BOOL _rebuildingLayout;
     CGFloat _lastLaidOutWidth;
 }
@@ -858,36 +887,11 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     ]];
 
     [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(refreshKeyboardStatus)
+                                           selector:@selector(refreshSettingsStatus)
                                                name:UIApplicationWillEnterForegroundNotification
                                              object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(refreshKeyboardStatus)
-                                               name:UITextInputCurrentInputModeDidChangeNotification
-                                             object:nil];
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-                                    (__bridge const void *)self,
-                                    onHomeDarwinThemeNotification,
-                                    (__bridge CFStringRef)QPDarwinThemeChangedNotification,
-                                    NULL,
-                                    CFNotificationSuspensionBehaviorDeliverImmediately);
-    _keyboardEnabled = [self detectKeyboardEnabled];
+    _settingsReady = [QPSharedConfig prepareHostSettings];
     [self rebuildLayout];
-}
-
-static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
-                                          void *observer,
-                                          CFNotificationName name,
-                                          const void *object,
-                                          CFDictionaryRef userInfo) {
-    (void)center; (void)name; (void)object; (void)userInfo;
-    HomeViewController *vc = (__bridge HomeViewController *)observer;
-    if (!vc) return;
-    dispatch_block_t work = ^{
-        [vc refreshThemeCardSelectionInPlace:NO];
-    };
-    if (NSThread.isMainThread) work();
-    else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -917,34 +921,11 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-                                       (__bridge const void *)self,
-                                       (__bridge CFStringRef)QPDarwinThemeChangedNotification,
-                                       NULL);
-}
-
-- (BOOL)detectKeyboardEnabled {
-    NSString *prefix = [NSBundle.mainBundle.bundleIdentifier ?: @"local.inputmethod.QingPin" stringByAppendingString:@"."];
-    NSArray *keyboards = [NSUserDefaults.standardUserDefaults arrayForKey:@"AppleKeyboards"];
-    for (id item in keyboards) {
-        if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:prefix]) {
-            return YES;
-        }
-    }
-    for (UITextInputMode *mode in UITextInputMode.activeInputModes) {
-        @try {
-            id ident = [mode valueForKey:@"identifier"];
-            if ([ident isKindOfClass:NSString.class] && [(NSString *)ident hasPrefix:prefix]) {
-                return YES;
-            }
-        } @catch (NSException *e) { (void)e; }
-    }
-    return NO;
 }
 
 - (void)applyStatusIndicatorState {
     if (!_statusDot || !_statusLbl) return;
-    if (_keyboardEnabled) {
+    if (_settingsReady) {
         _statusDot.backgroundColor = [self primaryTextColor];
         _statusDot.layer.borderWidth = 0.0;
     } else {
@@ -952,21 +933,26 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
         _statusDot.layer.borderWidth = 1.4;
         _statusDot.layer.borderColor = [self secondaryTextColor].CGColor;
     }
-    _statusLbl.text = _keyboardEnabled ? @"已启用" : @"待启用";
-    _statusLbl.textColor = _keyboardEnabled ? [self primaryTextColor] : [self secondaryTextColor];
+    _statusLbl.text = _settingsReady ? @"设置可用" : @"设置异常";
+    _statusLbl.textColor = _settingsReady ? [self primaryTextColor] : [self secondaryTextColor];
 }
 
-- (void)refreshKeyboardStatus {
-    BOOL enabled = [self detectKeyboardEnabled];
-    if (!_container.subviews.count) {
-        _keyboardEnabled = enabled;
-        [self rebuildLayout];
-        return;
-    }
-    [self refreshThemeCardSelectionInPlace:NO];
-    if (enabled == _keyboardEnabled) return;
-    _keyboardEnabled = enabled;
+- (void)refreshSettingsStatus {
+    _settingsReady = [QPSharedConfig prepareHostSettings];
     [self applyStatusIndicatorState];
+    [self refreshThemeCardSelectionInPlace:NO];
+}
+
+- (BOOL)checkSettingsWrite {
+    _settingsReady = QPSharedConfig.lastHostWriteSucceeded;
+    [self applyStatusIndicatorState];
+    if (_settingsReady) return YES;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"未保存更改"
+        message:@"无法写入键盘共享设置。请重新打开字在后重试。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+    return NO;
 }
 
 #pragma mark - Row & Divider Builders
@@ -1134,6 +1120,7 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)selectThemeWithIdentifier:(NSString *)identifier scrollIntoView:(BOOL)scrollIntoView {
     QPSharedConfig.themeIdentifier = identifier;
+    if (![self checkSettingsWrite]) return;
     // Prime the active theme in QPKeyboardTheme's single-slot cache.
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     (void)[QPKeyboardTheme currentThemeForDark:dark];
@@ -1164,7 +1151,7 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     QPKeyboardTheme *baseTheme = [QPKeyboardTheme themeForDark:dark];
 
-    // 1. Header: [ Icon ]  字在 / 字在输入法 · 8M 模型                  ● 已启用
+    // 1. Header: [ Icon ]  字在 / 字在输入法 · 8M 模型                  ● 设置状态
     UIView *logoBox = [[UIView alloc] initWithFrame:CGRectZero];
     logoBox.backgroundColor = [self logoSurfaceColor];
     logoBox.layer.cornerRadius = round(11.5 * s);
@@ -1593,10 +1580,10 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)onLayoutModeTapped:(UIButton *)sender {
     QPKeyboardLayoutMode nextMode = (sender.tag == 1) ? QPKeyboardLayout9Key : QPKeyboardLayout26Key;
-    if (QPSharedConfig.keyboardLayoutMode == nextMode) return;
     UISelectionFeedbackGenerator *gen = [UISelectionFeedbackGenerator new];
     [gen selectionChanged];
     QPSharedConfig.keyboardLayoutMode = nextMode;
+    if (![self checkSettingsWrite]) return;
     [self refreshThemeCardSelectionInPlace:NO];
 }
 
@@ -1634,13 +1621,13 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)confirmClearLearnedWords:(UIView *)sender {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"清空个人学习词库？"
-        message:@"将清除本机记录的全部常用词频与置顶偏好，此操作不可撤销。"
+        message:@"字在键盘会在收到请求或下次启用时清空词频、联想记录和置顶偏好。此操作不可撤销，不改变暂停学习设置。"
         preferredStyle:UIAlertControllerStyleActionSheet];
     [alert addAction:[UIAlertAction actionWithTitle:@"确认清空" style:UIAlertActionStyleDestructive
         handler:^(UIAlertAction *action) {
             (void)action;
-            LearnedWords *store = [QPSharedConfig openLearnedStore];
-            [store erase];
+            [QPSharedConfig requestLearningErase];
+            dispatch_async(dispatch_get_main_queue(), ^{ [self checkSettingsWrite]; });
         }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     alert.popoverPresentationController.sourceView = sender ?: self.view;
@@ -1655,8 +1642,9 @@ static void onHomeDarwinThemeNotification(CFNotificationCenterRef center,
         case 103: QPSharedConfig.doubleSpacePeriodEnabled = sender.isOn; break;
         case 104: QPSharedConfig.hapticsEnabled = sender.isOn; break;
         case 200: QPSharedConfig.learningPaused = sender.isOn; break;
-        default: break;
+        default: return;
     }
+    if (![self checkSettingsWrite]) [sender setOn:!sender.isOn animated:YES];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {

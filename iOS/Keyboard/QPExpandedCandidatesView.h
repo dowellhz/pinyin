@@ -26,6 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
                    syllables:(nullable NSArray<NSString *> *)syllables
             selectedSyllable:(nullable NSString *)selectedSyllable;
 - (void)purgeSensitiveTitles;
+@property(nonatomic) CGRect verticalFold;
 @end
 
 NS_ASSUME_NONNULL_END

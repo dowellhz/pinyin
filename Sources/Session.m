@@ -68,9 +68,8 @@ static BOOL isPureChineseString(NSString *text) {
     return YES;
 }
 
-enum { SessionRetiredClients = 8 };
-
 #if TARGET_OS_OSX
+enum { SessionRetiredClients = 8 };
 #include "Spelling.h"
 #include "MacTextTools.h"
 
@@ -166,20 +165,24 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
     BOOL _continued, _shortcut;
     NSString *_context;
     const void *_terminalClient; // Identity only. Never retain or message a client.
+#if TARGET_OS_OSX
     const void *_boundClient;    // Identity only. Single source of active client ownership.
     const void *_markedClient;   // Identity only. Client currently holding active markedText.
     const void *_unresolvedMarkClient; // Identity only. Client whose finishIn: ended in Unknown.
     const void *_retiredClients[SessionRetiredClients]; // Identity only. Superseded clients.
     NSUInteger _retiredWriteIndex;
+#endif
     NSUInteger _contextEnd, _contextGeneration;
     NSTimeInterval _contextTime;
     NSTimeInterval _contextIdleTimeout;
     uint64_t _contextStamp;
     dispatch_source_t _contextTimer;
+#if TARGET_OS_OSX
     NSString *_unresolvedMarkText;
     NSTimeInterval _unresolvedMarkTime;
     uint64_t _unresolvedMarkStamp;
     dispatch_source_t _unresolvedMarkTimer;
+#endif
     // In character mode the original input stays intact until the final pick.
     NSArray<NSString *> *_parts;
     NSArray<NSArray<Candidate *> *> *_lists;
@@ -198,16 +201,16 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
 #if TARGET_OS_OSX
         _candidateCount = PageSize;
         _candidateFontSize = 16;
-#endif
         _clientActive = YES;
         _clientGeneration = 1;
-        _contextIdleTimeout = 15.0;
         _markedClientLocation = NSNotFound;
         _markedClientFallbackCursor = NSNotFound;
         _markedClientFallbackLen = 0;
         _markedClientRangeSupported = NO;
         _unresolvedMarkLocation = NSNotFound;
         _unresolvedMarkFallbackCursor = NSNotFound;
+#endif
+        _contextIdleTimeout = 15.0;
         [self clear];
     }
     return self;
@@ -217,11 +220,21 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
         dispatch_source_cancel(_contextTimer);
         _contextTimer = nil;
     }
+#if TARGET_OS_OSX
     if (_unresolvedMarkTimer) {
         dispatch_source_cancel(_unresolvedMarkTimer);
         _unresolvedMarkTimer = nil;
     }
+#endif
 }
+- (BOOL)hasActiveComposition {
+#if TARGET_OS_OSX
+    if (_pairClose || _clientMarked) return YES;
+#endif
+    return _raw.length > 0 || _inlinePrefix.length > 0;
+}
+
+#if TARGET_OS_OSX
 - (void)rememberRetiredPointer:(const void *)ptr {
     if (!ptr) return;
     for (NSUInteger i = 0; i < SessionRetiredClients; ++i) {
@@ -235,12 +248,6 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
     for (NSUInteger i = 0; i < SessionRetiredClients; ++i) {
         if (_retiredClients[i] == ptr) _retiredClients[i] = NULL;
     }
-}
-- (BOOL)hasActiveComposition {
-#if TARGET_OS_OSX
-    if (_pairClose) return YES;
-#endif
-    return _raw.length > 0 || _inlinePrefix.length > 0 || _clientMarked;
 }
 - (void)activateForClient:(id)client {
     const void *ptr = (__bridge const void *)client;
@@ -341,6 +348,8 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
     _clientActive = NO;
     ++_clientGeneration;
 }
+#endif
+
 - (void)setApplication:(NSString *)app {
     if ([_application isEqual:app]) return;
     _application=[app copy];
@@ -372,7 +381,9 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
     _contextTimer = createOneShotMainTimer(timeout, ^{
         Session *s = weakSelf;
         if (s && s->_contextStamp == stamp) {
+#if TARGET_OS_OSX
             [s clearUnresolvedMark];
+#endif
             [s purgeIdleState];
         }
     });
@@ -622,10 +633,9 @@ static BOOL containsChineseText(NSString *text) {
     _picks = nil;
 }
 
-- (void)resetClientState {
 #if TARGET_OS_OSX
+- (void)resetClientState {
     _pairOpen = _pairClose = nil;
-#endif
     [self discardPendingChoices];
     _clientMarked = NO;
     _markedClient = NULL;
@@ -637,6 +647,7 @@ static BOOL containsChineseText(NSString *text) {
     _markedClientFallbackLen = 0;
     _markedClientRangeSupported = NO;
 }
+#endif
 
 #if TARGET_OS_IOS
 - (void)stageInlineCommitAt:(NSUInteger)location {

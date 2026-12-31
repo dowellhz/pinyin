@@ -1,81 +1,80 @@
+#pragma once
 #import <Foundation/Foundation.h>
+#include <CommonCrypto/CommonHMAC.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { QPMarkedAnchorWindow = 16 };
 
-// Irreversible FNV-1a rolling hash anchor around the marked insertion point.
-// Stores ZERO host characters or NSStrings in memory and is completely skipped during secure input.
 typedef struct {
-    uint64_t beforeSuffixHashes[QPMarkedAnchorWindow + 1];
-    uint64_t afterPrefixHash;
-    uint64_t activeBeforeHash;
-    uint64_t prevActiveBeforeHash;
-    uint8_t beforeTailCap;
-    uint8_t afterHeadLen;
-    uint8_t activeBeforeLen;
-    uint8_t prevActiveBeforeLen;
+    uint8_t length;
+    uint8_t bytes[CC_SHA256_DIGEST_LENGTH];
+} QPAnchorTag;
+
+// Keep a single tag for each side of the insertion point. Pending text
+// changes independently, including one late echo during a proxy transaction.
+typedef struct {
+    uint8_t key[32];
+    QPAnchorTag before, after, pending, previous;
     BOOL valid;
-    BOOL beforeNonEmpty;
-    BOOL afterNonEmpty;
-    BOOL hasPrevActive;
 } QPMarkedAnchorState;
 
-static inline uint64_t QPFnv1aStepRange(uint64_t h, NSString *s, NSRange range) {
-    for (NSUInteger i = 0; i < range.length; ++i) {
-        h ^= (uint64_t)[s characterAtIndex:range.location + i];
-        h *= 1099511628211ULL;
-    }
-    return h;
+static inline void QPScrubAnchorBytes(void *buffer, size_t count) {
+    volatile uint8_t *bytes = (volatile uint8_t *)buffer;
+    while (count--) *bytes++ = 0;
 }
 
-static inline uint64_t QPFnv1aTailHash(NSString *s, NSUInteger *outWindowLen) {
-    NSUInteger len = s.length;
-    NSUInteger win = MIN(len, (NSUInteger)QPMarkedAnchorWindow);
-    if (outWindowLen) *outWindowLen = win;
-    return QPFnv1aStepRange(14695981039346656037ULL, s, NSMakeRange(len - win, win));
+static inline void QPClearMarkedAnchor(QPMarkedAnchorState *state) {
+    QPScrubAnchorBytes(state, sizeof(*state));
 }
 
-static inline uint64_t QPFnv1aHeadHash(NSString *s, NSUInteger *outWindowLen) {
-    NSUInteger len = s.length;
-    NSUInteger win = MIN(len, (NSUInteger)QPMarkedAnchorWindow);
-    if (outWindowLen) *outWindowLen = win;
-    return QPFnv1aStepRange(14695981039346656037ULL, s, NSMakeRange(0, win));
+static inline QPAnchorTag QPAnchorTagForRange(const QPMarkedAnchorState *state,
+                                              NSString *text, NSRange range) {
+    QPAnchorTag result = {0, {0}};
+    if (!range.length) return result;
+    NSCAssert(range.length <= QPMarkedAnchorWindow, @"Anchor window exceeded");
+    unichar window[QPMarkedAnchorWindow];
+    [text getCharacters:window range:range];
+    result.length = (uint8_t)range.length;
+    CCHmac(kCCHmacAlgSHA256, state->key, sizeof(state->key), window,
+           range.length * sizeof(unichar), result.bytes);
+    QPScrubAnchorBytes(window, sizeof(window));
+    return result;
+}
+
+static inline QPAnchorTag QPAnchorTail(const QPMarkedAnchorState *state, NSString *text, NSUInteger end) {
+    NSUInteger length = MIN(end, (NSUInteger)QPMarkedAnchorWindow);
+    return QPAnchorTagForRange(state, text, NSMakeRange(end - length, length));
+}
+
+static inline BOOL QPAnchorTagEqual(QPAnchorTag a, QPAnchorTag b) {
+    return a.length == b.length && memcmp(a.bytes, b.bytes, sizeof(a.bytes)) == 0;
 }
 
 static inline void QPCaptureMarkedAnchorOrigin(QPMarkedAnchorState *st, NSString *before, NSString *after) {
-    memset(st, 0, sizeof(*st));
+    QPClearMarkedAnchor(st);
+    arc4random_buf(st->key, sizeof(st->key));
+    st->before = QPAnchorTail(st, before, before.length);
+    st->after = QPAnchorTagForRange(st, after, NSMakeRange(0, MIN(after.length, (NSUInteger)QPMarkedAnchorWindow)));
     st->valid = YES;
-    NSUInteger bLen = before.length;
-    NSUInteger bWin = MIN(bLen, (NSUInteger)QPMarkedAnchorWindow);
-    st->beforeNonEmpty = (bLen > 0);
-    st->beforeTailCap = (uint8_t)bWin;
-    for (NSUInteger k = 0; k <= bWin; ++k) {
-        st->beforeSuffixHashes[k] = QPFnv1aStepRange(14695981039346656037ULL, before, NSMakeRange(bLen - k, k));
-    }
-    NSUInteger aWin = 0;
-    st->afterNonEmpty = (after.length > 0);
-    st->afterPrefixHash = QPFnv1aHeadHash(after, &aWin);
-    st->afterHeadLen = (uint8_t)aWin;
 }
 
 static inline void QPUpdateMarkedAnchorPending(QPMarkedAnchorState *st, NSString *pending) {
     if (!st->valid) return;
-    if (st->activeBeforeLen > 0 || st->activeBeforeHash != 0) {
-        st->prevActiveBeforeLen = st->activeBeforeLen;
-        st->prevActiveBeforeHash = st->activeBeforeHash;
-        st->hasPrevActive = YES;
-    }
-    NSUInteger m = pending.length;
-    NSUInteger mWin = MIN(m, (NSUInteger)QPMarkedAnchorWindow);
-    NSUInteger takeOrig = MIN((NSUInteger)st->beforeTailCap, (NSUInteger)QPMarkedAnchorWindow - mWin);
-    st->activeBeforeLen = (uint8_t)(takeOrig + mWin);
-    st->activeBeforeHash = QPFnv1aStepRange(st->beforeSuffixHashes[takeOrig], pending, NSMakeRange(m - mWin, mWin));
+    st->previous = st->pending;
+    st->pending = QPAnchorTail(st, pending, pending.length);
+}
+
+static inline BOOL QPAnchorMatchesPending(const QPMarkedAnchorState *st, NSString *before, QPAnchorTag pending) {
+    if (!st->valid || !pending.length || before.length < pending.length) return NO;
+    NSUInteger start = before.length - pending.length;
+    if (!QPAnchorTagEqual(pending, QPAnchorTagForRange(st, before, NSMakeRange(start, pending.length)))) return NO;
+    // A full window of preedit leaves no reliable host prefix in a truncated proxy response.
+    return pending.length == QPMarkedAnchorWindow || QPAnchorTagEqual(st->before, QPAnchorTail(st, before, start));
 }
 
 static inline BOOL QPMarkedAnchorMatchesActiveBefore(const QPMarkedAnchorState *st, NSString *nowBefore) {
-    NSUInteger bWin = 0;
-    uint64_t bHash = QPFnv1aTailHash(nowBefore, &bWin);
-    return bWin == st->activeBeforeLen && bHash == st->activeBeforeHash;
+    return QPAnchorMatchesPending(st, nowBefore, st->pending);
 }
 
 static inline BOOL QPMarkedAnchorMatchesSurroundingContext(const QPMarkedAnchorState *st,
@@ -85,15 +84,11 @@ static inline BOOL QPMarkedAnchorMatchesSurroundingContext(const QPMarkedAnchorS
                                                            BOOL proxyHasTextOrSelection,
                                                            BOOL allowRecentPrevActive) {
     if (!st->valid) return NO;
-    NSUInteger bWin = 0, aWin = 0;
-    uint64_t bHash = QPFnv1aTailHash(nowBefore, &bWin);
-    uint64_t aHash = QPFnv1aHeadHash(nowAfter, &aWin);
-    BOOL sameBefore = (bWin == st->beforeTailCap && bHash == st->beforeSuffixHashes[st->beforeTailCap]) ||
-                      (bWin == st->activeBeforeLen && bHash == st->activeBeforeHash) ||
-                      (allowRecentPrevActive && st->hasPrevActive &&
-                       bWin == st->prevActiveBeforeLen && bHash == st->prevActiveBeforeHash);
-    BOOL sameAfter = (aWin == st->afterHeadLen && aHash == st->afterPrefixHash);
-    BOOL nowHasAnyText = proxyHasTextOrSelection || nowBefore.length > 0 || nowAfter.length > 0;
-    BOOL wiped = (proxyReportedMarkedPresence || st->beforeNonEmpty || st->afterNonEmpty) && !nowHasAnyText;
-    return !wiped && sameBefore && sameAfter;
+    if (!proxyHasTextOrSelection && !nowBefore.length && !nowAfter.length &&
+        (proxyReportedMarkedPresence || st->before.length || st->after.length)) return NO;
+    NSRange head = NSMakeRange(0, MIN(nowAfter.length, (NSUInteger)QPMarkedAnchorWindow));
+    if (!QPAnchorTagEqual(st->after, QPAnchorTagForRange(st, nowAfter, head))) return NO;
+    return QPAnchorTagEqual(st->before, QPAnchorTail(st, nowBefore, nowBefore.length)) ||
+           QPMarkedAnchorMatchesActiveBefore(st, nowBefore) ||
+           (allowRecentPrevActive && QPAnchorMatchesPending(st, nowBefore, st->previous));
 }

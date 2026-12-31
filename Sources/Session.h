@@ -91,13 +91,14 @@ enum { MaxInlinePrefix = 128 };
 - (BOOL)selectT9Syllable:(NSString *)syllable;
 - (void)stageInlineCommitAt:(NSUInteger)location;
 #endif
+@property(nonatomic,copy) NSString *inlinePrefix;
+@property(nonatomic, readonly) BOOL hasActiveComposition;
+@property(nonatomic) BOOL commitPaused;
+#if TARGET_OS_OSX
 @property(nonatomic) BOOL clientMarked;
 @property(nonatomic) BOOL deliveringClient;
-@property(nonatomic) BOOL commitPaused;
 @property(nonatomic, readonly) BOOL clientActive;
 @property(nonatomic, readonly) NSUInteger clientGeneration;
-@property(nonatomic, readonly) BOOL hasActiveComposition;
-@property(nonatomic,copy) NSString *inlinePrefix;
 @property(nonatomic,copy) NSString *markedClientText;
 @property(nonatomic) NSRange markedClientSelection;
 @property(nonatomic) NSUInteger markedClientLocation;
@@ -125,6 +126,7 @@ enum { MaxInlinePrefix = 128 };
 - (void)clearUnresolvedMark;
 - (void)invalidateClientSession;
 - (void)resetClientState;
+#endif
 @property(nonatomic,readonly) BOOL predicting;
 @property(nonatomic,readonly) NSRange preeditSelection;
 - (void)dismissPrediction;

@@ -1,4 +1,5 @@
 #import "QuickText.h"
+@class Engine;
 
 @interface QPImportPreview : NSObject
 @property(nonatomic, readonly) NSString *format, *contents, *details;

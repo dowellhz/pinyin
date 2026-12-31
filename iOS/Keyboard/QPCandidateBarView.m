@@ -58,6 +58,9 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     }
 }
 
+@interface QPCandidateBarView () <UIScrollViewDelegate>
+@end
+
 @implementation QPCandidateBarView {
     QPCandidateSliceView *_backdropView;
     UIView *_cardView;
@@ -77,10 +80,20 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     NSString *_lastRenderSignature;
     CGFloat _lastRenderedWidth;
     CGFloat _lastRenderedCardHeight;
+    CGRect _lastFoldInScroll;
+    CGFloat _candidateOrigins[64];
+    CGFloat _foldAdvance;
+    NSUInteger _foldCandidateCount;
     BOOL _predicting;
     NSInteger _activeTouchCount;
     NSInteger _pressedTag;
     Candidate *_pressedCandidate;
+}
+
+- (void)setVerticalFold:(CGRect)verticalFold {
+    if (CGRectEqualToRect(_verticalFold, verticalFold)) return;
+    _verticalFold = verticalFold;
+    [self setNeedsLayout];
 }
 
 - (BOOL)hasActiveCandidateTouch {
@@ -92,6 +105,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     _pressedTag = NSNotFound;
     _pressedCandidate = nil;
     _candidates = @[];
+    _foldCandidateCount = 0;
     _lastRenderSignature = nil;
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
@@ -123,6 +137,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         [self addSubview:_cardView];
 
         _scrollView = [[QPCandidateScrollView alloc] initWithFrame:CGRectZero];
+        _scrollView.delegate = self;
         _scrollView.clipsToBounds = YES;
         _scrollView.showsHorizontalScrollIndicator = NO;
         _scrollView.showsVerticalScrollIndicator = NO;
@@ -275,6 +290,41 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     }
 }
 
+- (CGRect)activeVerticalFoldInScrollView {
+    if (CGRectIsEmpty(_verticalFold)) return CGRectZero;
+    // Keep the gap fixed in the viewport as the scroll view's bounds origin changes.
+    CGRect gap = [self convertRect:_verticalFold toView:_scrollView];
+    return CGRectOffset(gap, -_scrollView.contentOffset.x, -_scrollView.contentOffset.y);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (!hit || !CGRectContainsPoint(self.bounds, point)) return hit;
+    CGPoint p = [self convertPoint:point toView:_cardView];
+    if (fabs(p.y - CGRectGetMidY(_cardView.bounds)) <= 22.0) {
+        p.y = CGRectGetMidY(_cardView.bounds);
+        if (!_expandButton.hidden && CGRectContainsPoint(_expandButton.frame, p)) return _expandButton;
+        if (!_layoutButton.hidden && CGRectContainsPoint(_layoutButton.frame, p)) return _layoutButton;
+        if (!_themeButton.hidden && CGRectContainsPoint(_themeButton.frame, p)) return _themeButton;
+    }
+    return hit;
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (!_foldCandidateCount) return;
+    // A fixed advance keeps both sides moving at the same speed. Only the crossing button jumps.
+    CGFloat edge = CGRectGetMinX(_lastFoldInScroll) - 4.0 + scrollView.contentOffset.x;
+    for (NSUInteger i = 0; i < _foldCandidateCount; ++i) {
+        UIButton *btn = _candidateButtonPool[i];
+        CGRect frame = btn.frame;
+        CGFloat x = _candidateOrigins[i];
+        if (x + frame.size.width > edge) x += _foldAdvance;
+        if (frame.origin.x == x) continue;
+        frame.origin.x = x;
+        btn.frame = frame;
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat W = CGRectGetWidth(self.bounds);
@@ -294,8 +344,8 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     CGFloat cW = CGRectGetWidth(_cardView.bounds);
     BOOL showExpand = _candidates.count > 1 && !_predicting;
     BOOL showTools = !_candidates.count && _showsThemeButton;
-    CGFloat expandW = _theme.isTextured ? 43.0 : 40.0;
-    CGFloat iconW = _theme.isTextured ? 38.0 : 36.0;
+    CGFloat expandW = 44.0;
+    CGFloat iconW = 44.0;
     CGFloat themeW = _themePickerOpen ? 50.0 : iconW;
     CGFloat toolsW = iconW + themeW;
     CGFloat btnW = showExpand ? expandW : (showTools ? toolsW : 0.0);
@@ -304,16 +354,22 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     _themeButton.hidden = !showTools;
     _midSeparator.hidden = !showTools;
     _rightSeparator.hidden = !(showExpand || showTools);
-    _expandButton.frame = CGRectMake(cW - expandW, 0, expandW, cardH);
-    _themeButton.frame = CGRectMake(cW - themeW, 0, themeW, cardH);
+    CGFloat targetH = MAX(44.0, cardH);
+    CGFloat targetY = (cardH - targetH) * 0.5;
+    _expandButton.frame = CGRectMake(cW - expandW, targetY, expandW, targetH);
+    _themeButton.frame = CGRectMake(cW - themeW, targetY, themeW, targetH);
     _midSeparator.frame = CGRectMake(cW - themeW - 0.5, 9.0, 0.5, MAX(0, cardH - 18.0));
-    _layoutButton.frame = CGRectMake(cW - toolsW, 0, iconW, cardH);
+    _layoutButton.frame = CGRectMake(cW - toolsW, targetY, iconW, targetH);
     _rightSeparator.frame = CGRectMake(cW - btnW - 0.5, 8.0, 0.5, MAX(0, cardH - 16.0));
     _scrollView.frame = CGRectMake(0, 0, MAX(0, cW - btnW), cardH);
 
-    if (W > 1.0 && (fabs(W - _lastRenderedWidth) > 0.5 || fabs(cardH - _lastRenderedCardHeight) > 0.5)) {
+    CGRect foldNow = [self activeVerticalFoldInScrollView];
+    if (W > 1.0 && (fabs(W - _lastRenderedWidth) > 0.5 ||
+                    fabs(cardH - _lastRenderedCardHeight) > 0.5 ||
+                    !CGRectEqualToRect(foldNow, _lastFoldInScroll))) {
         _lastRenderedWidth = W;
         _lastRenderedCardHeight = cardH;
+        _lastFoldInScroll = foldNow;
         [self rebuildButtons];
     }
 }
@@ -376,6 +432,12 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         CGFloat cardH = CGRectGetHeight(_cardView.bounds);
         if (cardH < 20.0) cardH = 35.0;
 
+        _foldCandidateCount = 0;
+        CGRect foldInScroll = [self activeVerticalFoldInScrollView];
+        BOOL hasFold = !CGRectIsEmpty(foldInScroll) && CGRectGetMinX(foldInScroll) > 60.0;
+        CGFloat foldMinX = hasFold ? (CGRectGetMinX(foldInScroll) - 4.0) : 0.0;
+        CGFloat foldMaxX = hasFold ? (CGRectGetMaxX(foldInScroll) + 4.0) : 0.0;
+
         if (!_candidates.count) {
             [self hideCandidatePoolFrom:0];
             NSString *layoutSym = _t9Layout ? @"keyboard" : @"square.grid.3x3";
@@ -424,10 +486,15 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
                 btn.titleLabel.font = font;
                 CGFloat w = 48.0;
                 BOOL leftWeighted = (i < 6);
-                btn.frame = CGRectMake(x + (leftWeighted ? 4.0 : 0.0), 0, w, cardH);
+                CGFloat drawX = x + (leftWeighted ? 4.0 : 0.0);
+                if (hasFold && drawX < foldMaxX && (drawX + w) > foldMinX) {
+                    x = foldMaxX;
+                    drawX = x;
+                }
+                btn.frame = CGRectMake(drawX, 0, w, cardH);
                 btn.hidden = NO;
                 [btn layoutIfNeeded];
-                x += w;
+                x = drawX + w - (leftWeighted ? 4.0 : 0.0);
             }
             [self hideQuickPoolFrom:symbols.count];
             _scrollView.contentSize = CGSizeMake(x + 8.0, cardH);
@@ -437,6 +504,7 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
 
         if (_themeHeaderLabel) _themeHeaderLabel.hidden = YES;
         NSUInteger limit = MIN(_candidates.count, 64u);
+        CGFloat maxButtonW = 0.0;
         while (_candidateButtonPool.count < limit) {
             UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
             [btn addTarget:self action:@selector(onCandidateTouchDown:) forControlEvents:UIControlEventTouchDown];
@@ -466,6 +534,11 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
             UIFont *font = primary ? primaryFont : secondaryFont;
             CGSize textSize = [text sizeWithAttributes:(primary ? primaryAttrs : secondaryAttrs)];
             CGFloat itemW = MAX(40.0, ceil(textSize.width) + 22.0);
+            if (hasFold) {
+                itemW = MIN(itemW, foldMinX - 8.0);
+                _candidateOrigins[i] = x;
+                maxButtonW = MAX(maxButtonW, itemW);
+            }
 
             UIButton *btn = _candidateButtonPool[i];
             btn.frame = CGRectMake(x, 0, itemW, cardH);
@@ -483,6 +556,12 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
         // Only hide surplus buttons AFTER new candidates are already placed and visible.
         [self hideCandidatePoolFrom:limit];
         [self hideQuickPoolFrom:0];
+        if (hasFold) {
+            _foldAdvance = foldMaxX - foldMinX + maxButtonW;
+            _foldCandidateCount = limit;
+            if (x > foldMinX) x += _foldAdvance;
+            [self scrollViewDidScroll:_scrollView];
+        }
         _scrollView.contentSize = CGSizeMake(x + 10.0, cardH);
         [CATransaction commit];
     }];

@@ -1,4 +1,4 @@
-#import "Engine.h"
+#import "Candidate.h"
 
 typedef NS_ENUM(NSInteger, WordPreference) {
     WordLower = -1, WordDefault = 0, WordPin = 1, WordForget = 2

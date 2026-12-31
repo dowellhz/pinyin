@@ -8,12 +8,12 @@ clang -std=c11 -ISources -O2 -Wall -Wextra -Werror Tests/ShortEdits.c -o build/s
 build/short-edits-tests Resources/short.qps
 db=build/QingPin.app/Contents/Resources/words.bin
 ranker=build/SmartRanker.o
-flags=(-ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon)
+flags=(-std=c11 -ISources -Wall -Wextra -Werror -fobjc-arc -O2 -framework Cocoa -framework Carbon)
 ./installer.sh
 clang "${flags[@]}" -framework Security Sources/{Install,Registration}.m Tests/InstallTests.m -o build/install-tests
 codesign --verify --deep --strict build/安装字在.app
 build/install-tests build/安装字在.app/Contents/Helpers/QingPin.app
-flags+=(-lsqlite3 Sources/Learning.m Sources/English.m Sources/QuickText.m)
+flags+=(-lsqlite3 Sources/Candidate.m Sources/Learning.m Sources/English.m Sources/QuickText.m)
 clang "${flags[@]}" Sources/Engine.m Sources/Session.m Tests/SessionTests.m -o build/session-tests
 clang "${flags[@]}" Sources/Engine.m Tools/query.m -o build/query
 controller=(-DQINGPIN_TESTING -DQINGPIN_NO_MAIN -framework InputMethodKit Sources/{Engine,Session,Client,Layout,Panel,InputModes,UserEntries,Settings,Controller,main}.m)
@@ -35,7 +35,7 @@ build/variant-tests build/QingPin.app/Contents
 clang++ -fobjc-arc -ISources -Wall -Wextra -Werror -O2 -DQP_NATIVE_ONLY -std=c++17 -c Training/solo/native_tests.mm -o build/native-tests.o
 clang "${flags[@]}" Sources/Engine.m build/native-tests.o -lc++ -framework Accelerate -o build/native-tests
 build/native-tests build/QingPin.app/Contents/Resources/Smart
-clang "${flags[@]}" Sources/{Engine,Session,InputModes}.m Tests/ProductivityTests.m -o build/productivity-tests
+clang "${flags[@]}" -DQINGPIN_TESTING Sources/Engine.m Sources/Session.m Sources/InputModes.m Tests/ProductivityTests.m -o build/productivity-tests
 build/productivity-tests "$db"
 build/session-tests "$db"
 build/client-tests "$db"

@@ -35,6 +35,7 @@ didLongPressCandidate:(nullable Candidate *)candidate
                   predicting:(BOOL)predicting
                      preedit:(nullable NSString *)preedit;
 - (void)purgeSensitiveTitles;
+@property(nonatomic) CGRect verticalFold;
 @end
 
 NS_ASSUME_NONNULL_END

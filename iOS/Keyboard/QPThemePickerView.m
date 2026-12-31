@@ -323,7 +323,7 @@ enum { QPThemeCellImageTag = 10, QPThemeCellLabelTag = 14 };
 
             UIImageView *iv = [[UIImageView alloc] initWithImage:thumbs[i]];
             iv.tag = QPThemeCellImageTag;
-            iv.contentMode = UIViewContentModeScaleAspectFill;
+            iv.contentMode = UIViewContentModeScaleAspectFit;
             iv.layer.cornerRadius = 5.5;
             iv.layer.cornerCurve = kCACornerCurveContinuous;
             iv.layer.borderWidth = 0.4;
@@ -370,6 +370,12 @@ enum { QPThemeCellImageTag = 10, QPThemeCellLabelTag = 14 };
     [self layoutIfNeeded];
 }
 
+- (void)setVerticalFold:(CGRect)verticalFold {
+    if (CGRectEqualToRect(_verticalFold, verticalFold)) return;
+    _verticalFold = verticalFold;
+    [self setNeedsLayout];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (!self.subviews.count) return;
@@ -378,30 +384,16 @@ enum { QPThemeCellImageTag = 10, QPThemeCellLabelTag = 14 };
     if (W < 40.0 || H < 40.0) return;
 
     CGFloat padX = 8.0, padTop = 4.0, padBottom = 8.0, gapX = 7.0, gapY = 7.0;
-    CGFloat centerFoldExtra = 0.0;
-#if defined(__IPHONE_27_1) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
-    if (@available(iOS 27.1, *)) {
-        NSArray<UIViewReservedRegion *> *divs =
-            [self reservedRegionsOfKind:[UIViewReservedRegionKind divisionRegionKind]];
-        for (UIViewReservedRegion *r in divs) {
-            if (r.isActive && r.frame.size.height >= H * 0.4 &&
-                CGRectGetMidX(r.frame) > W * 0.30 && CGRectGetMidX(r.frame) < W * 0.70) {
-                centerFoldExtra = MAX(centerFoldExtra, CGRectGetWidth(r.frame) + 12.0);
-            }
-        }
-    }
-#endif
-    BOOL isDuoUnfoldedWide = (centerFoldExtra > 0.0) ||
-                             (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
-                              W >= 800.0 && H >= 195.0 && H < 250.0);
-    if (isDuoUnfoldedWide && centerFoldExtra < 44.0) {
-        centerFoldExtra = 44.0;
-    }
-    CGFloat baseGridW = (W > H * 2.45) ? round(H * 2.38) : W;
-    CGFloat gridW = MIN(W, baseGridW + centerFoldExtra);
-    CGFloat startX = round((W - gridW) * 0.5) + padX;
-    CGFloat cellW = floor((gridW - centerFoldExtra - padX * 2.0 - gapX * 3.0) / 4.0);
+    BOOL split = !CGRectIsEmpty(_verticalFold);
+    CGFloat centerFoldExtra = split ? MAX(44.0, CGRectGetWidth(_verticalFold) + 12.0) : 0.0;
+    CGFloat midX = split ? CGRectGetMidX(_verticalFold) : W * 0.5;
     CGFloat cellH = floor((H - padTop - padBottom - gapY) / 2.0);
+    CGFloat idealImgH = MAX(32.0, cellH - 4.5 - 24.0);
+    CGFloat idealCellW = round(idealImgH * (92.0 / 71.5)) + 9.0;
+    CGFloat idealBaseW = idealCellW * 4.0 + padX * 2.0 + gapX * 3.0;
+    CGFloat gridW = MIN(2.0 * MIN(midX, W - midX), idealBaseW + centerFoldExtra);
+    CGFloat startX = round(midX - gridW * 0.5) + padX;
+    CGFloat cellW = floor((gridW - centerFoldExtra - padX * 2.0 - gapX * 3.0) / 4.0);
 
     NSArray<UIView *> *cells = self.subviews;
     for (NSUInteger i = 0; i < cells.count; ++i) {

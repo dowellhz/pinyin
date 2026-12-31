@@ -16,7 +16,7 @@ from .text_rank import compare, load_tasks, rank, read_outputs
 DEV = Path("MobileBench/suite/dev.tsv")
 DEFAULT = Path("build/regression/dev")
 ENGINES = {"baseline": "字在旧版", "baidu": "百度", "sogou": "搜狗"}
-SOURCES = ["Sources/Engine.m", "Sources/English.m", "Sources/Learning.m"]
+SOURCES = ["Sources/Candidate.m", "Sources/Engine.m", "Sources/English.m", "Sources/Learning.m"]
 
 
 def digest(path):

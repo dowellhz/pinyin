@@ -128,20 +128,18 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     NSTimeInterval _lastShiftTap;
     CGSize _lastLayoutSize;
     CGRect _lastFoldRect;
+    CGFloat _horizontalKeyInset;
     CGFloat _splitGutterMinX;
     CGFloat _splitGutterMaxX;
     NSArray *_cachedAccessibilityElements;
     NSMutableDictionary<NSString *, UIImage *> *_symbolImageCache;
 }
 
-#ifdef QINGPIN_TESTING
-@synthesize simulatedFoldRegion = _simulatedFoldRegion;
-- (void)setSimulatedFoldRegion:(CGRect)simulatedFoldRegion {
-    if (CGRectEqualToRect(_simulatedFoldRegion, simulatedFoldRegion)) return;
-    _simulatedFoldRegion = simulatedFoldRegion;
-    [self rebuildKeys];
+- (void)setVerticalFold:(CGRect)verticalFold {
+    if (CGRectEqualToRect(_verticalFold, verticalFold)) return;
+    _verticalFold = verticalFold;
+    [self setNeedsLayout];
 }
-#endif
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -194,6 +192,9 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     _theme = theme;
     _callout.theme = theme;
     [_symbolImageCache removeAllObjects];
+    if (!_t9DockButton.hidden) {
+        [self updateT9DockButtonVisuals:QPSharedConfig.t9DockLeft];
+    }
     [self setNeedsDisplay];
 }
 
@@ -213,7 +214,9 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
 - (void)setT9Layout:(BOOL)t9Layout {
     if (_t9Layout == t9Layout) return;
     _t9Layout = t9Layout;
-    _page = QPKeyPageLetters;
+    if (_page != QPKeyPageNumbers) {
+        _page = QPKeyPageLetters;
+    }
     [self cancelActiveInteractions];
     [self rebuildKeys];
 }
@@ -226,6 +229,7 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     if (_englishMode == englishMode) return;
     _englishMode = englishMode;
     _shiftState = QPShiftLower;
+    [self cancelActiveInteractions];
     [self rebuildKeys];
 }
 
@@ -238,12 +242,14 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
 - (void)setShowsGlobeKey:(BOOL)showsGlobeKey {
     if (_showsGlobeKey == showsGlobeKey) return;
     _showsGlobeKey = showsGlobeKey;
+    [self cancelActiveInteractions];
     [self rebuildKeys];
 }
 
 - (void)setPage:(QPKeyPage)page {
     if (_page == page) return;
     _page = page;
+    [self cancelActiveInteractions];
     [self rebuildKeys];
 }
 
@@ -265,41 +271,10 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
     [self setNeedsDisplay];
 }
 
-- (CGRect)activeVerticalFoldRegionForWidth:(CGFloat)W height:(CGFloat)H {
-    CGRect fold = CGRectZero;
-#ifdef QINGPIN_TESTING
-    if (!CGRectIsEmpty(_simulatedFoldRegion)) {
-        fold = _simulatedFoldRegion;
-    }
-#endif
-#if defined(__IPHONE_27_1) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
-    if (@available(iOS 27.1, *)) {
-        NSArray<UIViewReservedRegion *> *divs =
-            [self reservedRegionsOfKind:[UIViewReservedRegionKind divisionRegionKind]];
-        NSArray<UIViewReservedRegion *> *occs =
-            [self reservedRegionsOfKind:[UIViewReservedRegionKind occlusionRegionKind]];
-        for (NSArray<UIViewReservedRegion *> *group in @[divs, occs]) {
-            for (UIViewReservedRegion *r in group) {
-                if (r.isActive && r.frame.size.height >= H * 0.4 &&
-                    CGRectGetMidX(r.frame) > W * 0.30 && CGRectGetMidX(r.frame) < W * 0.70) {
-                    fold = CGRectIsEmpty(fold) ? r.frame : CGRectUnion(fold, r.frame);
-                }
-            }
-        }
-    }
-#endif
-    return fold;
-}
-
-- (BOOL)isDuoUnfoldedWideForWidth:(CGFloat)W height:(CGFloat)H foldRect:(CGRect)foldRect {
-    if (!CGRectIsEmpty(foldRect)) return YES;
-    return (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
-            W >= 800.0 && H >= 195.0 && H < 250.0);
-}
-
 - (void)onT9DockFlipTap {
     QPSharedConfig.t9DockLeft = !QPSharedConfig.t9DockLeft;
     [self.delegate keyGridPlayFeedback:self isModifier:YES];
+    [self cancelActiveInteractions];
     [self rebuildKeys];
 }
 
@@ -320,12 +295,16 @@ typedef NS_ENUM(NSInteger, QPKeyKind) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGRect fold = [self activeVerticalFoldRegionForWidth:CGRectGetWidth(self.bounds)
-                                                  height:CGRectGetHeight(self.bounds)];
-    if (!CGSizeEqualToSize(_lastLayoutSize, self.bounds.size) ||
-        !CGRectEqualToRect(_lastFoldRect, fold) || !_keys.count) {
+    CGRect fold = _verticalFold;
+    BOOL geomChanged = !CGSizeEqualToSize(_lastLayoutSize, self.bounds.size) ||
+                       !CGRectEqualToRect(_lastFoldRect, fold);
+    if (geomChanged || !_keys.count) {
+        BOOL hadKeys = (_keys.count > 0);
         _lastLayoutSize = self.bounds.size;
         _lastFoldRect = fold;
+        if (geomChanged && hadKeys) {
+            [self cancelActiveInteractions];
+        }
         [self rebuildKeys];
     }
 }
@@ -361,19 +340,18 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
 - (void)rebuildT9KeysWithWidth:(CGFloat)fullW height:(CGFloat)H {
     _splitGutterMinX = 0.0;
     _splitGutterMaxX = 0.0;
-    CGRect foldRect = [self activeVerticalFoldRegionForWidth:fullW height:H];
-    BOOL duoWide = [self isDuoUnfoldedWideForWidth:fullW height:H foldRect:foldRect];
+    CGRect foldRect = _verticalFold;
+    BOOL foldedWide = !CGRectIsEmpty(foldRect);
     CGFloat W = fullW;
     CGFloat originX = 0.0;
-    if (duoWide) {
+    if (foldedWide) {
         BOOL dockLeft = QPSharedConfig.t9DockLeft;
-        CGFloat foldMid = CGRectIsEmpty(foldRect) ? (fullW * 0.5) : CGRectGetMidX(foldRect);
+        CGFloat foldMid = CGRectGetMidX(foldRect);
         CGFloat foldHalf = MAX(18.0, CGRectGetWidth(foldRect) * 0.5 + 8.0);
         CGFloat leftLimit = foldMid - foldHalf;
         CGFloat rightStart = foldMid + foldHalf;
         CGFloat outerPad = 8.0;
-        CGFloat availHalf = dockLeft ? MAX(260.0, leftLimit - outerPad)
-                                     : MAX(260.0, fullW - outerPad - rightStart);
+        CGFloat availHalf = dockLeft ? leftLimit - outerPad : fullW - outerPad - rightStart;
         W = MIN(availHalf, 442.0);
         originX = dockLeft ? outerPad : (fullW - outerPad - W);
 
@@ -630,26 +608,23 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
                        upperDisplay:(BOOL)upperDisplay
                         upperOutput:(BOOL)upperOutput {
     CGFloat sidePad = 10.0;
-    CGFloat hGap = 5.5;
+    CGFloat hGap = 7.0;
     CGFloat topPad = 0.0;
     CGFloat bottomPad = 8.5;
     CGFloat vGap = 8.5;
     CGFloat keyH = floor((H - topPad - bottomPad - 3.0 * vGap) / 4.0);
     CGFloat row4H = MAX(34.0, H - topPad - bottomPad - 3.0 * (keyH + vGap));
 
-    CGFloat foldMid = CGRectIsEmpty(foldRect) ? (W * 0.5) : CGRectGetMidX(foldRect);
-    CGFloat foldGap = MAX(64.0, CGRectGetWidth(foldRect) + 16.0);
+    // Keep the two thumb groups at the edges, even when the crease is off-center.
+    CGFloat available = MIN(CGRectGetMinX(foldRect), W - CGRectGetMaxX(foldRect)) - sidePad - 8.0;
+    CGFloat unitW = MIN(MAX(44.0, floor(keyH * 1.2)), (available - 4.0 * hGap) / 5.0);
+    CGFloat groupW = 5.0 * unitW + 4.0 * hGap;
     CGFloat leftMinX = sidePad;
-    CGFloat leftMaxX = round(foldMid - foldGap * 0.5);
-    CGFloat rightMinX = round(foldMid + foldGap * 0.5);
+    CGFloat leftMaxX = leftMinX + groupW;
     CGFloat rightMaxX = W - sidePad;
-    CGFloat leftW = MAX(180.0, leftMaxX - leftMinX);
-    CGFloat rightW = MAX(180.0, rightMaxX - rightMinX);
+    CGFloat rightMinX = rightMaxX - groupW;
     _splitGutterMinX = leftMaxX;
     _splitGutterMaxX = rightMinX;
-
-    CGFloat leftUnitW = (leftW - 4.0 * hGap) / 5.0;
-    CGFloat rightUnitW = (rightW - 4.0 * hGap) / 5.0;
 
     NSMutableArray<QPKeySpec *> *all = [NSMutableArray arrayWithCapacity:34];
     NSMutableArray<NSArray<NSNumber *> *> *rows = [NSMutableArray arrayWithCapacity:4];
@@ -667,10 +642,10 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
             k.swipeUpOutput = topDigits[i];
         }
         if (i < 5) {
-            k.frame = CGRectMake(leftMinX + i * (leftUnitW + hGap), y0, leftUnitW, keyH);
+            k.frame = CGRectMake(leftMinX + i * (unitW + hGap), y0, unitW, keyH);
         } else {
             NSUInteger ri = i - 5;
-            k.frame = CGRectMake(rightMinX + ri * (rightUnitW + hGap), y0, rightUnitW, keyH);
+            k.frame = CGRectMake(rightMinX + ri * (unitW + hGap), y0, unitW, keyH);
         }
         [row0 addObject:@(all.count)];
         [all addObject:k];
@@ -683,19 +658,19 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
     NSUInteger r2LeftCount = MIN(5u, r2.count);
     NSUInteger r2RightCount = r2.count - r2LeftCount;
     CGFloat r2RightW = (r2RightCount == 4u)
-                     ? (4.0 * rightUnitW + 3.0 * hGap)
-                     : rightW;
-    CGFloat r2RightStartX = rightMinX + (rightW - r2RightW) * 0.5;
+                     ? (4.0 * unitW + 3.0 * hGap)
+                     : groupW;
+    CGFloat r2RightStartX = rightMinX + (groupW - r2RightW) * 0.5;
     for (NSUInteger i = 0; i < r2.count; ++i) {
         NSString *ch = r2[i];
         NSString *disp = (_page == QPKeyPageLetters && upperDisplay) ? ch.uppercaseString : ch;
         NSString *out = (_page == QPKeyPageLetters && upperOutput) ? ch.uppercaseString : ch;
         QPKeySpec *k = charKey(disp, out);
         if (i < r2LeftCount) {
-            k.frame = CGRectMake(leftMinX + i * (leftUnitW + hGap), y1, leftUnitW, keyH);
+            k.frame = CGRectMake(leftMinX + i * (unitW + hGap), y1, unitW, keyH);
         } else {
             NSUInteger ri = i - r2LeftCount;
-            CGFloat kw = (r2RightCount == 4u) ? rightUnitW : ((rightW - (r2RightCount - 1u) * hGap) / r2RightCount);
+            CGFloat kw = (r2RightCount == 4u) ? unitW : ((groupW - (r2RightCount - 1u) * hGap) / r2RightCount);
             k.frame = CGRectMake(r2RightStartX + ri * (kw + hGap), y1, kw, keyH);
         }
         [row1 addObject:@(all.count)];
@@ -706,7 +681,7 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
     // Row 3: [LeftMod + Z X C V] | fold gutter | [B N M + Backspace]
     CGFloat y2 = y1 + keyH + vGap;
     NSMutableArray<NSNumber *> *row2 = [NSMutableArray arrayWithCapacity:r3.count + 2];
-    CGFloat modW = round(leftUnitW * 1.05);
+    CGFloat modW = unitW;
     QPKeySpec *leftMod = nil;
     if (_page == QPKeyPageLetters) {
         if (!_englishMode && _composing) {
@@ -742,16 +717,18 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
         [all addObject:k];
     }
 
-    CGFloat rightModW = round(rightUnitW * 1.05);
+    CGFloat stagger = (_page == QPKeyPageLetters) ? (unitW + hGap) * 0.5 : 0.0;
+    CGFloat rightModW = unitW + stagger;
+    CGFloat rightInnerStart = rightMinX + stagger;
     CGFloat rightInnerEnd = rightMaxX - rightModW - hGap;
-    CGFloat rightInnerAvail = MAX(80.0, rightInnerEnd - rightMinX);
+    CGFloat rightInnerAvail = MAX(80.0, rightInnerEnd - rightInnerStart);
     CGFloat rightKeyW = (rightInnerAvail - (r3RightCount - 1u) * hGap) / (CGFloat)MAX(1u, r3RightCount);
     for (NSUInteger ri = 0; ri < r3RightCount; ++ri) {
         NSString *ch = r3[r3LeftCount + ri];
         NSString *disp = (_page == QPKeyPageLetters && upperDisplay) ? ch.uppercaseString : ch;
         NSString *out = (_page == QPKeyPageLetters && upperOutput) ? ch.uppercaseString : ch;
         QPKeySpec *k = charKey(disp, out);
-        k.frame = CGRectMake(rightMinX + ri * (rightKeyW + hGap), y2, rightKeyW, keyH);
+        k.frame = CGRectMake(rightInnerStart + ri * (rightKeyW + hGap), y2, rightKeyW, keyH);
         [row2 addObject:@(all.count)];
         [all addObject:k];
     }
@@ -765,8 +742,8 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
     // Row 4: Dual Thumb Spacebars — Left: [123] ([🌐]) [空格/选词] | fold gutter | Right: [空格/选词] [中/英] [确认]
     CGFloat y3 = y2 + keyH + vGap;
     NSMutableArray<NSNumber *> *row3 = [NSMutableArray arrayWithCapacity:6];
-    CGFloat modeW = round(leftUnitW * 1.05);
-    CGFloat globeW = _showsGlobeKey ? round(leftUnitW * 0.95) : 0.0;
+    CGFloat modeW = round(unitW * 1.05);
+    CGFloat globeW = _showsGlobeKey ? round(unitW * 0.95) : 0.0;
     QPKeySpec *pageKey = nil;
     if (_page == QPKeyPageLetters) {
         pageKey = sysKey(QPKeyPageSwitch, @"123", nil);
@@ -803,9 +780,9 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
     [row3 addObject:@(all.count)];
     [all addObject:leftSpace];
 
-    CGFloat langW = round(rightUnitW * 1.02);
-    CGFloat retW = round(rightUnitW * 1.56);
-    CGFloat rightSpaceW = MAX(60.0, rightW - langW - retW - 2.0 * hGap);
+    CGFloat langW = round(unitW * 1.02);
+    CGFloat retW = round(unitW * 1.56);
+    CGFloat rightSpaceW = MAX(60.0, groupW - langW - retW - 2.0 * hGap);
     CGFloat curR = rightMinX;
 
     QPKeySpec *rightSpace = [QPKeySpec new];
@@ -837,6 +814,7 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
 }
 
 - (void)rebuildKeys {
+    _horizontalKeyInset = 0.0;
     CGFloat W = CGRectGetWidth(self.bounds);
     CGFloat H = CGRectGetHeight(self.bounds);
     if (W < 40 || H < 40) return;
@@ -873,8 +851,8 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
                           : @[@"…",@"，",@"、",@"？",@"！",@"'"];
     }
 
-    CGRect foldRect = [self activeVerticalFoldRegionForWidth:W height:H];
-    if ([self isDuoUnfoldedWideForWidth:W height:H foldRect:foldRect]) {
+    CGRect foldRect = _verticalFold;
+    if (!CGRectIsEmpty(foldRect)) {
         [self rebuildSplit26KeysWithWidth:W
                                    height:H
                                  foldRect:foldRect
@@ -890,7 +868,7 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
     CGFloat sidePad = isPadWide ? round(MIN(16.0, W * 0.014) * 2.0) * 0.5
                                 : round(W * 0.014 * 2.0) * 0.5;
     if (sidePad < 5.0) sidePad = 5.0;
-    CGFloat hGap = isPadWide ? ((W >= 980.0) ? 9.0 : 7.5)
+    CGFloat hGap = isPadWide ? 7.5 + MIN(1.5, MAX(0.0, (W - 834.0) / 132.0))
                              : round(W * 0.0122 * 2.0) * 0.5;
     if (hGap < 4.5) hGap = 4.5;
     CGFloat topPad = 0.0;
@@ -898,6 +876,11 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
     CGFloat vGap = isPadWide ? ((H >= 280.0) ? 11.0 : 9.5) : (H > 195.0 ? 10.5 : 7.0);
     CGFloat keyH = floor((H - topPad - bottomPad - 3.0 * vGap) / 4.0);
     CGFloat row4H = MAX(34.0, H - topPad - bottomPad - 3.0 * (keyH + vGap));
+    if (isPadWide) {
+        CGFloat maxKeyW = MIN(92.0, round(keyH * 1.4));
+        sidePad = MAX(sidePad, (W - 10.0 * maxKeyW - 9.0 * hGap) * 0.5);
+        _horizontalKeyInset = sidePad;
+    }
     CGFloat unitW = (W - 2.0 * sidePad - 9.0 * hGap) / 10.0;
 
     NSMutableArray<QPKeySpec *> *all = [NSMutableArray arrayWithCapacity:32];
@@ -941,7 +924,7 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
     // Row 3: Left modifier (0.1231*W = 48.4pt @393) + center keys + Backspace (0.1231*W)
     CGFloat y2 = y1 + keyH + vGap;
     NSMutableArray<NSNumber *> *row2 = [NSMutableArray arrayWithCapacity:r3.count + 2];
-    CGFloat modW = isPadWide ? MIN(116.0, round(W * 0.112)) : round(W * 0.1231);
+    CGFloat modW = isPadWide ? MIN(116.0, round(unitW * 1.35)) : round(W * 0.1231);
 
     QPKeySpec *leftMod = nil;
     if (_page == QPKeyPageLetters) {
@@ -964,8 +947,8 @@ static QPKeySpec *t9Key(NSString *number, NSString *label, NSString *output) {
     [all addObject:leftMod];
 
     if (_page == QPKeyPageLetters) {
-        CGFloat r3Gap = hGap + 0.5;
-        CGFloat r3KeyW = unitW + 0.3;
+        CGFloat r3Gap = isPadWide ? hGap : hGap + 0.5;
+        CGFloat r3KeyW = isPadWide ? unitW : unitW + 0.3;
         CGFloat r3TotalW = r3.count * r3KeyW + (r3.count - 1) * r3Gap;
         CGFloat r3StartX = (W - r3TotalW) * 0.5;
         for (NSUInteger i = 0; i < r3.count; ++i) {
@@ -1257,7 +1240,19 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
 
 - (NSInteger)keyIndexAtPoint:(CGPoint)pt priorIndex:(NSInteger)priorIdx {
     if (!_keys.count || !_rowIndices.count) return NSNotFound;
-    if (pt.y < -18.0 || pt.y > CGRectGetHeight(self.bounds) + 18.0) return NSNotFound;
+    CGFloat W = CGRectGetWidth(self.bounds);
+    CGFloat H = CGRectGetHeight(self.bounds);
+    if (pt.y < -18.0 || pt.y > H + 18.0) return NSNotFound;
+
+    if (_horizontalKeyInset > 16.0 &&
+        (pt.x < _horizontalKeyInset - 12.0 || pt.x > W - _horizontalKeyInset + 12.0)) return NSNotFound;
+
+    // Exclude active vertical fold/hinge reserved region BEFORE any press-lock or edge tolerance.
+    CGRect foldRect = _verticalFold;
+    if (!CGRectIsEmpty(foldRect) &&
+        pt.x >= CGRectGetMinX(foldRect) - 2.0 && pt.x <= CGRectGetMaxX(foldRect) + 2.0) {
+        return NSNotFound;
+    }
 
     // 1. Press-lock hysteresis: keep currently held key during slight thumb roll-off on release (~5.5pt collar).
     if (priorIdx != NSNotFound && priorIdx >= 0 && priorIdx < (NSInteger)_keys.count) {
@@ -1268,7 +1263,7 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
     }
 
     if ([self usesT9Grid]) {
-        if (CGRectGetWidth(self.bounds) >= 560.0) {
+        if (W >= 560.0) {
             CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
             for (QPKeySpec *k in _keys) {
                 minX = MIN(minX, CGRectGetMinX(k.frame));
@@ -1334,7 +1329,6 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
     // 3. Bayesian Touch Criterion (Bi & Zhai, UIST 2013) across letter candidates on Letters page:
     // Combines 2D anisotropic Gaussian touch distribution (with ergonomic thumb centroid & bezel-reach offsets)
     // and Mandarin Pinyin transition log-priors for touches in ambiguous border/gap zones!
-    CGFloat W = CGRectGetWidth(self.bounds);
     if (_page == QPKeyPageLetters && _rowIndices.count >= 4) {
         CGRect r4Sample = _keys[_rowIndices[3].firstObject.unsignedIntegerValue].frame;
         // Only run 2D letter Bayesian arbitration above Row 4's guarded boundary.
@@ -1505,9 +1499,11 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
                              [_theme.identifier isEqualToString:@"Mechanical"] ||
                              [_theme.identifier isEqualToString:@"Timber"]);
             } else {
-                capImg = _theme.letterKeyImage;
+                BOOL wideSelectCap = (_theme.t9UsesSelectSurface &&
+                                      CGRectGetWidth(f) > CGRectGetHeight(f) * 1.25);
+                capImg = wideSelectCap ? (_theme.t9KeyImage ?: _theme.letterKeyImage) : _theme.letterKeyImage;
                 fg = _theme.keyTextColor;
-                aspectFit = _theme.letterUsesAspectFit;
+                aspectFit = wideSelectCap ? NO : _theme.letterUsesAspectFit;
             }
             CGRect capRect = CGRectInset(f, -0.8, -1.7);
             [QPKeyboardTheme drawSliceImage:capImg
@@ -1788,11 +1784,14 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
         case QPKeyBackspace:
             // Backspace fires immediately on touch-down for snappy response.
             break;
-        case QPKeyPageSwitch:
-            _page = k.targetPage;
-            [self.delegate keyGrid:self didChangePage:_page];
+        case QPKeyPageSwitch: {
+            QPKeyPage nextPage = k.targetPage;
+            _page = nextPage;
+            [self cancelActiveInteractions];
+            [self.delegate keyGrid:self didChangePage:nextPage];
             [self rebuildKeys];
             break;
+        }
         case QPKeySpace:
             if (!_trackpadActive) [self.delegate keyGridDidTapSpace:self];
             break;
@@ -1863,6 +1862,15 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
     for (UITouch *touch in touches) {
         NSNumber *tracked = [_activeTouches objectForKey:touch];
         if (!tracked) continue;
+        NSNumber *initNum = [_initialTouchKeys objectForKey:touch] ?: tracked;
+        if (tracked.integerValue < 0 || (NSUInteger)tracked.integerValue >= _keys.count ||
+            initNum.integerValue < 0 || (NSUInteger)initNum.integerValue >= _keys.count) {
+            [_activeTouches removeObjectForKey:touch];
+            [_initialTouchKeys removeObjectForKey:touch];
+            [_touchStartPoints removeObjectForKey:touch];
+            [_swipedUpTouches removeObject:touch];
+            continue;
+        }
         CGPoint pt = [touch locationInView:self];
 
         if (_trackpadActive) {
@@ -1875,7 +1883,6 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
             continue;
         }
 
-        NSNumber *initNum = [_initialTouchKeys objectForKey:touch] ?: tracked;
         QPKeySpec *initKey = _keys[initNum.unsignedIntegerValue];
         NSValue *startVal = [_touchStartPoints objectForKey:touch];
         CGPoint startPt = startVal ? startVal.CGPointValue : pt;
@@ -1954,15 +1961,18 @@ static CGFloat pinyinTransitionPrior(NSString *tail, unichar c) {
         [_initialTouchKeys removeObjectForKey:touch];
         [_touchStartPoints removeObjectForKey:touch];
         [_swipedUpTouches removeObject:touch];
+        if (!tracked && !initNum) continue;
         [self stopBackspaceTimer];
         [self stopSpaceHoldTimer];
         [self stopReturnHoldTimer];
-        if (wasSwipedUp && initNum) {
+        if (wasSwipedUp && initNum &&
+            initNum.integerValue >= 0 && (NSUInteger)initNum.integerValue < _keys.count) {
             QPKeySpec *ik = _keys[initNum.unsignedIntegerValue];
             if (ik.swipeUpOutput.length) {
                 [self.delegate keyGrid:self didTapSwipeUpText:ik.swipeUpOutput];
             }
-        } else if (tracked) {
+        } else if (tracked &&
+                   tracked.integerValue >= 0 && (NSUInteger)tracked.integerValue < _keys.count) {
             [self commitKeyAtIndex:tracked.integerValue];
         }
         _returnLongPressed = NO;

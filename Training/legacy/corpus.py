@@ -160,7 +160,7 @@ def collect(args):
     out.mkdir(parents=True, exist_ok=False)
     subprocess.run([sys.executable,"Tools/lexicon.py",out/"words.bin"],check=True,cwd=ROOT)
     subprocess.run(["clang","-O2","-fobjc-arc","-ISources","-framework","Foundation",
-                    "Sources/Engine.m","Sources/English.m","Training/pool.m","-o",out/"pool"],
+                    "Sources/Candidate.m", "Sources/Engine.m","Sources/English.m","Training/legacy/pool.m","-o",out/"pool"],
                    check=True,cwd=ROOT)
     freq=Counter()
     counts={}

@@ -4,7 +4,13 @@
 #import <sys/stat.h>
 #import <unistd.h>
 
-static NSString *const imeID = @"com.linlu.zizai.inputmethod.ZiZai";
+static NSString *inputMethodID(void) {
+    NSString *host = NSBundle.mainBundle.bundleIdentifier;
+#ifdef QP_HOST_TEST
+    host = @"local.inputmethod.ZiZai";
+#endif
+    return [host stringByAppendingString:@".inputmethod.ZiZai"];
+}
 static NSString *const fileName = @"ZiZaiIME.app";
 
 static NSURL *component(void) {
@@ -16,7 +22,7 @@ static BOOL validComponent(NSURL *helper) {
     // can leave both input sources absent even after a successful registration.
     NSURL *url = [helper URLByAppendingPathComponent:@"Contents/Info.plist"];
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:url error:nil];
-    return [info[@"CFBundleIdentifier"] isEqual:imeID] &&
+    return [info[@"CFBundleIdentifier"] isEqual:inputMethodID()] &&
            [info[@"CFBundleExecutable"] isEqual:@"ZiZaiIME"];
 }
 
@@ -34,7 +40,7 @@ typedef NS_OPTIONS(NSUInteger, SourceFlags) {
 };
 
 static SourceFlags sources(BOOL includeDisabled, id *parent, id *mode) {
-    NSDictionary *filter = @{(__bridge NSString *)kTISPropertyBundleID: imeID};
+    NSDictionary *filter = @{(__bridge NSString *)kTISPropertyBundleID: inputMethodID()};
     NSArray *list = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, includeDisabled));
     SourceFlags flags = 0;
     for (id value in list) {
@@ -42,11 +48,11 @@ static SourceFlags sources(BOOL includeDisabled, id *parent, id *mode) {
         NSString *name = (__bridge NSString *)TISGetInputSourceProperty(s, kTISPropertyInputSourceID);
         if (!includeDisabled &&
             TISGetInputSourceProperty(s, kTISPropertyInputSourceIsEnabled) != kCFBooleanTrue) continue;
-        if ([name isEqual:imeID]) {
+        if ([name isEqual:inputMethodID()]) {
             if (parent) *parent = value;
             flags |= Parent;
         }
-        if ([name isEqual:[imeID stringByAppendingString:@".pinyin"]] &&
+        if ([name isEqual:[inputMethodID() stringByAppendingString:@".pinyin"]] &&
             TISGetInputSourceProperty(s, kTISPropertyInputSourceIsSelectCapable) == kCFBooleanTrue) {
             if (mode) *mode = value;
             flags |= Pinyin;
@@ -133,7 +139,7 @@ static NSString *changeLink(NSURL *folder, NSURL *helper, BOOL remove) {
         [self stopWaiting];
         TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
         NSString *sid = current ? (__bridge NSString *)TISGetInputSourceProperty(current, kTISPropertyInputSourceID) : nil;
-        BOOL selected = [sid isEqual:[imeID stringByAppendingString:@".pinyin"]];
+        BOOL selected = [sid isEqual:[inputMethodID() stringByAppendingString:@".pinyin"]];
         if (current) CFRelease(current);
         self.status.stringValue = selected ? @"已选中「字在拼音」。请在文本编辑中输入 nihao，按空格确认上屏。" :
             @"已启用。请从菜单栏切换到「字在拼音」或「ZiZai Pinyin」。";

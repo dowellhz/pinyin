@@ -1,6 +1,6 @@
 # 字在输入法 iOS 版（iPhone / iPad 原生 26 键与九宫格离线拼音输入法）
 
-本目录为字在输入法的 iOS 宿主应用（`QingPin.app`，显示名称「字在」）与系统键盘扩展（`QingPinKeyboard.appex`，显示名称「字在输入法」），与 macOS 版直接共享 [Sources/](../Sources) 核心词库引擎、输入会话状态机（`Session`）与 `8.08 MB` `ModernLM-8M`（`QPCAUS06` INT8）原生语言模型。
+本目录为字在输入法的 iOS 宿主应用（`QingPin.app`，显示名称「字在」）与系统键盘扩展（`QingPinKeyboard.appex`，显示名称「字在输入法」），与 macOS 版直接共享 [Sources/](../Sources) 核心词库引擎、输入会话状态机（`Session`）与 `8.08 MB` `ModernLM-8M`（`QPCAUS10` INT8）原生语言模型。
 
 | 浅色外观（简拼整句与候选栏） | 深色外观 |
 |---|---|
@@ -43,6 +43,12 @@
    ```sh
    open iOS/QingPinIOS.xcodeproj
    ```
-2. 在 Xcode 左侧选中 `QingPinIOS` 工程，在 **Signing & Capabilities** 中为 `QingPin` 和 `QingPinKeyboard` 选择你的 Apple ID / Developer Team（若个人免费签名提示 Bundle ID 已被占用，将前缀 `local.inputmethod.QingPin.ios` 改为你自己的反向域名即可，保持键盘扩展以 `.keyboard` 结尾）。
+2. 在 **Signing & Capabilities** 中为两个目标选择同一开发团队。公开工程使用 [Store.xcconfig](../Store.xcconfig) 的默认标识。正式构建前在仓库根目录创建已忽略的 `Store.local.xcconfig`，写一行 `ZIZAI_BUNDLE_ID = 你的正式宿主标识`。键盘扩展在其后追加 `.keyboard`，两个目标共享 `group.宿主标识`。请在签名配置中启用同一群组。
 3. 用数据线或无线连接 iPhone，顶部设备选择你的 iPhone，按 **`⌘R`** 运行安装。
 4. 在 iPhone 上打开 **「设置 → 通用 → 键盘 → 键盘 → 添加新键盘…」**，选择 **「字在」**，在任意输入框点地球键 🌐 切换到「字在输入法」即可使用。
+
+### 3. 设置和学习数据
+
+首次使用请先打开字在 App。宿主将偏好与清空请求原子写入共享组。键盘在出现时和收到变更通知时读取，未取得有效设置时暂停学习。键盘中单独切换的主题、布局会保留到下次在宿主中重选该项。九宫格左右停靠只保存在键盘中。
+
+词频和置顶偏好只存在键盘私有数据库。清空由键盘在收到通知或下次启用时执行。失败后暂停学习并在下次读取时重试。宿主无法从只读键盘取得完成回执。详见 [Apple 自定义键盘访问说明](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard)。

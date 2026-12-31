@@ -30,5 +30,5 @@ else
 fi
 shasum -a 256 "$root/Resources/words.bin"
 flags=(-fobjc-arc -ISources -Wall -Wextra -Werror -Os)
-clang "${flags[@]}" -framework Cocoa -framework Carbon -framework Accelerate -lsqlite3 Sources/{English,Learning,QuickText,Engine,Session,Client}.m Tests/SmartTests.m "$root/SmartRanker.o" -lc++ -o "$root/test"
+clang "${flags[@]}" -framework Cocoa -framework Carbon -framework Accelerate -lsqlite3 Sources/{English,Learning,QuickText,Candidate,Engine,Session,Client}.m Tests/SmartTests.m "$root/SmartRanker.o" -lc++ -o "$root/test"
 "$root/test" "$root" Tests/RankingCases.tsv

@@ -48,6 +48,9 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
 @implementation KeyboardViewController {
     Session *_session;
     UIView *_contentView;
+#ifdef QINGPIN_TESTING
+    CGRect _simulatedFoldRegion;
+#endif
     UIImageView *_backgroundImageView;
     QPCandidateBarView *_candidateBar;
     QPKeyGridView *_keyGrid;
@@ -95,7 +98,7 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     _session.ranker = gSharedRanker;
     _session.learning = gSharedLearning;
     _session.quickText = gSharedQuickText;
-    [self syncPreferences];
+    [self reloadHostSettings];
 
     __weak KeyboardViewController *weakSelf = self;
     _session.refreshCandidates = ^(dispatch_block_t apply) {
@@ -112,12 +115,14 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     _contentView.clipsToBounds = YES;
     [hostView addSubview:_contentView];
 
-    _backgroundImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    // The theme fills the entire input view, independently of the two key groups.
+    _backgroundImageView = [[UIImageView alloc] initWithFrame:hostView.bounds];
+    _backgroundImageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _backgroundImageView.contentMode = UIViewContentModeScaleAspectFill;
     _backgroundImageView.clipsToBounds = YES;
     _backgroundImageView.userInteractionEnabled = NO;
     _backgroundImageView.hidden = YES;
-    [_contentView addSubview:_backgroundImageView];
+    [hostView insertSubview:_backgroundImageView belowSubview:_contentView];
 
     _heightConstraint = [_contentView.heightAnchor constraintEqualToConstant:[self preferredKeyboardHeight]];
     _heightConstraint.priority = 999;
@@ -151,12 +156,31 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     (__bridge const void *)self,
                                     onDarwinThemeNotification,
-                                    (__bridge CFStringRef)QPDarwinThemeChangedNotification,
+                                    (__bridge CFStringRef)QPDarwinThemeChangedNotification(),
                                     NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
 
     [self updateThemeAndProxyTraits];
     if (!_englishMode && gSharedRanker.enabled) [gSharedRanker warmUp];
+}
+
+- (void)reloadHostSettings {
+    NSUInteger epoch = gSharedLearning.epoch;
+    [QPSharedConfig applyHostSettingsToStore:gSharedLearning];
+    if (epoch != gSharedLearning.epoch) {
+        [_session discardPendingChoices];
+        [_session breakPhrase];
+        [_session purgeIdleState];
+        [self dismissCandidateActionMenu];
+    }
+    [self syncPreferences];
+}
+
+- (void)onHostSettingsChanged {
+    if (_isDisappearing) return;
+    [self reloadHostSettings];
+    [self updateThemeAndProxyTraits];
+    [self refreshCandidateUI];
 }
 
 static void onDarwinThemeNotification(CFNotificationCenterRef center,
@@ -168,19 +192,20 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     KeyboardViewController *vc = (__bridge KeyboardViewController *)observer;
     if (!vc) return;
     if (NSThread.isMainThread) {
-        [vc onThemeSettingChanged];
+        [vc onHostSettingsChanged];
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [vc onThemeSettingChanged];
+            [vc onHostSettingsChanged];
         });
     }
 }
 
 - (void)dealloc {
+    QPClearMarkedAnchor(&_markedAnchor);
     [NSNotificationCenter.defaultCenter removeObserver:self];
     CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                        (__bridge const void *)self,
-                                       (__bridge CFStringRef)QPDarwinThemeChangedNotification,
+                                       (__bridge CFStringRef)QPDarwinThemeChangedNotification(),
                                        NULL);
 }
 
@@ -202,7 +227,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     if (appearDoc) _lastDocumentID = appearDoc;
     _contentView.hidden = NO;
     _heightConstraint.constant = [self preferredKeyboardHeight];
-    [self syncPreferences];
+    [self reloadHostSettings];
     [self updateThemeAndProxyTraits];
     [self refreshCandidateUI];
 }
@@ -243,11 +268,54 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _contentView.hidden = YES;
 }
 
+- (BOOL)isPadLayout {
+#ifdef QINGPIN_TESTING
+    if (_testingInterfaceIdiom) return _testingInterfaceIdiom.integerValue == UIUserInterfaceIdiomPad;
+#endif
+    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+}
+
+- (CGRect)verticalFoldForContent {
+    CGFloat W = CGRectGetWidth(_contentView.bounds);
+    CGFloat H = CGRectGetHeight(_contentView.bounds);
+    CGRect fold = CGRectNull;
+#ifdef QINGPIN_TESTING
+    if (!CGRectIsEmpty(_simulatedFoldRegion)) {
+        fold = _simulatedFoldRegion;
+    } else
+#endif
+    {
+#if defined(__IPHONE_27_1) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+        if (@available(iOS 27.1, *)) {
+            for (UIViewReservedRegionKind *kind in @[[UIViewReservedRegionKind divisionRegionKind],
+                                                     [UIViewReservedRegionKind occlusionRegionKind]]) {
+                for (UIViewReservedRegion *region in [_contentView reservedRegionsOfKind:kind]) {
+                    if (!region.isActive) continue;
+                    CGRect r = CGRectIntersection(region.frame, _contentView.bounds);
+                    if (CGRectIsEmpty(r) || r.size.height <= r.size.width || r.size.height < H * 0.4 ||
+                        CGRectGetMidX(r) < W * 0.3 || CGRectGetMidX(r) > W * 0.7) continue;
+                    fold = CGRectUnion(fold, r);
+                }
+            }
+        }
+#endif
+    }
+    if (!CGRectIsEmpty(fold)) {
+        if (CGRectGetHeight(fold) <= CGRectGetWidth(fold) ||
+            MIN(CGRectGetMinX(fold), W - CGRectGetMaxX(fold)) < 200.0) return CGRectZero;
+        return CGRectMake(fold.origin.x, 0, fold.size.width, H);
+    }
+    // Some keyboard hosts inset the extension and do not propagate the screen division.
+    if (![self isPadLayout] && W >= 780.0 && H >= 245.0 && H < 295.0) {
+        return CGRectMake((W - 36.0) * 0.5, 0, 36.0, H);
+    }
+    return CGRectZero;
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat W = CGRectGetWidth(_contentView.bounds);
     CGFloat H = CGRectGetHeight(_contentView.bounds);
-    _backgroundImageView.frame = _contentView.bounds;
     CGFloat targetH = [self preferredKeyboardHeight];
     if (_heightConstraint && fabs(_heightConstraint.constant - targetH) > 0.5) {
         _heightConstraint.constant = targetH;
@@ -257,15 +325,18 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         barH = 44.0;
     } else if (H <= 268.0 && W >= 445.0) {
         barH = 50.0;
-    } else if (W >= 980.0 && H >= 330.0) {
-        barH = 56.0;
     } else if (W >= 600.0 && H >= 300.0) {
-        barH = 54.0;
+        barH = 54.0 + round(MIN(1.0, MAX(0.0, (H - 312.0) / 44.0)) * 2.0);
     }
     _candidateBar.frame = CGRectMake(0, 0, W, barH);
     CGRect bodyFrame = CGRectMake(0, barH, W, MAX(0, H - barH));
     _keyGrid.frame = bodyFrame;
     _expandedView.frame = bodyFrame;
+    CGRect fold = [self verticalFoldForContent];
+    _candidateBar.verticalFold = CGRectIsEmpty(fold) ? CGRectZero : CGRectMake(fold.origin.x, 0, fold.size.width, barH);
+    _keyGrid.verticalFold = CGRectIsEmpty(fold) ? CGRectZero : CGRectMake(fold.origin.x, 0, fold.size.width, bodyFrame.size.height);
+    _expandedView.verticalFold = _keyGrid.verticalFold;
+    _themePickerView.verticalFold = _keyGrid.verticalFold;
     if (_themePickerView) {
         _themePickerView.frame = bodyFrame;
     }
@@ -273,37 +344,45 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (CGFloat)preferredKeyboardHeight {
     CGFloat viewW = CGRectGetWidth((self.inputView ?: self.view).bounds);
-    BOOL isPadIdiom = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    BOOL isPadIdiom = [self isPadLayout];
     CGSize sz = CGSizeZero;
+#ifdef QINGPIN_TESTING
+    if (self.view.window && CGRectGetHeight(self.view.window.bounds) >= 440.0) {
+        sz = self.view.window.bounds.size;
+    } else
+#endif
     if (self.view.window.windowScene) {
         sz = self.view.window.windowScene.screen.bounds.size;
-    } else if (self.view.window && CGRectGetHeight(self.view.window.bounds) >= 440.0) {
-        sz = self.view.window.bounds.size;
     } else {
         sz = UIScreen.mainScreen.bounds.size;
     }
 
     if (isPadIdiom) {
-        if (viewW >= 200.0 && viewW < 600.0) {
+        if (viewW >= 200.0 && viewW < 500.0) {
             // iPad Floating Keyboard (~320pt) or narrow Slide Over column: use compact phone proportions.
             if (viewW < 385.0) return 254.0;
             return (viewW >= 420.0) ? 276.0 : 264.0;
         }
-        CGFloat effW = (viewW >= 600.0) ? viewW : MAX(sz.width, 768.0);
-        return (effW >= 980.0) ? 356.0 : 312.0;
+        CGFloat effW = (viewW >= 500.0) ? viewW : MAX(sz.width, 768.0);
+        if (effW < 600.0) return 276.0 + round((effW - 500.0) * 0.36);
+        return 312.0 + round(MIN(1.0, MAX(0.0, (effW - 834.0) / 198.0)) * 44.0);
     }
 
     CGFloat screenH = sz.height;
     BOOL compact = (self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact) ||
                    (sz.width > sz.height && MIN(sz.width, sz.height) < 500.0);
+#ifdef QINGPIN_TESTING
+    // A resized test window keeps the simulator's original vertical size class.
+    if (_testingInterfaceIdiom) compact = sz.width > sz.height && sz.height < 500.0;
+#endif
     if (compact) return 204.0;
 
     CGFloat effW = (viewW >= 200.0) ? viewW : sz.width;
-    // iPhone Duo (foldable phone idiom):
+    // Foldable phone layout:
     // - Unfolded inner landscape (~951 x 669pt): keep total height compact (266pt) so <40% of 669pt height is used.
     // - Unfolded inner portrait (~669 x 951pt): comfortable 286pt mid-tablet height below horizontal crease.
     // - Folded outer cover portrait (~466 x 678pt): 256pt preserves 20pt extra viewport on the 678pt cover screen.
-    if (effW >= 800.0 && screenH >= 500.0 && screenH < 760.0) {
+    if (effW >= 780.0 && screenH >= 500.0 && screenH < 760.0) {
         return 266.0;
     }
     if (effW >= 600.0 && effW < 744.0 && screenH >= 760.0) {
@@ -356,7 +435,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)clearMarkedAnchors {
     _proxyReportedMarkedPresence = NO;
-    memset(&_markedAnchor, 0, sizeof(_markedAnchor));
+    QPClearMarkedAnchor(&_markedAnchor);
 }
 
 - (void)purgeTransientPrivacyState:(BOOL)scrubCandidateButtons {
@@ -365,6 +444,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _lastSpaceTime = 0;
     _lastDeliveredRaw = nil;
     _lastDeliveredT9Filter = nil;
+    if (_session.inlinePrefix.length) [_session clear];
     [_session discardPendingChoices];
     [_session breakPhrase];
     [_session purgeIdleState];
@@ -376,14 +456,14 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)applyLayoutModePreference {
     BOOL wantT9 = (QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key);
-    BOOL activeT9 = wantT9 && !_englishMode && !(_hardwarePinyinOverride && _session.raw.length > 0);
-    if (!activeT9 && !wantT9) _hardwarePinyinOverride = NO;
+    if (!wantT9 || _englishMode) _hardwarePinyinOverride = NO;
+    BOOL activeT9 = wantT9 && !_englishMode && !_hardwarePinyinOverride;
     if (_session.t9Mode != activeT9) {
         if (_session.raw.length) [self commitRawPreedit];
         _session.t9Mode = activeT9;
     }
-    if (_keyGrid) _keyGrid.t9Layout = wantT9;
-    if (_candidateBar) _candidateBar.t9Layout = wantT9;
+    if (_keyGrid) _keyGrid.t9Layout = activeT9;
+    if (_candidateBar) _candidateBar.t9Layout = activeT9;
 }
 
 - (void)syncPreferences {
@@ -391,7 +471,6 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     BOOL allowSmart = QPSharedConfig.smartRankingEnabled &&
                       (NSProcessInfo.processInfo.systemUptime >= _memoryWarningCooldownUntil);
     gSharedRanker.enabled = allowSmart;
-    gSharedLearning.paused = QPSharedConfig.learningPaused;
     _session.predictionsEnabled = QPSharedConfig.predictionsEnabled;
     [self applyLayoutModePreference];
 }
@@ -430,11 +509,19 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)updateThemeAndProxyTraits {
     id<UITextDocumentProxy> proxy = self.textDocumentProxy;
-    QPKeyboardTheme *theme = [QPKeyboardTheme currentThemeForDark:[self isSystemOrProxyDark]];
-    UIView *container = self.inputView ?: self.view;
-    _contentView.backgroundColor = theme.keyboardBackground;
-    container.backgroundColor = theme.keyboardBackground;
-    self.view.backgroundColor = theme.keyboardBackground;
+    BOOL dark = [self isSystemOrProxyDark];
+    NSString *identifier = QPSharedConfig.themeIdentifier;
+    if (_keyGrid.theme.isTextured && ![_keyGrid.theme.identifier isEqualToString:identifier]) {
+        // The visible views also own the old textures. Release those references
+        // before the cache evicts the old theme and decodes the next one.
+        QPKeyboardTheme *plain = [QPKeyboardTheme themeForDark:dark];
+        _backgroundImageView.image = nil;
+        _candidateBar.theme = plain;
+        _keyGrid.theme = plain;
+        _expandedView.theme = plain;
+    }
+    QPKeyboardTheme *theme = [QPKeyboardTheme themeWithIdentifier:identifier dark:dark];
+    (self.inputView ?: self.view).backgroundColor = theme.keyboardBackground;
     _backgroundImageView.image = theme.backgroundImage;
     _backgroundImageView.hidden = (theme.backgroundImage == nil);
     _candidateBar.theme = theme;
@@ -514,6 +601,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     [_session clear];
     [_session purgeIdleState];
     _keyGrid.composing = NO;
+    if (_hardwarePinyinOverride) {
+        _hardwarePinyinOverride = NO;
+        [self applyLayoutModePreference];
+    }
     [self collapseExpandedCandidates];
     if (secureNow) [self purgeTransientPrivacyState:YES];
     if (refreshTraits) [self updateThemeAndProxyTraits];
@@ -657,9 +748,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         NSString *nextPreedit = [self formattedInlinePreedit];
         if (nextPreedit.length > 0 && ![nextPreedit isEqualToString:prevPreedit]) {
             NSUUID *beforeDoc = currentDoc;
-            QPMarkedAnchorState savedAnchor = _markedAnchor;
+            QPMarkedAnchorState savedAnchor __attribute__((cleanup(QPClearMarkedAnchor))) = _markedAnchor;
             BOOL savedReported = _proxyReportedMarkedPresence;
-            QPMarkedAnchorState nextAnchor = savedAnchor;
+            QPMarkedAnchorState nextAnchor __attribute__((cleanup(QPClearMarkedAnchor))) = savedAnchor;
             QPUpdateMarkedAnchorPending(&nextAnchor, nextPreedit);
 
             [self markProxyEdited];
@@ -682,8 +773,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
             if (setMarkedThrew) {
                 BOOL hostAcceptedNext = NO;
                 if (targetVerified && savedAnchor.valid &&
-                    (nextAnchor.activeBeforeLen != savedAnchor.activeBeforeLen ||
-                     nextAnchor.activeBeforeHash != savedAnchor.activeBeforeHash)) {
+                    !QPAnchorTagEqual(nextAnchor.pending, savedAnchor.pending)) {
                     @try {
                         NSString *nowBefore = proxy.documentContextBeforeInput ?: @"";
                         hostAcceptedNext = QPMarkedAnchorMatchesActiveBefore(&nextAnchor, nowBefore);
@@ -720,11 +810,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                     }
                 }
                 if (!hostAcceptedNext) {
-                    QPMarkedAnchorState reconciledAnchor = savedAnchor;
+                    QPMarkedAnchorState reconciledAnchor __attribute__((cleanup(QPClearMarkedAnchor))) = savedAnchor;
                     if (reconciledAnchor.valid) {
-                        reconciledAnchor.prevActiveBeforeLen = nextAnchor.activeBeforeLen;
-                        reconciledAnchor.prevActiveBeforeHash = nextAnchor.activeBeforeHash;
-                        reconciledAnchor.hasPrevActive = YES;
+                        reconciledAnchor.previous = nextAnchor.pending;
                     }
                     _markedAnchor = reconciledAnchor;
                     _proxyReportedMarkedPresence = savedReported;
@@ -922,6 +1010,12 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (NSString *)formattedInlinePreedit {
     if (!_session.raw.length) return @"";
+    NSString *tail = [self formattedPreeditTail];
+    NSString *prefix = _session.inlinePrefix;
+    return prefix.length ? [prefix stringByAppendingString:tail] : tail;
+}
+
+- (NSString *)formattedPreeditTail {
     if (_session.t9Mode || [_session.raw hasPrefix:@";"]) return _session.preedit;
     NSString *pre = _session.preedit;
     // Separate already-picked Hanzi prefix from remaining pinyin syllables with clean spaces.
@@ -978,9 +1072,13 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         [self resetForSilentProxySwitchTo:curDoc secure:sec discardChoices:YES];
         return QPProxyContinuitySwitched;
     }
-    if (_markedAnchor.valid && [self queryLiveProxySecureStatus:proxy] == QPProxySecureConfirmedSecure) {
-        [self resetForSilentTargetTransitionTo:curDoc docSwitched:NO secure:YES discardChoices:YES];
-        return QPProxyContinuitySwitched;
+    if (_markedAnchor.valid) {
+        BOOL hasPrefix = _session.inlinePrefix.length > 0;
+        QPProxySecureStatus status = [self queryLiveProxySecureStatus:proxy];
+        if (status == QPProxySecureConfirmedSecure || (hasPrefix && status != QPProxySecureConfirmedNonSecure)) {
+            [self resetForSilentTargetTransitionTo:curDoc docSwitched:NO secure:YES discardChoices:YES];
+            return QPProxyContinuitySwitched;
+        }
     }
     return QPProxyContinuityIntact;
 }
@@ -1157,9 +1255,20 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     NSUUID *initialDoc = nil;
     if (!QPQueryProxyDocumentID(proxy, &initialDoc)) return NO;
     if (!_hasMarkedText && initialDoc) _lastDocumentID = initialDoc;
-    NSString *commit = _session.commit;
-    NSString *pending = [self formattedInlinePreedit];
+    // UIKit may process unmarkText after a subsequent setMarkedText. Keep a partial
+    // selection and its remaining pinyin in one mark until the final commit.
+    NSString *prefix = _session.inlinePrefix ?: @"";
+    NSString *segment = _session.commit ?: @"";
+    NSString *tail = _session.raw.length ? [self formattedPreeditTail] : @"";
+    NSString *selected = prefix.length ? [prefix stringByAppendingString:segment] : segment;
+    NSString *pending = tail.length && selected.length ? [selected stringByAppendingString:tail] : tail;
+    NSString *commit = pending.length ? nil : selected;
+    BOOL partial = pending.length && segment.length;
     BOOL secure = [self isSecureProxy];
+    if ((prefix.length || partial) && secure) {
+        [self resetForSilentTargetTransitionTo:initialDoc docSwitched:NO secure:YES discardChoices:YES];
+        return NO;
+    }
 
     [self markProxyEdited];
     if (![self reconcilePendingUnmarkInProxy:proxy closeOrphanMark:NO]) return NO;
@@ -1179,15 +1288,28 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         secure = secure || afterCommitSec;
         _lastDeliveredRaw = nil;
         _lastDeliveredT9Filter = nil;
-        NSUInteger startLoc = _virtualCursor;
+        NSUInteger startLoc = _virtualCursor + prefix.length;
+        _session.inlinePrefix = nil;
         _virtualCursor += commit.length;
         if (!secure && gSharedRanker.enabled) {
             [_session recordOutput:commit endingAt:_virtualCursor client:nil];
         } else {
             [_session resetContext];
         }
-        if (!secure && gSharedLearning && !gSharedLearning.paused) {
-            [_session confirmedAt:startLoc];
+        if (!secure && _session.learning && !_session.learning.paused) {
+            if ([_session hasPendingLearningForCommit:NO]) {
+                Session *session = _session;
+                BOOL saved = [session.learning performBatch:^{
+                    [session flushPendingChoices];
+                    if (segment.length) [session confirmedAt:startLoc];
+                }];
+                if (!saved) {
+                    [session discardPendingChoices];
+                    [session breakPhrase];
+                }
+            } else if (segment.length) {
+                [_session confirmedAt:startLoc];
+            }
         } else {
             [_session discardPendingChoices];
             [_session breakPhrase];
@@ -1206,7 +1328,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     }
 
     if (pending.length) {
-        QPMarkedAnchorState savedAnchor = _markedAnchor;
+        QPMarkedAnchorState savedAnchor __attribute__((cleanup(QPClearMarkedAnchor))) = _markedAnchor;
         BOOL savedReported = _proxyReportedMarkedPresence;
         if (!secure) {
             if (!_hasMarkedText) {
@@ -1238,7 +1360,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                     [self clearMarkedAnchors];
                 } else if (!ctxSt.ok || !ctxSt.docOK) {
                     [self clearMarkedAnchors];
-                    [_session restoreRaw:@"" t9Filter:nil];
+                    [_session clear];
                     _keyGrid.composing = NO;
                     [self collapseExpandedCandidates];
                     [self refreshCandidateUI];
@@ -1297,6 +1419,13 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                     _proxyReportedMarkedPresence = YES;
                 }
             }
+            if (partial) {
+                if (postSetSec || !_markedAnchor.valid) {
+                    [self resetForSilentTargetTransitionTo:postSetDoc docSwitched:NO secure:YES discardChoices:YES];
+                    return NO;
+                }
+                [_session stageInlineCommitAt:_virtualCursor + prefix.length];
+            }
         } @catch (NSException *e) {
             (void)e;
             NSUUID *errDoc = nil;
@@ -1305,6 +1434,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
                 BOOL errSec = [self isSecureProxy];
                 [self applyPostRPCDocState:errDoc docOK:YES switched:YES markMutated:YES];
                 [self abortCompositionAndRefreshUIWithDiscard:YES secure:errSec refreshTraits:YES];
+                return NO;
+            }
+            if (partial) {
+                [self abortCompositionAndRefreshUIWithDiscard:YES secure:[self isSecureProxy] refreshTraits:NO];
                 return NO;
             }
             if (_hasMarkedText) {
@@ -1400,6 +1533,10 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         ok = NO;
     }
     _keyGrid.composing = NO;
+    if (_hardwarePinyinOverride) {
+        _hardwarePinyinOverride = NO;
+        [self applyLayoutModePreference];
+    }
     [self collapseExpandedCandidates];
     [self refreshCandidateUI];
     return ok;
@@ -1445,6 +1582,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     _keyGrid.pinyinTail = tail;
 
     NSArray<Candidate *> *items = [self effectiveCandidates];
+    if (items.count > 0) {
+        [self dismissActionToast];
+    }
     if (items.count && _themePickerView && !_themePickerView.hidden) {
         [self collapseThemePicker];
     }
@@ -1626,6 +1766,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)keyGrid:(QPKeyGridView *)grid didTapText:(NSString *)text {
     (void)grid;
+    [self dismissActionToast];
     if (!_inHardwareKeyDispatch && _hardwarePinyinOverride && !_session.raw.length) {
         _hardwarePinyinOverride = NO;
         [self applyLayoutModePreference];
@@ -1636,6 +1777,13 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     (void)[self queryLiveProxySecureStatus:proxy];
     [self verifyContextContinuity];
     if (_englishMode || _keyGrid.page != QPKeyPageLetters) {
+        [self insertDirectPunctuationOrSymbol:text];
+        return;
+    }
+    BOOL isTouchAsciiDigit = !_inHardwareKeyDispatch && !_session.t9Mode &&
+                             text.length == 1 &&
+                             [text characterAtIndex:0] >= '0' && [text characterAtIndex:0] <= '9';
+    if (isTouchAsciiDigit) {
         [self insertDirectPunctuationOrSymbol:text];
         return;
     }
@@ -1951,6 +2099,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
         _candidateBar.englishMode = NO;
     }
     QPSharedConfig.keyboardLayoutMode = nextMode;
+    _keyGrid.page = QPKeyPageLetters;
     [self applyLayoutModePreference];
     [self reloadThemePickerIfVisible:_keyGrid.theme];
     [self refreshCandidateUI];
@@ -1981,6 +2130,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
     picker.onClose = ^{
         [weakSelf collapseThemePicker];
     };
+    picker.verticalFold = _keyGrid.verticalFold;
     [_contentView addSubview:picker];
     _themePickerView = picker;
 
@@ -2110,8 +2260,13 @@ didLongPressCandidate:(nullable Candidate *)candidate
     [self applyManagedCandidateAction:WordForget toastPrefix:@"已移除"];
 }
 
-- (void)showToast:(NSString *)message {
+- (void)dismissActionToast {
     [_actionToast removeFromSuperview];
+    _actionToast = nil;
+}
+
+- (void)showToast:(NSString *)message {
+    [self dismissActionToast];
     UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectZero];
     lbl.text = message;
     lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
@@ -2124,7 +2279,8 @@ didLongPressCandidate:(nullable Candidate *)candidate
     CGFloat w = CGRectGetWidth(lbl.bounds) + 28.0;
     CGFloat hostW = CGRectGetWidth(_contentView.bounds);
     if (hostW < 40.0) hostW = CGRectGetWidth(self.view.bounds);
-    lbl.frame = CGRectMake((hostW - w) * 0.5, 8.0, w, 28.0);
+    CGFloat toastY = MAX(54.0, CGRectGetMinY(_keyGrid.frame) + 8.0);
+    lbl.frame = CGRectMake((hostW - w) * 0.5, toastY, w, 28.0);
     [_contentView addSubview:lbl];
     _actionToast = lbl;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -2156,11 +2312,11 @@ static NSString *QPMappedChineseHardwarePunctuation(unichar c) {
 - (void)handleHardwareCompositionText:(NSString *)text {
     if (!_session.raw.length && _session.t9Mode) {
         _hardwarePinyinOverride = YES;
-        _session.t9Mode = NO;
+        [self applyLayoutModePreference];
     } else if (_session.t9Mode && _session.raw.length > 0 && ![_session.raw hasPrefix:@";"]) {
         if (![self commitTopCandidateOrRaw]) return;
         _hardwarePinyinOverride = YES;
-        _session.t9Mode = NO;
+        [self applyLayoutModePreference];
     }
     _inHardwareKeyDispatch = YES;
     [self keyGrid:_keyGrid didTapText:text];
@@ -2259,6 +2415,14 @@ static NSString *QPMappedChineseHardwarePunctuation(unichar c) {
     }
     return NO;
 }
+
+#ifdef QINGPIN_TESTING
+- (void)setSimulatedFoldRegionInKeyboard:(CGRect)foldInContent {
+    _simulatedFoldRegion = foldInContent;
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+}
+#endif
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     NSMutableSet<UIPress *> *unhandled = nil;

@@ -61,6 +61,7 @@ static inline BOOL QPTargetSnapshotChangedBetweenReads(QPTargetSnapshot pre, QPT
 typedef NS_ENUM(NSUInteger, QPHostMarkProbeState) {
     QPHostMarkProbeAborted = 0,
     QPHostMarkProbePresent,
+    QPHostMarkProbeRestartable,
     QPHostMarkProbeConfirmedEmpty,
     QPHostMarkProbeUnverified
 };
@@ -85,6 +86,8 @@ typedef NS_ENUM(NSUInteger, QPDeliveryFailure) {
     QPDeliveryWriteUncertain
 };
 
+@class QPInlineHistory;
+
 // The client owns its document. Only touch the current marked range.
 @interface Session (Client)
 - (void)clearActiveTargetOwnership;
@@ -94,8 +97,10 @@ typedef NS_ENUM(NSUInteger, QPDeliveryFailure) {
 - (QPMarkReconcileResult)reconcileDeferredMarkInClient:(id<IMKTextInput>)client;
 - (QPMarkReconcileResult)reconcileUnresolvedMarkInClient:(id<IMKTextInput>)client;
 - (QPTargetSnapshot)queryTargetSnapshotInClient:(id<IMKTextInput>)client;
+- (BOOL)canStartInUnboundClient:(id<IMKTextInput>)client;
+- (QPInlineHistory *)detachInlineHistoryForClient:(id<IMKTextInput>)client;
 - (QPHostMarkProbeResult)probeHostMarkInClient:(id<IMKTextInput>)client
-                           retryTransientEmpty:(BOOL)retryTransientEmpty;
+                               restartingWith:(QPInlineHistory *)history;
 - (BOOL)retractOrphanMarkInClient:(id<IMKTextInput>)client;
 - (BOOL)queryCaretRect:(NSRect *)outRect inClient:(id<IMKTextInput>)client;
 - (BOOL)shouldLocateBeforeMarkInClient:(id<IMKTextInput>)client;

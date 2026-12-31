@@ -8,8 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
 from macOS.resources import prepare_resources
+from macOS.identity import host_identifier
 
-HOST = "com.linlu.zizai"
+HOST = host_identifier()
 IME = HOST + ".inputmethod.ZiZai"
 OUT = Path(sys.argv[1]).resolve()
 PROJECT = OUT / "ZiZai.xcodeproj"

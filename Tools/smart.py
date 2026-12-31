@@ -261,7 +261,8 @@ def prepare(contents, obj, *, offline=True, standalone=None, reference=False):
             shutil.copyfile(ort / name, smart / ("ORT-" + name))
         shutil.copy(ort / "lib/libonnxruntime.dylib", frameworks / "libonnxruntime.dylib")
         subprocess.run(["clang++", "-std=c++17", "-Os", "-Wall", "-Wextra", "-Werror",
-                        "-fobjc-arc", "-isystem", ort / "include", "-c", "Sources/SmartRanker.mm",
+                        "-fobjc-arc", "-DQP_TRAINING_ORT", "-ITraining/solo", "-isystem", ort / "include",
+                        "-c", "Sources/SmartRanker.mm",
                         "-o", obj], check=True)
 
 

@@ -86,7 +86,7 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     subprocess.run(["python3", "Tools/lexicon.py", out/"words.bin"], check=True, cwd=ROOT)
     subprocess.run(["clang", "-O2", "-fobjc-arc", "-ISources", "-framework", "Foundation",
-                    "Sources/Engine.m", "Sources/English.m", "Training/pool.m", "-o", out/"pool"],
+                    "Sources/Candidate.m", "Sources/Engine.m", "Sources/English.m", "Training/legacy/pool.m", "-o", out/"pool"],
                    check=True, cwd=ROOT)
     rows = list(samples(args.source, args.exclude))
     spellings = sorted({r[4] for r in rows})

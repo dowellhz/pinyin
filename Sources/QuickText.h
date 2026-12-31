@@ -13,7 +13,9 @@
 - (instancetype)initWithFile:(NSURL *)file;
 - (void)clearHistory;
 #if TARGET_OS_OSX
+#ifdef QINGPIN_TESTING
 - (void)capture:(NSPasteboard *)board secure:(BOOL)secure;
+#endif
 - (BOOL)edit;
 + (NSArray<NSString *> *)parsePhraseLine:(NSString *)line;
 - (void)invalidatePhrases;

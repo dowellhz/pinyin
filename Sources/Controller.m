@@ -1,6 +1,7 @@
 #import "Controller.h"
 #import "Settings.h"
 #import <Carbon/Carbon.h>
+#import "InputProbe.h"
 
 enum { QPAddWord = -11, QPAddPhrase = -12 };
 
@@ -104,6 +105,9 @@ enum { NilFocusDisplacedCap = 8 };
     __weak id<IMKTextInput> _weakBoundClient;
     __weak id<IMKTextInput> _activeServerClient;
     const void *_foreignMarkClientPtr;
+    QPInlineHistory *_restartHistory;
+    BOOL _closed;
+    NSTimeInterval _lastServerEventTime;
     QPTargetSnapshot _foreignGuardedTarget;
     QPForeignEndSignal _foreignEndSignal;
     QPTargetSnapshot _foreignEndTarget;
@@ -176,12 +180,14 @@ enum { NilFocusDisplacedCap = 8 };
 }
 
 - (void)clearForeignMarkTracking {
+    _restartHistory = nil;
     _foreignMarkClientPtr = NULL;
     _foreignGuardedTarget = QPTargetSnapshotNone();
     [self clearForeignEndAuthorization];
 }
 
 - (void)updateForeignMarkGuardForClientPtr:(const void *)ptr target:(QPTargetSnapshot)target {
+    _restartHistory = nil;
     _foreignMarkClientPtr = ptr;
     _foreignGuardedTarget = target;
     _foreignGuardedTarget.switchedDuringRead = NO;
@@ -259,6 +265,7 @@ enum { NilFocusDisplacedCap = 8 };
     }
 #endif
     [_shift cancel];
+    _restartHistory = nil;
     _activeServerClient = nil;
     _boundClientPtr = NULL;
     _weakBoundClient = nil;
@@ -367,12 +374,7 @@ enum { NilFocusDisplacedCap = 8 };
         id resolvedClient = (_hasIMKServer && self.client) ? self.client : client;
         if (_tracksServerClient) _activeServerClient = resolvedClient;
         [self configureSessionWithEngine:gEngine ranker:gSmart learning:gLearning client:resolvedClient];
-        if (!self.isHeadlessTest) {
-            _session.application = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
-            _session.predictionsEnabled = gPredictions;
-            [gModes enter:_session.application];
-            if (!gModes.useEnglish) [gSmart warmUp];
-        }
+        [self refreshInputApplication];
     }
     return self;
 }
@@ -380,6 +382,8 @@ enum { NilFocusDisplacedCap = 8 };
 #pragma mark - Server Lifecycle & Menu
 
 - (void)activateServer:(id)sender {
+    _closed = NO;
+    _restartHistory = nil;
     if (_tracksServerClient) _activeServerClient = sender;
     if (_hasIMKServer) [super activateServer:sender];
 #ifdef QINGPIN_TESTING
@@ -412,12 +416,15 @@ enum { NilFocusDisplacedCap = 8 };
             [self clearForeignEndAuthorization];
         }
     }
-    if (!self.isHeadlessTest) {
-        _session.application = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
-        _session.predictionsEnabled = gPredictions;
-        [gModes enter:_session.application];
-        if (!gModes.useEnglish) [gSmart warmUp];
-    }
+    [self refreshInputApplication];
+}
+
+- (void)refreshInputApplication {
+    if (self.isHeadlessTest) return;
+    _session.application = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
+    _session.predictionsEnabled = gPredictions;
+    [gModes enter:_session.application];
+    if (!gModes.useEnglish) [gSmart warmUp];
 }
 
 - (void)addOption:(NSString *)title menu:(NSMenu *)menu action:(SEL)action checked:(BOOL)value {
@@ -587,6 +594,11 @@ enum { NilFocusDisplacedCap = 8 };
 }
 
 - (void)recoverBlockedInput:(id)sender {
+    id<IMKTextInput> current = [self currentClient];
+    if (!_foreignMarkClientPtr && _session.markedClientRangeSupported &&
+        !QPIsSecureInputActive() && [_session needsClickGuardInClient:current]) {
+        [self abandonForPossibleFocusChange:current];
+    }
     if (_foreignMarkClientPtr != NULL) {
         id<IMKTextInput> commandClient = nil;
         if ([sender isKindOfClass:NSDictionary.class]) {
@@ -601,13 +613,16 @@ enum { NilFocusDisplacedCap = 8 };
             focused = _weakBoundClient;
         }
         if (focused && (__bridge const void *)focused == _foreignMarkClientPtr) {
-            QPHostMarkProbeResult probe = [_session probeHostMarkInClient:focused retryTransientEmpty:YES];
+            QPHostMarkProbeResult probe = [_session probeHostMarkInClient:focused restartingWith:_restartHistory];
             if (probe.state == QPHostMarkProbeAborted || QPIsSecureInputActive()) {
                 if (QPIsSecureInputActive()) [self clearForeignMarkTracking];
                 else [self clearForeignEndAuthorization];
             } else if (probe.targetChangedDuringProbe || probe.state == QPHostMarkProbePresent) {
                 // Mid-probe target switch or live host mark right now: never arm deferred overwrite.
                 [self updateForeignMarkGuardForClientPtr:_foreignMarkClientPtr target:probe.target];
+            } else if (probe.state == QPHostMarkProbeRestartable) {
+                // Keep the proof, not permission to overwrite. Recheck on the next letter.
+                [self clearForeignEndAuthorization];
             } else if (probe.target.status == QPTargetIDValue && probe.target.identifier.length > 0) {
                 // Positive non-empty target identifier: bind recovery strictly to this exact target ID,
                 // while keeping `_foreignMarkClientPtr` active so the next keystroke still probes live marks.
@@ -674,6 +689,7 @@ enum { NilFocusDisplacedCap = 8 };
 
 - (NSMenu *)menu {
     InputModes *activeModes = self.activeModes;
+    activeModes.secureInput = QPIsSecureInputActive();
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"字在输入法"];
     BOOL hasBlockedGuard = (_foreignMarkClientPtr != NULL && _foreignEndSignal != QPForeignEndSignalManualRecover);
     if (hasBlockedGuard || _deferredUnderNilFocus || _session.unresolvedMarkText.length > 0) {
@@ -811,6 +827,7 @@ enum { NilFocusDisplacedCap = 8 };
         return QPDeferredOwnershipBlocked;
     }
     if (rec.foreignHostMark) {
+        QP_COUNT(foreignMark);
         _deferredUnderNilFocus = NO;
         [self recordForeignMarkForClient:client];
         [self clearNilFocusDisplaced];
@@ -868,6 +885,7 @@ enum { NilFocusDisplacedCap = 8 };
         return QPDeferredOwnershipBlocked;
     }
     if (rec.foreignHostMark) {
+        QP_COUNT(foreignMark);
         _deferredUnderNilFocus = NO;
         [self recordForeignMarkForClient:client];
         [self clearNilFocusDisplaced];
@@ -875,6 +893,7 @@ enum { NilFocusDisplacedCap = 8 };
         return QPDeferredOwnershipBlocked;
     }
     if (rec.state == QPMarkReconcileRetryActive || rec.state == QPMarkReconcileUnknown) {
+        QP_COUNT(retryOrUnknown);
         if (rec.state == QPMarkReconcileUnknown && (focusedNow || _boundClientHadFocus)) {
             _deferredUnderNilFocus = YES;
         }
@@ -993,8 +1012,8 @@ enum { NilFocusDisplacedCap = 8 };
     return CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState, kCGEventLeftMouseDown);
 }
 
-// An outside click invalidates a blind composition, but never authorizes a
-// replacement. Reuse the normal empty-mark probe before accepting a fresh key.
+// Panel clicks consume their own mouse event. Any other click ends the old
+// composition before the controller considers starting a new one.
 - (BOOL)discardAfterOutsideClickInClient:(id<IMKTextInput>)client panelClick:(BOOL)panelClick {
     if (![_session needsClickGuardInClient:client]) return NO;
     uint32_t current = [self mouseDownCount];
@@ -1009,8 +1028,19 @@ enum { NilFocusDisplacedCap = 8 };
 }
 
 - (void)abandonForPossibleFocusChange:(id<IMKTextInput>)client {
+    QPInlineHistory *history = [_session detachInlineHistoryForClient:client];
     [self discardAndPurgeSessionState:NO];
     [self updateForeignMarkGuardForClientPtr:(__bridge const void *)client target:QPTargetSnapshotNone()];
+    _restartHistory = history;
+    if (history) {
+        __weak QingInputController *owner = self;
+        __weak QPInlineHistory *pending = history;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            QingInputController *controller = owner;
+            if (controller && controller->_restartHistory == pending) controller->_restartHistory = nil;
+        });
+    }
+    _markMouseDownCount = [self mouseDownCount];
     _deferredUnderNilFocus = NO;
     [_shift cancel];
     [self hidePalettes];
@@ -1055,6 +1085,11 @@ enum { NilFocusDisplacedCap = 8 };
     BOOL delivered = [_session deliverTo:client failure:&failure];
     BOOL current = _session.clientGeneration == generation && [_session isBoundToClient:client];
     if (delivered && current) return YES;
+    if (!current) QP_COUNT(generationChanged);
+    else if (failure == QPDeliveryTargetChanged) QP_COUNT(deliveryChanged);
+    else if (failure == QPDeliveryForeignMark) QP_COUNT(deliveryForeign);
+    else if (failure == QPDeliveryWriteUncertain) QP_COUNT(deliveryUncertain);
+    else QP_COUNT(deliveryInterrupted);
     if (passThrough) *passThrough = failure == QPDeliveryTargetChanged || failure == QPDeliveryForeignMark;
     if (!current) return NO;
     if (failure == QPDeliveryForeignMark) {
@@ -1164,6 +1199,7 @@ enum { NilFocusDisplacedCap = 8 };
     {
         if (!gPanel) gPanel = [Panel new];
         [gPanel show:_session near:caret onClick:onClick];
+        QP_COUNT(panel);
     }
     if (_session.predicting) {
         Candidate *hint = _session.items.firstObject;
@@ -1184,19 +1220,96 @@ enum { NilFocusDisplacedCap = 8 };
 
 #pragma mark - Key Event Routing & Session End
 
+// A returning editor can miss both lifecycle events. Apply the same idle
+// and empty-mark checks as for a new editor, but reject out-of-order keys.
+- (BOOL)acceptServerEvent:(NSEvent *)event client:(id)sender {
+    if (![_session matchesBoundClient:sender]) {
+        if (([_session isRetiredClient:sender] && event.timestamp <= _lastServerEventTime) ||
+            !canStartCompositionEvent(event, self.activeModes.useEnglish) || event.isARepeat ||
+            ![_session canStartInUnboundClient:sender]) return NO;
+        [self updateForeignMarkGuardForClientPtr:(__bridge const void *)sender target:QPTargetSnapshotNone()];
+    } else if (!_session.clientActive && event.type != NSEventTypeKeyDown) {
+        return NO;
+    }
+    _lastServerEventTime = MAX(_lastServerEventTime, event.timestamp);
+    _activeServerClient = sender;
+    return YES;
+}
+
+// All entries after a focus change share this gate. A verified remnant
+// permits only a fresh composition, never resuming a previous candidate.
+- (BOOL)admitGuardedEvent:(NSEvent *)event client:(id)sender generation:(NSUInteger)generation
+                  focused:(BOOL)focused verifiedTarget:(QPTargetSnapshot *)verifiedTarget {
+    if (event.type == NSEventTypeFlagsChanged) {
+        InputModes *fModes = self.activeModes;
+        if (fModes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp]) {
+            [self changeLanguageForClient:sender];
+        }
+        return NO;
+    }
+    if (!focused) {
+        if (_foreignEndSignal == QPForeignEndSignalManualRecover) {
+            [self clearForeignEndAuthorization];
+        }
+        [self hidePalettes];
+        return NO;
+    }
+    // Navigation and clicks between events may leave the original preedit
+    // intact. A click during the probe invalidates that probe's result.
+    QPInlineHistory *restart = _restartHistory;
+    uint32_t beforeProbe = [self mouseDownCount];
+    QPHostMarkProbeResult probe = [_session probeHostMarkInClient:sender restartingWith:restart];
+    if (probe.state == QPHostMarkProbeAborted || QPIsSecureInputActive() ||
+        !_session.clientActive || _session.clientGeneration != generation ||
+        ![_session isBoundToClient:sender]) {
+        if (QPIsSecureInputActive()) {
+            [self clearForeignMarkTracking];
+            [_shift cancel];
+        }
+        [self hidePalettes];
+        return NO;
+    }
+    if (probe.targetChangedDuringProbe) QP_COUNT(guardTargetChanged);
+    if (probe.state == QPHostMarkProbePresent) QP_COUNT(guardPresent);
+    if (probe.state == QPHostMarkProbeUnverified) QP_COUNT(guardUnknown);
+    BOOL ended = probe.state == QPHostMarkProbeUnverified &&
+                 _foreignEndSignal != QPForeignEndSignalNone &&
+                 QPTargetSnapshotConfirmsSame(_foreignEndTarget, probe.target);
+    BOOL restartable = probe.state == QPHostMarkProbeRestartable;
+    BOOL deferRestart = restart && (probe.state == QPHostMarkProbeUnverified ||
+        (restartable && (restart != _restartHistory || event.isARepeat ||
+                         !canStartCompositionEvent(event, self.activeModes.useEnglish))));
+    if (!probe.targetChangedDuringProbe && (beforeProbe != [self mouseDownCount] || deferRestart)) {
+        [self clearForeignEndAuthorization];
+        [self hidePalettes];
+        return NO;
+    }
+    if (probe.targetChangedDuringProbe ||
+        (probe.state != QPHostMarkProbeConfirmedEmpty && !restartable && !ended)) {
+        [self updateForeignMarkGuardForClientPtr:(__bridge const void *)sender target:probe.target];
+        [self hidePalettes];
+        // Retries are not proof of ownership. Keep probing on the next key.
+        return NO;
+    }
+    *verifiedTarget = probe.target;
+    [self clearForeignMarkTracking];
+    return YES;
+}
+
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
-    if (!sender || _handlingEvent || _session.deliveringClient) return NO;
-    if (_tracksServerClient) {
-        // Validate against the previous binding before the sender becomes current.
-        // After a spurious deactivate the last client may resume without activate.
-        if (![_session matchesBoundClient:sender] &&
-            (_session.clientActive || [_session isRetiredClient:sender])) return NO;
-        if (!_session.clientActive && event.type != NSEventTypeKeyDown) return NO;
-        _activeServerClient = sender;
+    QP_COUNT(received);
+    if (!sender || _closed || _handlingEvent || _session.deliveringClient) {
+        QP_COUNT(reentryOrClosed);
+        return NO;
+    }
+    if (_tracksServerClient && ![self acceptServerEvent:event client:sender]) {
+        QP_COUNT(serverRejected);
+        return NO;
     }
     id<IMKTextInput> focused = [self currentClient];
     const void *senderPtr = (__bridge const void *)sender;
     if (focused && (__bridge const void *)focused != senderPtr) {
+        QP_COUNT(focusMismatch);
         // Host focus has already moved away from `sender`: drop stale events from `sender`.
         return NO;
     }
@@ -1215,6 +1328,7 @@ enum { NilFocusDisplacedCap = 8 };
                 if (!needDeferredReconcile) _deferredUnderNilFocus = NO;
             }
         } else if (_boundClientHadFocus) {
+            QP_COUNT(focusNil);
             if (_foreignEndSignal == QPForeignEndSignalManualRecover) {
                 [self clearForeignEndAuthorization];
             }
@@ -1257,6 +1371,7 @@ enum { NilFocusDisplacedCap = 8 };
         _weakBoundClient = sender;
         [_session clearActiveTargetOwnership];
         [_session activateForClient:sender];
+        if (_tracksServerClient) [self refreshInputApplication];
 #ifdef QINGPIN_TESTING
         if (_headlessTest && !_manualFocusOverride) _testClient = sender;
 #endif
@@ -1268,51 +1383,22 @@ enum { NilFocusDisplacedCap = 8 };
     const NSUInteger eventGen = _session.clientGeneration;
     QPTargetSnapshot verifiedTarget = QPTargetSnapshotNone();
     @try {
-        if (QPIsSecureInputActive()) {
+        BOOL secure = QPIsSecureInputActive();
+        self.activeModes.secureInput = secure;
+        if (secure) {
             [self purgeForSecureInput:sender];
             return NO;
         }
         if ([self discardAfterOutsideClickInClient:sender panelClick:NO]) {
+            QP_COUNT(outsideClick);
             if (!canStartCompositionEvent(event, self.activeModes.useEnglish)) return NO;
             needDeferredReconcile = NO;
         }
-        if (_foreignMarkClientPtr == senderPtr && !_session.hasActiveComposition) {
-            if (event.type == NSEventTypeFlagsChanged) {
-                InputModes *fModes = self.activeModes;
-                if (fModes.tapEnabled && [_shift flags:event.modifierFlags key:event.keyCode at:event.timestamp]) {
-                    [self changeLanguageForClient:sender];
-                }
-                return NO;
-            }
-            if (!focused) {
-                if (_foreignEndSignal == QPForeignEndSignalManualRecover) {
-                    [self clearForeignEndAuthorization];
-                }
-                [self hidePalettes];
-                return NO;
-            }
-            QPHostMarkProbeResult probe = [_session probeHostMarkInClient:sender retryTransientEmpty:YES];
-            if (probe.state == QPHostMarkProbeAborted || QPIsSecureInputActive() ||
-                !_session.clientActive || _session.clientGeneration != eventGen ||
-                ![_session isBoundToClient:sender]) {
-                if (QPIsSecureInputActive()) {
-                    [self clearForeignMarkTracking];
-                    [_shift cancel];
-                }
-                [self hidePalettes];
-                return NO;
-            }
-            BOOL ended = probe.state == QPHostMarkProbeUnverified &&
-                         _foreignEndSignal != QPForeignEndSignalNone &&
-                         QPTargetSnapshotConfirmsSame(_foreignEndTarget, probe.target);
-            if (probe.targetChangedDuringProbe || (probe.state != QPHostMarkProbeConfirmedEmpty && !ended)) {
-                [self updateForeignMarkGuardForClientPtr:senderPtr target:probe.target];
-                [self hidePalettes];
-                // Retries are not proof of ownership. Keep probing on the next key.
-                return NO;
-            }
-            verifiedTarget = probe.target;
-            [self clearForeignMarkTracking];
+        if (_foreignMarkClientPtr == senderPtr && !_session.hasActiveComposition &&
+            ![self admitGuardedEvent:event client:sender generation:eventGen
+                             focused:focused != nil verifiedTarget:&verifiedTarget]) {
+            QP_COUNT(guardRejected);
+            return NO;
         }
 
         if (!_session.hasActiveComposition) {
@@ -1321,6 +1407,7 @@ enum { NilFocusDisplacedCap = 8 };
         BOOL orphanHostMark = NO;
         if (!_session.hasActiveComposition && [_session hasUnresolvedMarkForClient:sender]) {
             QPMarkReconcileResult uRec = [_session reconcileUnresolvedMarkInClient:sender];
+            QP_COUNT(unresolved);
             if (uRec.state == QPMarkReconcileAborted ||
                 !_session.clientActive || _session.clientGeneration != eventGen ||
                 ![_session isBoundToClient:sender]) {
@@ -1366,7 +1453,10 @@ enum { NilFocusDisplacedCap = 8 };
             if (ownership == QPDeferredOwnershipCleared &&
                 !canStartCompositionEvent(event, self.activeModes.useEnglish)) return NO;
         }
-        if (ownership == QPDeferredOwnershipBlocked) return NO;
+        if (ownership == QPDeferredOwnershipBlocked) {
+            QP_COUNT(ownershipBlocked);
+            return NO;
+        }
         BOOL markUnconfirmed = ownership == QPDeferredOwnershipPausePostBlur;
         BOOL unconfirmedContinuousTyping = ownership == QPDeferredOwnershipPauseContinuous;
         InputModes *activeModes = self.activeModes;
@@ -1387,6 +1477,7 @@ enum { NilFocusDisplacedCap = 8 };
         BOOL hasDisallowedMods = hasCmdOptCtrl || (flags & NSEventModifierFlagCapsLock) != 0;
 
         if (activeModes.useEnglish) {
+            QP_COUNT(englishMode);
             if (orphanHostMark && !hasCmdOptCtrl) [_session retractOrphanMarkInClient:sender];
             else if (!markUnconfirmed && !unconfirmedContinuousTyping &&
                      _session.hasActiveComposition) {
@@ -1429,6 +1520,7 @@ enum { NilFocusDisplacedCap = 8 };
         }
 
         if (markUnconfirmed || unconfirmedContinuousTyping) {
+            QP_COUNT(paused);
             if (hasDisallowedMods) return NO;
             NSString *chars = event.characters;
             unichar ch = (chars.length == 1) ? [chars characterAtIndex:0] : 0;
@@ -1511,7 +1603,9 @@ enum { NilFocusDisplacedCap = 8 };
         }
         _session.pagingKeys = activeModes.pagingKeys;
         _session.englishPunctuation = activeModes.usesEnglishPunctuation;
+        QP_COUNT(engine);
         if (![_session key:key characters:event.characters flags:flags]) {
+            QP_COUNT(enginePassedThrough);
             if (orphanHostMark && !hasCmdOptCtrl) [_session retractOrphanMarkInClient:sender];
             if (hadPrediction) [self hidePalettes];
             [_session resetContext];
@@ -1530,6 +1624,7 @@ enum { NilFocusDisplacedCap = 8 };
 }
 
 - (void)commitComposition:(id)sender {
+    QP_COUNT(hostCommit);
     if (_session.deliveringClient) return;
     if (sender && _session.clientActive && ![_session matchesBoundClient:sender]) return;
     if (sender && !_session.clientActive && [_session isRetiredClient:sender]) return;
@@ -1547,6 +1642,7 @@ enum { NilFocusDisplacedCap = 8 };
 }
 
 - (void)deactivateServer:(id)sender {
+    QP_COUNT(deactivate);
     if (sender && _session.clientActive && ![_session matchesBoundClient:sender]) return;
     if (sender && !_session.clientActive) return;
     id<IMKTextInput> target = sender ?: [self currentClient];
@@ -1569,6 +1665,7 @@ enum { NilFocusDisplacedCap = 8 };
 }
 
 - (void)inputControllerWillClose {
+    _closed = YES;
     [self detachClientBindingsPreservingForeignGuard:NO];
     [_session clearUnresolvedMark];
     [_session invalidateClientSession];

@@ -3,6 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 
+# Required inputs must be present on a clean checkout, before staging resources.
+plutil -lint iOS/App/PrivacyInfo.xcprivacy iOS/Keyboard/PrivacyInfo.xcprivacy iOS/Shared/ZiZai.entitlements
+test -s Store.xcconfig
+
 # 1. Stage offline dictionary, 8M INT8 model & license attributions for the iOS Keyboard Extension.
 mkdir -p "$root/build/ios-tools"
 bash "$root/iOS/stage_resources.sh"
@@ -46,5 +50,15 @@ test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/NOTICE.md"
 test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/THUOCL-LICENSE"
 test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/Smart/lm.qpc"
 test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/Smart/LCCC-LICENSE"
+for host in "$sim_app" "$dev_app"; do
+    keyboard="$host/PlugIns/QingPinKeyboard.appex"
+    identifier=$(plutil -extract CFBundleIdentifier raw "$host/Info.plist")
+    test -n "$identifier"
+    test "$(plutil -extract CFBundleIdentifier raw "$keyboard/Info.plist")" = "$identifier.keyboard"
+    for bundle in "$host" "$keyboard"; do
+        test "$(plutil -extract QPHostIdentifier raw "$bundle/Info.plist")" = "$identifier"
+        plutil -lint "$bundle/PrivacyInfo.xcprivacy"
+    done
+done
 echo "iOS Simulator app: $sim_app ($(du -sh "$sim_app" | cut -f1))"
 echo "iOS Device app:    $dev_app ($(du -sh "$dev_app" | cut -f1))"

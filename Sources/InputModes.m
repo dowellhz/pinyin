@@ -55,6 +55,7 @@ static BOOL validKeys(NSArray *keys) {
     NSMutableDictionary *_saved;
     NSMutableDictionary *_languages, *_punctuation;
     NSStatusItem *_indicator;
+    NSTimer *_securityTimer;
     BOOL _selected;
     BOOL _manual;
     QPSpelling _lastDouble;
@@ -215,16 +216,37 @@ static BOOL validKeys(NSArray *keys) {
     _tapEnabled=value;
     [_settings setBool:!value forKey:@"DisableShiftTap"];
 }
+- (void)dealloc {
+    [_securityTimer invalidate];
+}
+- (void)setSecureInput:(BOOL)secure {
+    if (_secureInput == secure) return;
+    _secureInput = secure;
+    [self refreshIndicator];
+}
 - (NSString *)statusText {
+    if (_secureInput) return @"系统安全输入中 · 暂停拼音";
     return _useEnglish ? @"英文直输" : self.usesEnglishPunctuation ? @"中文输入 · 英文标点" : @"中文输入 · 中文标点";
 }
 - (void)refreshIndicator {
     if (!_selected || !_showStatus) {
         if (_indicator) [NSStatusBar.systemStatusBar removeStatusItem:_indicator];
         _indicator = nil;
+        [_securityTimer invalidate];
+        _securityTimer = nil;
         return;
     }
     if (!_indicator) {
+        // Secure fields may stop delivering IMK events entirely. Observe only
+        // the system flag while the user has a visible status item.
+        _secureInput = IsSecureEventInputEnabled();
+        __weak InputModes *weakSelf = self;
+        _securityTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
+            InputModes *modes = weakSelf;
+            if (!modes) { [timer invalidate]; return; }
+            modes.secureInput = IsSecureEventInputEnabled();
+        }];
+        _securityTimer.tolerance = 0.2;
         _indicator = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@"字在输入法"];
         if (_openSettings)
@@ -232,7 +254,7 @@ static BOOL validKeys(NSArray *keys) {
         [menu addItemWithTitle:@"隐藏输入状态" action:@selector(hideIndicator:) keyEquivalent:@""].target = self;
         _indicator.menu = menu;
     }
-    _indicator.button.title = _useEnglish ? @"英" : self.usesEnglishPunctuation ? @"中." : @"中。";
+    _indicator.button.title = _secureInput ? @"锁" : _useEnglish ? @"英" : self.usesEnglishPunctuation ? @"中." : @"中。";
     _indicator.button.toolTip = [@"字在 · " stringByAppendingString:self.statusText];
     [_indicator.button setAccessibilityLabel:_indicator.button.toolTip];
 }
@@ -353,7 +375,7 @@ static BOOL canRestoreABC(InputModes *modes, NSString *identifier, NSUInteger ti
     return restore;
 }
 
-// No polling, focus changes, synthetic key events or global keyboard hooks.
+// Input-source restoration uses notifications only, never synthetic keyboard events.
 // Restore only a Chinese preference explicitly saved by Shift or the menu.
 void ObserveInputApps(InputModes *modes) {
     NSWorkspace *workspace=NSWorkspace.sharedWorkspace;

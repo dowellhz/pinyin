@@ -3,9 +3,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-FOUNDATION_EXPORT NSString *const QPAppGroupIdentifier;
 FOUNDATION_EXPORT NSString *const QPThemeDidChangeNotification;
-FOUNDATION_EXPORT NSString *const QPDarwinThemeChangedNotification;
+FOUNDATION_EXPORT NSString *QPDarwinThemeChangedNotification(void);
 
 typedef NS_ENUM(NSInteger, QPKeyboardLayoutMode) {
     QPKeyboardLayout26Key = 0,
@@ -13,7 +12,11 @@ typedef NS_ENUM(NSInteger, QPKeyboardLayoutMode) {
 };
 
 @interface QPSharedConfig : NSObject
-@property(class, nonatomic, readonly) NSUserDefaults *sharedDefaults;
+// Host writes a small snapshot. The keyboard never needs write access to the group.
++ (BOOL)prepareHostSettings;
++ (BOOL)lastHostWriteSucceeded;
++ (BOOL)requestLearningErase;
++ (BOOL)applyHostSettingsToStore:(nullable LearnedWords *)store;
 @property(class, nonatomic) BOOL smartRankingEnabled;
 @property(class, nonatomic) BOOL correctionsEnabled;
 @property(class, nonatomic) BOOL hapticsEnabled;

@@ -11,5 +11,5 @@ ort=build/smart/onnxruntime-osx-arm64-1.23.2
 mkdir -p "$d"
 export MACOSX_DEPLOYMENT_TARGET=13.4
 flags=(-fobjc-arc -ISources -Wall -Wextra -Werror -O3 -fno-math-errno)
-clang++ "${flags[@]}" -isystem "$ort/include" -std=c++17 -c Training/solo/replay.mm -o "$d/replay.o"
-clang "${flags[@]}" Sources/{English,Engine}.m "$d/replay.o" -lc++ -framework Cocoa -framework Accelerate -o "$d/replay"
+clang++ "${flags[@]}" -DQP_TRAINING_ORT -ITraining/solo -isystem "$ort/include" -std=c++17 -c Training/solo/replay.mm -o "$d/replay.o"
+clang "${flags[@]}" Sources/{English,Candidate,Engine}.m "$d/replay.o" -lc++ -framework Cocoa -framework Accelerate -o "$d/replay"

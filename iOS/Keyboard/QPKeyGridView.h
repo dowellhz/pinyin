@@ -47,8 +47,8 @@ typedef NS_ENUM(NSInteger, QPShiftState) {
 @property(nonatomic, copy) NSString *returnTitle;
 @property(nonatomic) BOOL returnProminent;
 - (void)cancelActiveInteractions;
+@property(nonatomic) CGRect verticalFold;
 #ifdef QINGPIN_TESTING
-@property(nonatomic) CGRect simulatedFoldRegion;
 - (NSInteger)keyIndexAtPoint:(CGPoint)pt;
 #endif
 @end

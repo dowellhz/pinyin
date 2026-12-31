@@ -45,5 +45,5 @@ else
 fi
 clang -ISources -O2 -fobjc-arc -Wall -Wextra -Werror \
     -framework Cocoa -framework Carbon -framework Accelerate -lc++ -lsqlite3 \
-    Sources/{Engine,English,Learning,Session}.m "$work/ranker.o" MobileBench/replay.m -o "$work/probe"
+    Sources/{Candidate,Engine,English,Learning,Session}.m "$work/ranker.o" MobileBench/replay.m -o "$work/probe"
 node MobileBench/suite/headless.js "$run" "$delay" "$local_dict" "$external" "${extra[@]:-}"

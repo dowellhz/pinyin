@@ -1,4 +1,5 @@
 #import "UserEntries.h"
+#import "Engine.h"
 #import "InputModes.h"
 
 static id invalidEntry(NSError **error, NSString *message) {

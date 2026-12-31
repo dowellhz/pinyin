@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <mach/mach.h>
+#import <sqlite3.h>
 #import "Engine.h"
 #import "Session.h"
 #import "SmartRanker.h"
@@ -10,6 +11,7 @@
 #import "QPCandidateBarView.h"
 #import "QPExpandedCandidatesView.h"
 #import "KeyboardViewController.h"
+#import "QPMarkedAnchor.h"
 #import "HomeViewController.h"
 
 #import <objc/runtime.h>
@@ -28,9 +30,14 @@
 
 // Match Tests/SmartTests.m: production keeps strict 6ms sync / 60ms late budgets,
 // while deterministic Simulator correctness assertions avoid flaky CPU-load timeouts.
+@interface QPThemeGalleryViewController : UIViewController
+- (instancetype)initWithPreviewProvider:(UIImage *(^)(NSString *identifier, BOOL dark))provider;
+@end
+
 @interface KeyboardViewController (TestPrivate)
 - (BOOL)isSecureProxy;
 - (void)refreshCandidateUI;
+- (void)dismissActionToast;
 - (void)keyGrid:(QPKeyGridView *)grid didTapSwipeUpText:(NSString *)text;
 - (void)candidateBar:(QPCandidateBarView *)bar
   didSelectCandidate:(nullable Candidate *)candidate
@@ -48,166 +55,7 @@ static dispatch_time_t testSimulatorRankingDeadline(id self, SEL _cmd) {
 
 static void pumpRunLoop(NSTimeInterval seconds);
 
-@interface ControlledTestRankState : QPRankState
-@property(nonatomic) uint64_t controlledTicket;
-@end
-
-@implementation ControlledTestRankState
-- (void)cancelPending {
-    [super cancelPending];
-    _controlledTicket++;
-}
-@end
-
-// Deterministic late-ranking controller wrapping the real 8M SmartRanker:
-// separates Session/UI/proxy lateRanking state-machine verification from CI VM 60ms wall-clock jitter,
-// while recording request ticket generation, cancellation, expiry, top-candidate delta, and callback count.
-@interface ControlledLateTestRanker : NSObject
-@property(nonatomic, strong, readonly) SmartRanker *inner;
-@property(nonatomic) BOOL deferNext;
-@property(nonatomic) BOOL forceNextExpired;
-@property(nonatomic, readonly) uint64_t lastCapturedTicket;
-@property(nonatomic, readonly) BOOL lastWasCancelled;
-@property(nonatomic, readonly) BOOL lastWasExpired;
-@property(nonatomic, readonly) BOOL lastTopCandidateChanged;
-@property(nonatomic, readonly) NSUInteger lastPublishCallCount;
-- (instancetype)initWithInnerRanker:(SmartRanker *)inner;
-- (void)deliverDeferredLateRanking;
-@end
-
-@implementation ControlledLateTestRanker {
-    __weak ControlledTestRankState *_pendingState;
-    uint64_t _pendingTicket;
-    void (^_pendingPublish)(NSArray<Candidate *> *, BOOL);
-    NSArray<Candidate *> *_pendingItems;
-    NSString *_pendingInput;
-    NSString *_pendingContext;
-    BOOL _pendingDisableCorrections;
-    id _pendingLearnedPhrases;
-    BOOL _hasPending;
-}
-
-- (instancetype)initWithInnerRanker:(SmartRanker *)inner {
-    if ((self = [super init])) {
-        _inner = inner;
-    }
-    return self;
-}
-
-- (BOOL)enabled { return _inner.enabled; }
-- (void)setEnabled:(BOOL)enabled { _inner.enabled = enabled; }
-- (NSUInteger)generation { return _inner.generation; }
-- (BOOL)ready { return _inner.ready; }
-- (BOOL)supportsVariants { return _inner.supportsVariants; }
-- (void)warmUp { [_inner warmUp]; }
-- (void)shutdown { [_inner shutdown]; }
-
-- (QPRankState *)newCompositionState {
-    return [ControlledTestRankState new];
-}
-
-- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items
-                         input:(NSString *)input
-                       context:(NSString *)context {
-    return [_inner rank:items input:input context:context];
-}
-
-- (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items
-                         input:(NSString *)input
-                       context:(NSString *)context
-                         state:(QPRankState *)state {
-    ControlledTestRankState *cState = [state isKindOfClass:ControlledTestRankState.class]
-                                    ? (ControlledTestRankState *)state : nil;
-    if (cState) {
-        cState.controlledTicket++;
-    }
-    if (!_deferNext) {
-        return [_inner rank:items input:input context:context state:state];
-    }
-    _deferNext = NO;
-    uint64_t ticket = cState ? cState.controlledTicket : 1;
-    _lastCapturedTicket = ticket;
-    _lastWasCancelled = NO;
-    _lastWasExpired = NO;
-    _lastTopCandidateChanged = NO;
-    _lastPublishCallCount = 0;
-    _pendingState = cState;
-    _pendingTicket = ticket;
-    _pendingPublish = [state.lateRanking copy];
-    _pendingItems = items;
-    _pendingInput = [input copy];
-    _pendingContext = [context copy];
-    _pendingDisableCorrections = state ? state.disableCorrections : NO;
-    SEL lpGetter = NSSelectorFromString(@"learnedPhrases");
-    _pendingLearnedPhrases = (state && [state respondsToSelector:lpGetter]) ? [state valueForKey:@"learnedPhrases"] : nil;
-    _hasPending = YES;
-    return items;
-}
-
-- (void)deliverDeferredLateRanking {
-    _lastWasCancelled = NO;
-    _lastWasExpired = NO;
-    _lastTopCandidateChanged = NO;
-    _lastPublishCallCount = 0;
-    if (!_hasPending) return;
-
-    ControlledTestRankState *cState = _pendingState;
-    uint64_t ticket = _pendingTicket;
-    void (^publish)(NSArray<Candidate *> *, BOOL) = _pendingPublish;
-    NSArray<Candidate *> *items = _pendingItems;
-    NSString *input = _pendingInput;
-    NSString *context = _pendingContext;
-    BOOL disableCorr = _pendingDisableCorrections;
-    id learned = _pendingLearnedPhrases;
-
-    _hasPending = NO;
-    _pendingState = nil;
-    _pendingPublish = nil;
-    _pendingItems = nil;
-    _pendingInput = nil;
-    _pendingContext = nil;
-    _pendingLearnedPhrases = nil;
-
-    if (!cState || cState.controlledTicket != ticket) {
-        _lastWasCancelled = YES;
-        return;
-    }
-    if (_forceNextExpired) {
-        _forceNextExpired = NO;
-        _lastWasExpired = YES;
-        return;
-    }
-
-    QPRankState *computeState = [_inner newCompositionState];
-    computeState.disableCorrections = disableCorr;
-    SEL lpSetter = NSSelectorFromString(@"setLearnedPhrases:");
-    if (learned && [computeState respondsToSelector:lpSetter]) {
-        [computeState setValue:learned forKey:@"learnedPhrases"];
-    }
-    NSArray<Candidate *> *reranked = [_inner rank:items input:input context:context state:computeState];
-    BOOL strong = computeState.strongContext;
-    _lastTopCandidateChanged = (reranked.count > 0 && items.count > 0 &&
-                                (![reranked.firstObject.text isEqualToString:items.firstObject.text] ||
-                                 reranked.firstObject.consumed != items.firstObject.consumed));
-    if (reranked != items && publish && cState.controlledTicket == ticket) {
-        _lastPublishCallCount = 1;
-        __block BOOL mainDelivered = NO;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (cState.controlledTicket == ticket) {
-                publish(reranked, strong);
-            } else {
-                self->_lastWasCancelled = YES;
-            }
-            mainDelivered = YES;
-        });
-        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:2.0];
-        while (!mainDelivered && [limit timeIntervalSinceNow] > 0) {
-            pumpRunLoop(0.002);
-        }
-        assert(mainDelivered);
-    }
-}
-@end
+#include "RankingMocks.inc"
 
 static double footprintMiB(void) {
     struct task_vm_info info;
@@ -220,431 +68,7 @@ static double footprintMiB(void) {
 
 #pragma mark - Faithful Stateful iOS UITextDocumentProxy Implementation
 
-@interface MockDocumentProxy : NSObject <UITextDocumentProxy>
-@property(nonatomic, strong) NSMutableString *storage;
-@property(nonatomic) NSUInteger cursor;
-@property(nonatomic) NSRange markedRange;
-@property(nonatomic) UIKeyboardType keyboardType;
-@property(nonatomic) UIKeyboardAppearance keyboardAppearance;
-@property(nonatomic) UIReturnKeyType returnKeyType;
-@property(nonatomic, getter=isSecureTextEntry) BOOL secureTextEntry;
-@property(nonatomic) BOOL enablesReturnKeyAutomatically;
-@property(nonatomic) UITextAutocapitalizationType autocapitalizationType;
-@property(nonatomic) UITextAutocorrectionType autocorrectionType;
-@property(nonatomic) UITextSpellCheckingType spellCheckingType;
-@property(nonatomic) UITextSmartQuotesType smartQuotesType;
-@property(nonatomic) UITextSmartDashesType smartDashesType;
-@property(nonatomic) UITextSmartInsertDeleteType smartInsertDeleteType;
-@property(nonatomic, copy) UITextContentType textContentType;
-@property(nonatomic, copy) NSUUID *documentIdentifier;
-@property(nonatomic) NSUInteger contextReadCount;
-@property(nonatomic) NSUInteger beforeContextReadCount;
-@property(nonatomic) NSUInteger afterContextReadCount;
-@property(nonatomic) NSUInteger hasTextReadCount;
-@property(nonatomic) NSUInteger selectedTextReadCount;
-@property(nonatomic) NSUInteger setMarkedCallCount;
-@property(nonatomic) NSUInteger documentIDFaultTriggerCount;
-@property(nonatomic) NSUInteger secureQueryFaultTriggerCount;
-@property(nonatomic) BOOL failNextDocumentID;
-@property(nonatomic) BOOL failNextSecureQuery;
-@property(nonatomic) NSUInteger failSecureQueryCount;
-@property(nonatomic) BOOL failNextSetMarked;
-@property(nonatomic) NSUInteger failSetMarkedCount;
-@property(nonatomic) BOOL failAfterMutatingSetMarked;
-@property(nonatomic) BOOL includeMarkedInContextBefore;
-@property(nonatomic) BOOL failNextContextBefore;
-@property(nonatomic) BOOL failNextContextAfter;
-@property(nonatomic) BOOL switchDocOnNextContextBefore;
-@property(nonatomic) BOOL switchToSecureOnNextContextBefore;
-@property(nonatomic, copy) NSString *overrideContextBeforeOnce;
-@property(nonatomic) BOOL failNextHasText;
-@property(nonatomic) BOOL overrideHasTextFalse;
-@property(nonatomic) BOOL switchDocOnNextHasText;
-@property(nonatomic) BOOL switchToSecureOnNextHasText;
-@property(nonatomic) BOOL failNextInsert;
-@property(nonatomic) BOOL switchDocOnNextDeleteBackward;
-@property(nonatomic, copy) void (^onUnmarkText)(void);
-@property(nonatomic, copy) void (^onInsertText)(void);
-@property(nonatomic) BOOL switchDocOnNextSetMarked;
-@property(nonatomic) BOOL switchToSecureOnNextSetMarked;
-@property(nonatomic) BOOL silentSwitchDocOnNextSetMarked;
-@property(nonatomic) BOOL silentSwitchToNilDocID;
-@property(nonatomic, copy) NSUUID *silentSwitchTargetDocID;
-@property(nonatomic, copy) NSString *silentSwitchTargetPreedit;
-@property(nonatomic) NSUInteger unmarkCallCount;
-@property(nonatomic) BOOL failNextUnmark;
-@property(nonatomic) BOOL failNextUnmarkBeforeEffect;
-@property(nonatomic) NSUInteger failUnmarkBeforeEffectCount;
-@property(nonatomic) BOOL switchDocOnNextUnmark;
-@property(nonatomic) NSUInteger maxContextWindow;
-- (void)reset;
-- (NSUUID *)peekDocumentIdentifier;
-- (NSString *)markedSubstring;
-@end
-
-@implementation MockDocumentProxy
-@synthesize documentIdentifier = _documentIdentifier;
-
-- (instancetype)init {
-    if ((self = [super init])) {
-        _storage = [NSMutableString string];
-        _markedRange = NSMakeRange(NSNotFound, 0);
-        _documentIdentifier = [NSUUID UUID];
-    }
-    return self;
-}
-
-- (NSUUID *)peekDocumentIdentifier {
-    return _documentIdentifier;
-}
-
-- (NSUUID *)documentIdentifier {
-    if (_failNextDocumentID) {
-        _failNextDocumentID = NO;
-        _documentIDFaultTriggerCount++;
-        [NSException raise:@"SimulatedProxyError" format:@"documentIdentifier failed"];
-    }
-    return _documentIdentifier;
-}
-
-- (BOOL)isSecureTextEntry {
-    if (_failSecureQueryCount > 0) {
-        _failSecureQueryCount--;
-        _secureQueryFaultTriggerCount++;
-        [NSException raise:@"SimulatedProxyError" format:@"secureTextEntry counted failure"];
-    }
-    if (_failNextSecureQuery) {
-        _failNextSecureQuery = NO;
-        _secureQueryFaultTriggerCount++;
-        [NSException raise:@"SimulatedProxyError" format:@"secureTextEntry failed"];
-    }
-    return _secureTextEntry;
-}
-
-- (void)reset {
-    _setMarkedCallCount = 0;
-    _unmarkCallCount = 0;
-    _documentIDFaultTriggerCount = 0;
-    _secureQueryFaultTriggerCount = 0;
-    _failNextDocumentID = NO;
-    _failNextSecureQuery = NO;
-    _failSecureQueryCount = 0;
-    _failNextSetMarked = NO;
-    _failSetMarkedCount = 0;
-    _failAfterMutatingSetMarked = NO;
-    _includeMarkedInContextBefore = NO;
-    _failNextContextBefore = NO;
-    _failNextContextAfter = NO;
-    _overrideContextBeforeOnce = nil;
-    _failNextHasText = NO;
-    _failNextInsert = NO;
-    _switchDocOnNextDeleteBackward = NO;
-    _switchDocOnNextSetMarked = NO;
-    _switchToSecureOnNextSetMarked = NO;
-    _failNextUnmark = NO;
-    _failNextUnmarkBeforeEffect = NO;
-    _failUnmarkBeforeEffectCount = 0;
-    _switchDocOnNextUnmark = NO;
-    _contextReadCount = 0;
-    _beforeContextReadCount = 0;
-    _afterContextReadCount = 0;
-    _hasTextReadCount = 0;
-    _selectedTextReadCount = 0;
-    _overrideHasTextFalse = NO;
-    _switchDocOnNextHasText = NO;
-    _switchToSecureOnNextHasText = NO;
-    _switchDocOnNextContextBefore = NO;
-    _switchToSecureOnNextContextBefore = NO;
-    _silentSwitchDocOnNextSetMarked = NO;
-    _silentSwitchToNilDocID = NO;
-    _silentSwitchTargetDocID = nil;
-    _silentSwitchTargetPreedit = nil;
-    _onUnmarkText = nil;
-    _onInsertText = nil;
-    [_storage setString:@""];
-    _cursor = 0;
-    _markedRange = NSMakeRange(NSNotFound, 0);
-    if (!_documentIdentifier) _documentIdentifier = [NSUUID UUID];
-}
-
-- (BOOL)hasText {
-    _hasTextReadCount++;
-    if (_switchDocOnNextHasText || _switchToSecureOnNextHasText) {
-        if (_switchDocOnNextHasText) {
-            _switchDocOnNextHasText = NO;
-            _documentIdentifier = _silentSwitchToNilDocID ? nil : (_silentSwitchTargetDocID ?: [NSUUID UUID]);
-            _silentSwitchToNilDocID = NO;
-            NSString *bPre = _silentSwitchTargetPreedit ?: @"";
-            [_storage setString:[@"B:" stringByAppendingString:bPre]];
-            _markedRange = bPre.length ? NSMakeRange(2, bPre.length) : NSMakeRange(NSNotFound, 0);
-            _cursor = _storage.length;
-        }
-        if (_switchToSecureOnNextHasText) {
-            _switchToSecureOnNextHasText = NO;
-            _secureTextEntry = YES;
-        }
-    }
-    if (_failNextHasText) {
-        _failNextHasText = NO;
-        [NSException raise:@"SimulatedProxyError" format:@"hasText failed"];
-    }
-    if (_overrideHasTextFalse) return NO;
-    return _storage.length > 0;
-}
-
-- (NSString *)documentContextBeforeInput {
-    _contextReadCount++;
-    _beforeContextReadCount++;
-    if (_switchDocOnNextContextBefore || _switchToSecureOnNextContextBefore) {
-        if (_switchDocOnNextContextBefore) {
-            _switchDocOnNextContextBefore = NO;
-            _documentIdentifier = _silentSwitchToNilDocID ? nil : (_silentSwitchTargetDocID ?: [NSUUID UUID]);
-            _silentSwitchToNilDocID = NO;
-            NSString *bPre = _silentSwitchTargetPreedit ?: @"";
-            [_storage setString:[@"B:" stringByAppendingString:bPre]];
-            _markedRange = bPre.length ? NSMakeRange(2, bPre.length) : NSMakeRange(NSNotFound, 0);
-            _cursor = _storage.length;
-            _silentSwitchTargetDocID = nil;
-            _silentSwitchTargetPreedit = nil;
-        }
-        if (_switchToSecureOnNextContextBefore) {
-            _switchToSecureOnNextContextBefore = NO;
-            _secureTextEntry = YES;
-        }
-    }
-    if (_failNextContextBefore) {
-        _failNextContextBefore = NO;
-        [NSException raise:@"SimulatedProxyError" format:@"documentContextBeforeInput failed"];
-    }
-    if (_overrideContextBeforeOnce != nil) {
-        NSString *ov = _overrideContextBeforeOnce;
-        _overrideContextBeforeOnce = nil;
-        return ov;
-    }
-    NSUInteger pos = (!_includeMarkedInContextBefore && _markedRange.location != NSNotFound) ? _markedRange.location : _cursor;
-    NSString *full = pos ? [_storage substringToIndex:pos] : @"";
-    if (_maxContextWindow > 0 && full.length > _maxContextWindow) {
-        return [full substringFromIndex:full.length - _maxContextWindow];
-    }
-    return full;
-}
-
-- (NSString *)documentContextAfterInput {
-    _contextReadCount++;
-    _afterContextReadCount++;
-    if (_failNextContextAfter) {
-        _failNextContextAfter = NO;
-        [NSException raise:@"SimulatedProxyError" format:@"documentContextAfterInput failed"];
-    }
-    NSUInteger pos = (_markedRange.location != NSNotFound) ? NSMaxRange(_markedRange) : _cursor;
-    NSString *full = pos < _storage.length ? [_storage substringFromIndex:pos] : @"";
-    if (_maxContextWindow > 0 && full.length > _maxContextWindow) {
-        return [full substringToIndex:_maxContextWindow];
-    }
-    return full;
-}
-
-- (NSString *)selectedText {
-    _selectedTextReadCount++;
-    return nil;
-}
-- (UITextInputMode *)documentInputMode { return nil; }
-
-- (NSString *)markedSubstring {
-    if (_markedRange.location == NSNotFound) return @"";
-    return [_storage substringWithRange:_markedRange];
-}
-
-// Authentic UIKit semantics: setMarkedText replaces any existing marked range (or inserts at cursor).
-- (void)setMarkedText:(NSString *)markedText selectedRange:(NSRange)selectedRange {
-    (void)selectedRange;
-    _setMarkedCallCount++;
-    if (_failSetMarkedCount > 0) {
-        _failSetMarkedCount--;
-        [NSException raise:@"SimulatedProxyError" format:@"setMarkedText failed (counted)"];
-    }
-    if (_failNextSetMarked) {
-        _failNextSetMarked = NO;
-        [NSException raise:@"SimulatedProxyError" format:@"setMarkedText failed"];
-    }
-    NSString *s = markedText ?: @"";
-    if (_markedRange.location != NSNotFound) {
-        [_storage replaceCharactersInRange:_markedRange withString:s];
-        if (s.length) {
-            _markedRange = NSMakeRange(_markedRange.location, s.length);
-            _cursor = NSMaxRange(_markedRange);
-        } else {
-            _cursor = _markedRange.location;
-            _markedRange = NSMakeRange(NSNotFound, 0);
-        }
-    } else if (s.length) {
-        [_storage insertString:s atIndex:_cursor];
-        _markedRange = NSMakeRange(_cursor, s.length);
-        _cursor = NSMaxRange(_markedRange);
-    }
-    if (_silentSwitchDocOnNextSetMarked) {
-        _silentSwitchDocOnNextSetMarked = NO;
-        _documentIdentifier = _silentSwitchTargetDocID;
-        NSString *bPre = _silentSwitchTargetPreedit ?: @"";
-        [_storage setString:[@"B:" stringByAppendingString:bPre]];
-        _markedRange = bPre.length ? NSMakeRange(2, bPre.length) : NSMakeRange(NSNotFound, 0);
-        _cursor = _storage.length;
-        return;
-    }
-    if (_switchDocOnNextSetMarked) {
-        _switchDocOnNextSetMarked = NO;
-        _documentIdentifier = [NSUUID UUID];
-        [_storage setString:@"B:"];
-        _cursor = _storage.length;
-        _markedRange = NSMakeRange(NSNotFound, 0);
-        if (_switchToSecureOnNextSetMarked) {
-            _switchToSecureOnNextSetMarked = NO;
-            _secureTextEntry = YES;
-        }
-        [NSException raise:@"SimulatedProxyError" format:@"setMarkedText switched document and threw"];
-    }
-    if (_failAfterMutatingSetMarked) {
-        _failAfterMutatingSetMarked = NO;
-        [NSException raise:@"SimulatedProxyError" format:@"setMarkedText threw after mutating host"];
-    }
-}
-
-// Authentic UIKit semantics: unmarkText KEEPS the marked text in storage and clears only the mark!
-- (void)unmarkText {
-    _unmarkCallCount++;
-    if (_failUnmarkBeforeEffectCount > 0) {
-        _failUnmarkBeforeEffectCount--;
-        [NSException raise:@"SimulatedProxyError" format:@"unmarkText threw before clearing mark (counted)"];
-    }
-    if (_failNextUnmarkBeforeEffect) {
-        _failNextUnmarkBeforeEffect = NO;
-        [NSException raise:@"SimulatedProxyError" format:@"unmarkText threw before clearing mark"];
-    }
-    if (_markedRange.location != NSNotFound) {
-        _cursor = NSMaxRange(_markedRange);
-        _markedRange = NSMakeRange(NSNotFound, 0);
-    }
-    if (_switchDocOnNextUnmark) {
-        _switchDocOnNextUnmark = NO;
-        _documentIdentifier = [NSUUID UUID];
-        [_storage setString:@"新框"];
-        _cursor = _storage.length;
-    }
-    if (_onUnmarkText) {
-        void (^hook)(void) = _onUnmarkText;
-        _onUnmarkText = nil;
-        hook();
-    }
-    if (_failNextUnmark) {
-        _failNextUnmark = NO;
-        [NSException raise:@"SimulatedProxyError" format:@"unmarkText threw after commit"];
-    }
-}
-
-- (void)insertText:(NSString *)text {
-    if (!text.length) return;
-    if (_failNextInsert) {
-        _failNextInsert = NO;
-        [NSException raise:@"SimulatedProxyError" format:@"insertText failed"];
-    }
-    // Strict W3C / WKWebView ProseMirror invariant: insertText must NEVER fire while an IME composition is unclosed!
-    assert(_markedRange.location == NSNotFound);
-    if (_markedRange.location != NSNotFound) {
-        [_storage replaceCharactersInRange:_markedRange withString:text];
-        _cursor = _markedRange.location + text.length;
-        _markedRange = NSMakeRange(NSNotFound, 0);
-    } else {
-        [_storage insertString:text atIndex:_cursor];
-        _cursor += text.length;
-    }
-    if (_onInsertText) {
-        void (^hook)(void) = _onInsertText;
-        _onInsertText = nil;
-        hook();
-    }
-}
-
-- (void)deleteBackward {
-    if (_markedRange.location != NSNotFound) {
-        if (_markedRange.length > 0) {
-            [_storage deleteCharactersInRange:NSMakeRange(NSMaxRange(_markedRange) - 1, 1)];
-            _markedRange.length -= 1;
-            _cursor = NSMaxRange(_markedRange);
-            if (_markedRange.length == 0) _markedRange = NSMakeRange(NSNotFound, 0);
-        }
-        return;
-    }
-    if (_cursor > 0) {
-        [_storage deleteCharactersInRange:NSMakeRange(_cursor - 1, 1)];
-        _cursor -= 1;
-    }
-    if (_switchDocOnNextDeleteBackward) {
-        _switchDocOnNextDeleteBackward = NO;
-        _documentIdentifier = [NSUUID UUID];
-        [_storage setString:@"B:abc"];
-        _cursor = _storage.length;
-        _markedRange = NSMakeRange(NSNotFound, 0);
-    }
-}
-
-- (void)adjustTextPositionByCharacterOffset:(NSInteger)offset {
-    NSInteger next = (NSInteger)_cursor + offset;
-    if (next < 0) next = 0;
-    if (next > (NSInteger)_storage.length) next = (NSInteger)_storage.length;
-    _cursor = (NSUInteger)next;
-}
-@end
-
-// Proxy wrapper omitting optional UITextInputTraits `-isSecureTextEntry` selector to verify fail-closed privacy handling.
-@interface NoSecureSelectorProxy : NSObject
-@property(nonatomic, strong) MockDocumentProxy *target;
-@end
-@implementation NoSecureSelectorProxy
-- (BOOL)respondsToSelector:(SEL)aSelector {
-    if (aSelector == @selector(isSecureTextEntry)) return NO;
-    return [super respondsToSelector:aSelector] || [_target respondsToSelector:aSelector];
-}
-- (id)forwardingTargetForSelector:(SEL)aSelector {
-    if (aSelector == @selector(isSecureTextEntry)) return nil;
-    return _target;
-}
-@end
-
-#pragma mark - Testable KeyboardViewController Subclass
-
-@interface TestableKeyboardVC : KeyboardViewController
-@property(nonatomic, strong) MockDocumentProxy *mockProxy;
-@property(nonatomic) BOOL mockNeedsGlobe;
-@property(nonatomic) NSUInteger advanceInputModeCount;
-@end
-
-@implementation TestableKeyboardVC
-- (id<UITextDocumentProxy>)textDocumentProxy { return _mockProxy; }
-- (BOOL)needsInputModeSwitchKey { return _mockNeedsGlobe; }
-- (void)advanceToNextInputMode { _advanceInputModeCount++; }
-- (void)handleInputModeListFromView:(UIView *)view withEvent:(UIEvent *)event {
-    (void)view; (void)event;
-    _advanceInputModeCount++;
-}
-@end
-
-#pragma mark - Touch & Button Driving Helpers
-
-@interface FakeTouch : UITouch {
-@public
-    CGPoint _pt;
-    UIView *_targetView;
-    UITouchPhase _customPhase;
-}
-@end
-
-@implementation FakeTouch
-- (CGPoint)locationInView:(UIView *)view {
-    if (!view || view == _targetView) return _pt;
-    return [_targetView convertPoint:_pt toView:view];
-}
-- (UITouchPhase)phase { return _customPhase; }
-@end
+#include "KeyboardMocks.inc"
 
 static UIView *findByClass(UIView *root, Class cls) {
     if ([root isKindOfClass:cls]) return root;
@@ -775,9 +199,12 @@ static void renderReferencePreview(NSString *outPath, BOOL dark, Session *s, BOO
     assert([png writeToFile:outPath atomically:YES]);
 }
 
+#include "MarkedAnchorTests.inc"
+
 static int runVerifyIOSMain(int argc, char *argv[]) {
     @autoreleasepool {
         assert(argc == 3);
+        verifyMarkedAnchorLifetime();
         Method origDeadline = class_getInstanceMethod(SmartRanker.class, NSSelectorFromString(@"rankingDeadline"));
         IMP prodDeadlineIMP = origDeadline ? method_getImplementation(origDeadline) : NULL;
         if (origDeadline) method_setImplementation(origDeadline, (IMP)testSimulatorRankingDeadline);
@@ -789,6 +216,49 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                                                       [NSString stringWithFormat:@"isolated-container-%d", getpid()]]
                                          isDirectory:YES];
         NSString *isolatedSuite = [NSString stringWithFormat:@"local.inputmethod.QingPin.verify.%d", getpid()];
+        NSURL *shared = [isolatedRoot URLByAppendingPathComponent:@"settings-test"];
+        NSString *hostSuite = [isolatedSuite stringByAppendingString:@".host"];
+        [QPSharedConfig configureTestingContainerRoot:shared suiteName:hostSuite];
+        assert([QPSharedConfig prepareHostSettings]);
+        QPSharedConfig.learningPaused = YES;
+        QPSharedConfig.correctionsEnabled = NO;
+        QPSharedConfig.themeIdentifier = @"Typewriter";
+        QPSharedConfig.keyboardLayoutMode = QPKeyboardLayout9Key;
+        assert(QPSharedConfig.lastHostWriteSucceeded);
+        [QPSharedConfig configureTestingContainerRoot:shared suiteName:isolatedSuite];
+        LearnedWords *testStore = [QPSharedConfig openLearnedStore];
+        assert(testStore && [testStore erase]);
+        [testStore record:@{@"nihao":@"你好"}];
+        assert([testStore rank:@[] input:@"nihao"].count);
+        assert([QPSharedConfig applyHostSettingsToStore:testStore] && testStore.paused);
+        assert(!QPSharedConfig.correctionsEnabled && QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key);
+        assert([QPSharedConfig.themeIdentifier isEqual:@"Typewriter"]);
+        QPSharedConfig.themeIdentifier = @"default";
+        assert([QPSharedConfig applyHostSettingsToStore:testStore]);
+        assert([QPSharedConfig.themeIdentifier isEqual:@"default"]);
+        [QPSharedConfig configureTestingContainerRoot:shared suiteName:hostSuite];
+        assert([QPSharedConfig prepareHostSettings] && QPSharedConfig.learningPaused);
+        QPSharedConfig.learningPaused = NO;
+        assert([QPSharedConfig requestLearningErase]);
+        [QPSharedConfig configureTestingContainerRoot:shared suiteName:isolatedSuite];
+        sqlite3 *lockDB = NULL;
+        assert(sqlite3_open(QPSharedConfig.learnedDatabaseURL.path.fileSystemRepresentation, &lockDB) == SQLITE_OK);
+        assert(sqlite3_exec(lockDB, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK);
+        assert(![QPSharedConfig applyHostSettingsToStore:testStore] && testStore.paused);
+        sqlite3_close(lockDB);
+        assert([QPSharedConfig applyHostSettingsToStore:testStore] && !testStore.paused);
+        assert(![testStore rank:@[] input:@"nihao"].count);
+        [testStore record:@{@"nihao":@"你好"}];
+        testStore = [QPSharedConfig openLearnedStore];
+        assert([QPSharedConfig applyHostSettingsToStore:testStore]);
+        assert([testStore rank:@[] input:@"nihao"].count);
+        NSURL *settingsFile = [shared URLByAppendingPathComponent:@"KeyboardSettings.plist"];
+        assert([@"bad" writeToURL:settingsFile atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        assert(![QPSharedConfig applyHostSettingsToStore:testStore] && testStore.paused);
+        assert(![QPSharedConfig prepareHostSettings] && ![QPSharedConfig requestLearningErase]);
+        testStore = nil;
+        [QPSharedConfig tearDownTestingContainer];
+        fprintf(stderr, "Host settings, pause, failed erase, retry and replay PASS\n");
         [QPSharedConfig configureTestingContainerRoot:isolatedRoot suiteName:isolatedSuite];
 #endif
 
@@ -797,6 +267,8 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
         NSString *bundleDataLink = [mainBundle.bundlePath stringByAppendingPathComponent:@"QingPinData"];
         [NSFileManager.defaultManager removeItemAtPath:bundleDataLink error:nil];
         [NSFileManager.defaultManager createSymbolicLinkAtPath:bundleDataLink withDestinationPath:dataDir error:nil];
+        assert([QPSharedConfig prepareHostSettings]);
+        [QPSharedConfig configureTestingContainerRoot:isolatedRoot suiteName:isolatedSuite];
         QPSharedConfig.themeIdentifier = @"default";
         QPSharedConfig.keyboardLayoutMode = QPKeyboardLayout26Key;
         QPSharedConfig.smartRankingEnabled = YES;
@@ -893,14 +365,49 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
 
         // TEST 4: Segmented partial candidate selection (nihaoshijie -> pick '你好' -> tap '选词' '世界')
         [proxy reset];
+        Session *segmentSession = [vc valueForKey:@"_session"];
+        [segmentSession purgeIdleState];
+        assert([segmentSession.learning erase]);
         typeWord(@"nihaoshijie");
+        NSUInteger previousMarks = proxy.setMarkedCallCount;
         tapUIButton(bar, @"cand_1");
         pumpRunLoop(0.03);
-        assert([proxy.documentContextBeforeInput isEqualToString:@"你好"]);
-        assert([proxy.markedSubstring isEqualToString:@"shi jie"]);
+        assert(proxy.setMarkedCallCount == previousMarks + 1 && proxy.unmarkCallCount == 0);
+        assert([proxy.markedSubstring isEqualToString:@"你好shi jie"]);
+        assert([segmentSession.inlinePrefix isEqualToString:@"你好"] && !segmentSession.commit.length);
+        assert(!segmentSession.context.length && [segmentSession hasPendingLearningForCommit:NO]);
+        assert(![segmentSession.learning rank:@[] input:@"nihao"].count);
+        [vc textDidChange:nil];
+        assert(grid.composing && [segmentSession.raw isEqualToString:@"shijie"]);
         tapGridKey(grid, @"key_space");
         assert([proxy.storage isEqualToString:@"你好世界"]);
-        assert(proxy.markedRange.location == NSNotFound);
+        assert(proxy.markedRange.location == NSNotFound && proxy.unmarkCallCount == 1);
+        assert(!segmentSession.inlinePrefix.length && ![segmentSession hasPendingLearningForCommit:NO]);
+        assert([segmentSession.learning rank:@[] input:@"nihao"].count);
+        assert([segmentSession.learning rank:@[] input:@"shijie"].count);
+        assert([segmentSession.learning erase]);
+        [proxy reset];
+        typeWord(@"nihaoshijie");
+        tapUIButton(bar, @"cand_1");
+        tapGridKey(grid, @"key_backspace");
+        assert([proxy.markedSubstring hasPrefix:@"你好"]);
+        tapGridKey(grid, @"key_e");
+        assert([proxy.markedSubstring isEqualToString:@"你好shi jie"]);
+        [(id<QPKeyGridDelegate>)vc keyGridDidSwipeClearBackspace:grid];
+        assert(!proxy.storage.length && !segmentSession.inlinePrefix.length);
+        assert(![segmentSession hasPendingLearningForCommit:NO]);
+        assert(![segmentSession.learning rank:@[] input:@"nihao"].count);
+        // A different document must never receive the prefix, tail, or an unmark.
+        [proxy reset];
+        typeWord(@"nihaoshijie");
+        tapUIButton(bar, @"cand_1");
+        [proxy reset];
+        proxy.documentIdentifier = [NSUUID UUID];
+        [vc textDidChange:nil];
+        assert(!segmentSession.inlinePrefix.length && !segmentSession.raw.length);
+        assert(!proxy.storage.length && !proxy.unmarkCallCount);
+        assert(![segmentSession hasPendingLearningForCommit:NO]);
+        assert(![segmentSession.learning rank:@[] input:@"nihao"].count);
         printf("5. Multi-step segmented candidate selection ('你好' + '世界') verified OK\n");
 
         // TEST 5: 8M pure initials ('qbwjcyx' -> '请帮我检查一下') & keyboard typo ('woxiangchifna' -> '我想吃饭')
@@ -1243,6 +750,13 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
 
         // TEST 16: Verify Keyboard Extension single-slot theme switching footprint across all 6 textured themes!
         {
+            // Measure retained theme resources after Core Animation has finished
+            // the previous frame on both sides of the comparison.
+            NSHashTable<QPKeyboardTheme *> *liveThemes = [NSHashTable weakObjectsHashTable];
+            [grid setNeedsDisplay];
+            [grid.layer displayIfNeeded];
+            [CATransaction flush];
+            pumpRunLoop(0.10);
             double preThemeMem = footprintMiB();
             NSArray<NSString *> *customThemes = @[@"Typewriter", @"Mechanical", @"Pebble", @"LiquidGlass", @"Washi", @"Timber"];
             for (NSString *tid in customThemes) {
@@ -1254,15 +768,23 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                     assert(grid.theme.backgroundImage != nil && grid.theme.candidateImage != nil);
                     assert(grid.theme.letterKeyImage != nil && grid.theme.functionKeyImage != nil);
                     assert(grid.theme.selectKeyImage != nil && grid.theme.confirmKeyImage != nil);
-                    UIGraphicsBeginImageContextWithOptions(CGSizeMake(393.0, 212.0), YES, 2.0);
-                    [grid drawRect:grid.bounds];
-                    UIGraphicsEndImageContext();
+                    [liveThemes addObject:grid.theme];
+                    [grid.layer displayIfNeeded];
+                    [CATransaction flush];
+                }
+                @autoreleasepool {
+                    pumpRunLoop(0.10);
+                    printf("   Theme %s retained %.2f MiB, %lu live\n", tid.UTF8String, footprintMiB(),
+                           (unsigned long)liveThemes.allObjects.count);
                 }
             }
+            [CATransaction flush];
+            pumpRunLoop(0.10);
             double extThemedMem = footprintMiB();
             double themeDelta = extThemedMem - preThemeMem;
             printf("16. KeyboardViewController across all 6 textured themes: %.2f -> %.2f MiB (delta %+.2f MiB)\n",
                    preThemeMem, extThemedMem, themeDelta);
+            fflush(stdout);
             assert(themeDelta < 8.0);
 
             // Verify zero-permission in-keyboard theme picker button ('cand_theme') & render visual inspection PNG:
@@ -1652,10 +1174,13 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
             // Segmented pick switching documentIdentifier mid-commit must NOT write tail "shi jie" into new field!
             [proxy reset];
             typeWord(@"nihaoshijie");
-            proxy.switchDocOnNextUnmark = YES;
             tapUIButton(bar, @"cand_1");
+            assert(!proxy.unmarkCallCount && [proxy.markedSubstring isEqualToString:@"你好shi jie"]);
+            proxy.switchDocOnNextUnmark = YES;
+            tapGridKey(grid, @"key_space");
             assert([proxy.storage isEqualToString:@"新框"] && proxy.markedRange.location == NSNotFound);
             assert(!vcSession.raw.length && !grid.composing && !vcSession.context.length && !vcSession.commit.length);
+            assert(!vcSession.inlinePrefix.length && ![vcSession hasPendingLearningForCommit:NO]);
 
             // I4: Finger presses down on candidate 0 (`TouchDown`), drag-out + drag-back keeps lock,
             // lateRanking / candidate reorder guard blocks mid-press mutation, and releasing (`TouchUpInside`)
@@ -1774,6 +1299,22 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
             assert([proxy.markedSubstring isEqualToString:@"ni hao shi jie"]);
             tapGridKey(grid, @"key_space");
             assert([proxy.storage isEqualToString:@"你好世界"]);
+
+            [proxy reset];
+            typeT9(@"64426744543");
+            NSUInteger nihaoIndex = [segmentSession.items indexOfObjectPassingTest:^BOOL(Candidate *item, NSUInteger, BOOL *) {
+                return item.consumed == 5 && [item.text isEqualToString:@"你好"];
+            }];
+            assert(nihaoIndex != NSNotFound);
+            [vc candidateBar:bar didSelectCandidate:nil atIndex:nihaoIndex];
+            assert([proxy.markedSubstring isEqualToString:@"你好shi jie"] && !proxy.unmarkCallCount);
+            [vc textDidChange:nil];
+            assert(grid.composing && [segmentSession.raw isEqualToString:@"744543"]);
+            // T9 homophones share the same digits. Explicitly choose the intended suffix.
+            NSUInteger worldIndex = [[segmentSession.items valueForKey:@"text"] indexOfObject:@"世界"];
+            assert(worldIndex != NSNotFound);
+            [vc candidateBar:bar didSelectCandidate:nil atIndex:worldIndex];
+            assert([proxy.storage isEqualToString:@"你好世界"] && proxy.unmarkCallCount == 1);
 
             // 3. Pure T9 initials ('7295299' -> '请帮我检查一下') & full 22-digit ('7464226496542624294942' -> '请帮我检查一下')
             [proxy reset];
@@ -2493,7 +2034,7 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                         }
                         assert(partialIdx >= 0);
                         [vc candidateBar:bar didSelectCandidate:nil atIndex:(NSUInteger)partialIdx];
-                        assert(t9Sess.context.length > 0);
+                        assert(t9Sess.inlinePrefix.length > 0 && !t9Sess.context.length);
                         __weak MockDocumentProxy *weakP = proxy;
                         proxy.onUnmarkText = ^{
                             weakP.secureTextEntry = YES;
@@ -2502,6 +2043,7 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                         assert([proxy.documentIdentifier isEqual:fixedDoc]);
                         // Turning secure during 2nd segment MUST wipe prior context & phrase join and skip learning "世界" / "你好世界"!
                         assert(t9Sess.context.length == 0);
+                        assert([t9Sess.learning rank:@[] input:@"nihao"].count == 0);
                         assert([t9Sess.learning rank:@[] input:@"shijie"].count == 0);
                         assert([t9Sess.learning rank:@[] input:@"nihaoshijie"].count == 0);
                     } else {
@@ -3343,11 +2885,12 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                             tapGridKey(grid, @"key_return");
                             assert([proxy.storage isEqualToString:shownLiteral] && !t9Sess.raw.length);
                         } else if (longDigits.length == 63) {
-                            // Typing a 64th digit flushes shownLiteral (letters, NEVER digits!) and keeps 64th digit composing!
+                            // The literal and the 64th digit still share one mark until Space.
                             tapGridKey(grid, @"key_t9_6");
-                            assert(proxy.markedRange.location == shownLiteral.length);
-                            assert([[proxy.storage substringToIndex:proxy.markedRange.location] isEqualToString:shownLiteral]);
-                            assert([t9Sess.raw isEqualToString:@"6"] && [proxy.markedSubstring isEqualToString:@"ni"]);
+                            assert(proxy.markedRange.location == 0 && !proxy.unmarkCallCount);
+                            assert([t9Sess.inlinePrefix isEqualToString:shownLiteral]);
+                            assert([t9Sess.raw isEqualToString:@"6"] &&
+                                   [proxy.markedSubstring isEqualToString:[shownLiteral stringByAppendingString:@"ni"]]);
                             tapGridKey(grid, @"key_space");
                             assert([proxy.storage isEqualToString:[shownLiteral stringByAppendingString:@"你"]] &&
                                    proxy.markedRange.location == NSNotFound);
@@ -3357,7 +2900,7 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                     }
                 }
                 // Also verify normal 63-digit -> 64th-digit continued typing when Chinese candidates ARE present:
-                // commits leading Chinese candidate (never raw digits!) and continues composing remainder!
+                // keeps the Chinese prefix and remaining preedit in one mark.
                 [proxy reset];
                 typeT9(digits63);
                 assert([t9Sess selectT9Syllable:@"mi"]);
@@ -3365,8 +2908,9 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                 NSString *leadingChinese = t9Sess.items.firstObject.text;
                 assert([leadingChinese hasPrefix:@"米"]);
                 tapGridKey(grid, @"key_t9_6"); // 64th digit!
-                assert(proxy.markedRange.location == leadingChinese.length);
-                assert([[proxy.storage substringToIndex:proxy.markedRange.location] isEqualToString:leadingChinese]);
+                assert(proxy.markedRange.location == 0 && !proxy.unmarkCallCount);
+                assert([t9Sess.inlinePrefix isEqualToString:leadingChinese]);
+                assert([proxy.markedSubstring isEqualToString:[leadingChinese stringByAppendingString:t9Sess.preedit]]);
                 assert([proxy.storage rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].location == NSNotFound);
                 assert(t9Sess.raw.length > 0);
                 [t9Sess clear];
@@ -3458,19 +3002,71 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                 assert(fabs(CGRectGetWidth(homeCol.frame) - 640.0) <= 1.0);
                 assert(fabs(CGRectGetMidX(homeCol.frame) - 417.0) <= 1.0);
 
-                // 2. iPad Full-Width 26-Key Portrait (834x312) & Landscape (1366x356)
+                // 2. iPad Floating (320x254), Full-Width Portrait (834x312) & Landscape (1366x356),
+                // plus automatic `_heightConstraint.constant` calculation via `viewWillAppear:` / `viewDidLayoutSubviews`
                 CGRect savedHostFrame = hostWindow.frame;
                 CGRect savedVcFrame = vc.view.frame;
+                NSLayoutConstraint *heightCon = [vc valueForKey:@"_heightConstraint"];
+                assert(heightCon != nil);
 
-                hostWindow.frame = CGRectMake(0, 0, 834.0, 312.0);
-                vc.view.frame = CGRectMake(0, 0, 834.0, 312.0);
+                vc.testingInterfaceIdiom = @(UIUserInterfaceIdiomPad);
+                // iPad 320pt Floating Keyboard
+                hostWindow.frame = CGRectMake(0, 0, 320.0, 254.0);
+                vc.view.frame = CGRectMake(0, 0, 320.0, 254.0);
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                [proxy reset];
+                typeWord(@"nihao");
+                {
+                    UIGraphicsImageRendererFormat *cfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    cfmt.scale = 3.0;
+                    cfmt.opaque = YES;
+                    UIGraphicsImageRenderer *cr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:cfmt];
+                    UIImage *cimg = [cr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(cimg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-ipad-floating-26.png"] atomically:YES]);
+                }
+                tapGridKey(grid, @"key_space");
+                assert([proxy.storage isEqualToString:@"你好"]);
+
+                // iPad Portrait (834 x 1194 screen -> _heightConstraint automatically updates to 312.0!)
+                hostWindow.frame = CGRectMake(0, 0, 834.0, 1194.0);
+                vc.view.frame = CGRectMake(0, 0, 834.0, 260.0);
+                [vc viewDidLayoutSubviews];
+                assert(fabs(heightCon.constant - 312.0) <= 0.5);
+                vc.view.frame = CGRectMake(0, 1194.0 - heightCon.constant, 834.0, heightCon.constant);
                 [vc.view setNeedsLayout];
                 [vc.view layoutIfNeeded];
                 assert(fabs(CGRectGetHeight(container.bounds) - 312.0) <= 1.0);
                 assert(fabs(CGRectGetHeight(bar.frame) - 54.0) <= 1.0);
 
-                hostWindow.frame = CGRectMake(0, 0, 1366.0, 356.0);
-                vc.view.frame = CGRectMake(0, 0, 1366.0, 356.0);
+                CGFloat previousHeight = 0;
+                for (NSNumber *width in @[@599, @600, @979, @980, @1032, @1376]) {
+                    CGFloat w = width.doubleValue;
+                    vc.view.frame = CGRectMake(0, 0, w, heightCon.constant);
+                    [vc viewDidLayoutSubviews];
+                    if (w == 600 || w == 980) assert(fabs(previousHeight - heightCon.constant) <= 1.0);
+                    previousHeight = heightCon.constant;
+                    vc.view.frame = CGRectMake(0, 0, w, heightCon.constant);
+                    [vc.view setNeedsLayout];
+                    [vc.view layoutIfNeeded];
+                    CGRect q = keyFrameInGrid(grid, @"key_q");
+                    CGRect p = keyFrameInGrid(grid, @"key_p");
+                    assert(q.size.width <= 92 && fabs(CGRectGetMinX(q) + CGRectGetMaxX(p) - w) < 1);
+                    if (w == 1376) {
+                        assert(q.size.width >= 84 && q.size.height == 64);
+                        assert([grid keyIndexAtPoint:CGPointMake(50, CGRectGetMidY(q))] == NSNotFound);
+                        assert([grid keyIndexAtPoint:CGPointMake(w - 50, CGRectGetMidY(q))] == NSNotFound);
+                    }
+                }
+
+                // iPad Landscape (1366 x 1024 screen -> _heightConstraint automatically updates to 356.0!)
+                hostWindow.frame = CGRectMake(0, 0, 1366.0, 1024.0);
+                vc.view.frame = CGRectMake(0, 0, 1366.0, 312.0);
+                [vc viewDidLayoutSubviews];
+                assert(fabs(heightCon.constant - 356.0) <= 0.5);
+                vc.view.frame = CGRectMake(0, 1024.0 - heightCon.constant, 1366.0, heightCon.constant);
                 [vc.view setNeedsLayout];
                 [vc.view layoutIfNeeded];
                 assert(fabs(CGRectGetHeight(container.bounds) - 356.0) <= 1.0);
@@ -3485,6 +3081,16 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                 assert(!exp.hidden);
                 UIView *expSidebar = [exp valueForKey:@"_sidebar"];
                 assert(expSidebar && CGRectGetWidth(expSidebar.frame) <= 98.0);
+                {
+                    UIGraphicsImageRendererFormat *efmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    efmt.scale = 2.0;
+                    efmt.opaque = YES;
+                    UIGraphicsImageRenderer *er = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:efmt];
+                    UIImage *eimg = [er imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(eimg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-ipad-expanded.png"] atomically:YES]);
+                }
                 tapUIButton(bar, @"cand_expand");
                 assert(exp.hidden);
                 {
@@ -3550,22 +3156,28 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                 tapGridKey(grid, @"key_space");
                 assert([proxy.storage isEqualToString:@"你好世界"]);
 
-                // 5. iPad External Hardware Keyboard: composes 26-key Pinyin even while software layout is 9-Key,
-                // supports Space commit, Digit 1..9 pick, Escape clear, Return raw commit, Chinese punctuation, and restores T9!
+                // 5. iPad External Hardware Keyboard via full `pressesBegan:withEvent:` / `pressesEnded:withEvent:` responder pipeline:
+                // - Composes 26-key Pinyin even while saved software layout is 9-Key AND synchronizes on-screen `_keyGrid.t9Layout`
+                //   to 26-Key during hardware composition so on-screen `2 ABC` NEVER exists or misfires candidate #2!
+                // - Verifies touch digit `'2'` (from 123 page) auto-commits top candidate + `"2"` (NEVER candidate #2),
+                //   while physical hardware key `'2'` explicitly selects candidate #2!
+                // - Verifies bare `Shift` press+release toggles Chinese <-> English, and `Cmd+C` commits raw preedit & passes through!
                 [proxy reset];
+                Session *hwSess = [vc valueForKey:@"_session"];
+                assert(QPSharedConfig.keyboardLayoutMode == QPKeyboardLayout9Key && grid.t9Layout == YES);
                 NSString *hwSeq = @"nihaoshijie";
                 for (NSUInteger i = 0; i < hwSeq.length; ++i) {
                     NSString *ch = [hwSeq substringWithRange:NSMakeRange(i, 1)];
-                    BOOL handled = [vc handleHardwareKeyInput:ch modifierFlags:0 keyCode:(UIKeyboardHIDUsage)0];
-                    assert(handled);
+                    sendHardwarePress(vc, ch, 0, (UIKeyboardHIDUsage)(UIKeyboardHIDUsageKeyboardA + ([ch characterAtIndex:0] - 'a')));
                 }
                 pumpRunLoop(0.05);
                 assert([proxy.markedSubstring isEqualToString:@"ni hao shi jie"]);
-                assert([vc handleHardwareKeyInput:@" " modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardSpacebar]);
+                // Screen layout MUST synchronize with 26-Key while hardware Pinyin composition is active!
+                assert(hwSess.t9Mode == NO && grid.t9Layout == NO && findByID(grid, @"key_t9_2") == nil);
+                sendHardwarePress(vc, @" ", 0, UIKeyboardHIDUsageKeyboardSpacebar);
                 assert([proxy.storage isEqualToString:@"你好世界"] && proxy.markedRange.location == NSNotFound);
-                // Software T9 immediately works right after hardware commit!
-                Session *hwSess = [vc valueForKey:@"_session"];
-                assert(hwSess.t9Mode == YES);
+                // Software T9 immediately restores right after hardware commit!
+                assert(hwSess.t9Mode == YES && grid.t9Layout == YES);
                 for (NSUInteger i = 0; i < 5; ++i) {
                     NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
                     tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
@@ -3574,34 +3186,67 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                 tapGridKey(grid, @"key_space");
                 assert([proxy.storage isEqualToString:@"你好世界你好"]);
 
-                // Digit '2' selects 2nd candidate; Escape clears composition; Return commits raw ASCII; ',' -> '，'
+                // Priority #2 Audit Case: Saved layout is 9-Key, type `shi` on hardware keyboard (no Space!),
+                // verify screen switched to 26-Key (no `2 ABC`), touch `123` -> `2` commits top candidate + literal `"2"` (NOT 2nd candidate!),
+                // whereas hardware `2` explicitly commits 2nd candidate!
                 [proxy reset];
-                for (NSUInteger i = 0; i < 3; ++i) {
-                    [vc handleHardwareKeyInput:[@"shi" substringWithRange:NSMakeRange(i, 1)]
-                                 modifierFlags:0
-                                       keyCode:(UIKeyboardHIDUsage)0];
-                }
+                sendHardwarePress(vc, @"s", 0, UIKeyboardHIDUsageKeyboardS);
+                sendHardwarePress(vc, @"h", 0, UIKeyboardHIDUsageKeyboardH);
+                sendHardwarePress(vc, @"i", 0, UIKeyboardHIDUsageKeyboardI);
+                pumpRunLoop(0.04);
+                assert(!grid.t9Layout && findByID(grid, @"key_t9_2") == nil);
+                NSString *topShi = [(UIButton *)findByID(bar, @"cand_0") titleForState:UIControlStateNormal];
+                NSString *secondShi = [(UIButton *)findByID(bar, @"cand_1") titleForState:UIControlStateNormal];
+                assert(topShi.length > 0 && secondShi.length > 0 && ![topShi isEqualToString:secondShi]);
+                tapGridKey(grid, @"key_page_123");
+                tapGridKey(grid, @"key_2"); // touch digit '2' -> commits topShi + "2", NEVER secondShi!
+                assert([proxy.storage isEqualToString:[topShi stringByAppendingString:@"2"]]);
+                tapGridKey(grid, @"key_page_拼音");
+                assert(grid.t9Layout == YES);
+
+                // Now physical hardware key '2' while composing `shi` -> explicitly commits 2nd candidate!
+                [proxy reset];
+                sendHardwarePress(vc, @"s", 0, UIKeyboardHIDUsageKeyboardS);
+                sendHardwarePress(vc, @"h", 0, UIKeyboardHIDUsageKeyboardH);
+                sendHardwarePress(vc, @"i", 0, UIKeyboardHIDUsageKeyboardI);
+                pumpRunLoop(0.04);
                 NSString *secondCand = [(UIButton *)findByID(bar, @"cand_1") titleForState:UIControlStateNormal];
                 assert(secondCand.length > 0);
-                assert([vc handleHardwareKeyInput:@"2" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboard2]);
-                assert([proxy.storage isEqualToString:secondCand]);
+                sendHardwarePress(vc, @"2", 0, UIKeyboardHIDUsageKeyboard2);
+                assert([proxy.storage isEqualToString:secondCand] && grid.t9Layout == YES);
 
-                [vc handleHardwareKeyInput:@"n" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardN];
-                [vc handleHardwareKeyInput:@"i" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardI];
-                assert(proxy.markedRange.location != NSNotFound);
-                assert([vc handleHardwareKeyInput:@"" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardEscape]);
-                assert(proxy.markedRange.location == NSNotFound && [proxy.storage isEqualToString:secondCand]);
+                // Escape clears composition & restores T9; Return commits raw ASCII; ',' -> '，'
+                sendHardwarePress(vc, @"n", 0, UIKeyboardHIDUsageKeyboardN);
+                sendHardwarePress(vc, @"i", 0, UIKeyboardHIDUsageKeyboardI);
+                assert(proxy.markedRange.location != NSNotFound && !grid.t9Layout);
+                sendHardwarePress(vc, @"", 0, UIKeyboardHIDUsageKeyboardEscape);
+                assert(proxy.markedRange.location == NSNotFound && [proxy.storage isEqualToString:secondCand] && grid.t9Layout);
 
-                [vc handleHardwareKeyInput:@"o" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardO];
-                [vc handleHardwareKeyInput:@"k" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardK];
-                assert([vc handleHardwareKeyInput:@"\r" modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardReturnOrEnter]);
-                assert([vc handleHardwareKeyInput:@"," modifierFlags:0 keyCode:UIKeyboardHIDUsageKeyboardComma]);
+                sendHardwarePress(vc, @"o", 0, UIKeyboardHIDUsageKeyboardO);
+                sendHardwarePress(vc, @"k", 0, UIKeyboardHIDUsageKeyboardK);
+                sendHardwarePress(vc, @"\r", 0, UIKeyboardHIDUsageKeyboardReturnOrEnter);
+                sendHardwarePress(vc, @",", 0, UIKeyboardHIDUsageKeyboardComma);
                 assert([proxy.storage isEqualToString:[secondCand stringByAppendingString:@"ok，"]]);
+
+                // Bare Shift tap toggles Chinese -> English -> Chinese; Cmd+C commits raw preedit & passes through
+                assert(!grid.englishMode);
+                sendHardwarePress(vc, @"", UIKeyModifierShift, UIKeyboardHIDUsageKeyboardLeftShift);
+                assert(grid.englishMode);
+                sendHardwarePress(vc, @"", UIKeyModifierShift, UIKeyboardHIDUsageKeyboardLeftShift);
+                assert(!grid.englishMode && grid.t9Layout);
+
+                [proxy reset];
+                sendHardwarePress(vc, @"a", 0, UIKeyboardHIDUsageKeyboardA);
+                sendHardwarePress(vc, @"b", 0, UIKeyboardHIDUsageKeyboardB);
+                assert([proxy.markedSubstring isEqualToString:@"ab"]);
+                sendHardwarePress(vc, @"c", UIKeyModifierCommand, UIKeyboardHIDUsageKeyboardC);
+                assert([proxy.storage isEqualToString:@"ab"] && proxy.markedRange.location == NSNotFound && grid.t9Layout);
 
                 // Switch back to 26-key & restore window bounds
                 tapUIButton(bar, @"cand_layout");
                 pumpRunLoop(0.02);
                 assert(!grid.t9Layout);
+                vc.testingInterfaceIdiom = nil;
                 hostWindow.frame = savedHostFrame;
                 vc.view.frame = savedVcFrame;
                 [vc.view setNeedsLayout];
@@ -3611,7 +3256,7 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
             printf("20. iPad full-width 26-key/T9, centered 640pt host column, uncropped theme picker & hardware keyboard verified OK\n");
         }
 
-        // TEST 21: iPhone Duo (iPhone19,4) Foldable Suite — Folded Cover (466x678 & 678x466),
+        // TEST 21: Phone Foldable Suite — Folded Cover (466x678 & 678x466),
         // Unfolded Inner Landscape (951x669) Split-Crease 5|5 26-Key + Dual Spacebars + UIViewReservedRegion Crease Clearance,
         // One-Hand Right/Left Docked T9 ('key_t9_dock'), Split Theme Picker, and Unfolded Inner Portrait (669x951)!
         {
@@ -3619,36 +3264,130 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                 CGRect savedHostFrame = hostWindow.frame;
                 CGRect savedVcFrame = vc.view.frame;
 
-                // 1. Folded Cover Portrait (466 x 678pt -> 256pt keyboard height, barH = 50pt)
+                vc.testingInterfaceIdiom = @(UIUserInterfaceIdiomPhone);
+                // 1. Folded Cover Portrait (466 x 678pt -> _heightConstraint automatically updates to 256pt, barH = 50pt)
+                NSLayoutConstraint *heightCon = [vc valueForKey:@"_heightConstraint"];
                 hostWindow.frame = CGRectMake(0, 0, 466.0, 678.0);
-                vc.view.frame = CGRectMake(0, 678.0 - 256.0, 466.0, 256.0);
+                vc.view.frame = CGRectMake(0, 0, 466.0, 276.0);
+                [vc viewDidLayoutSubviews];
+                assert(fabs(heightCon.constant - 256.0) <= 0.5);
+                vc.view.frame = CGRectMake(0, 678.0 - heightCon.constant, 466.0, heightCon.constant);
                 [vc.view setNeedsLayout];
                 [vc.view layoutIfNeeded];
                 assert(fabs(CGRectGetHeight(container.bounds) - 256.0) <= 1.0);
                 assert(fabs(CGRectGetHeight(bar.frame) - 50.0) <= 1.0);
                 [proxy reset];
                 typeWord(@"nihao");
+                {
+                    UIGraphicsImageRendererFormat *cfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    cfmt.scale = 3.0;
+                    cfmt.opaque = YES;
+                    UIGraphicsImageRenderer *cr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:cfmt];
+                    UIImage *cimg = [cr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                        [container.layer renderInContext:rctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(cimg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-foldable-cover-26.png"] atomically:YES]);
+                }
                 tapGridKey(grid, @"key_space");
                 assert([proxy.storage isEqualToString:@"你好"]);
 
-                // 2. Folded Cover Landscape (678 x 466pt -> 204pt compact keyboard height)
+                // 2. Folded Cover Landscape (678 x 466pt -> _heightConstraint automatically updates to 204pt)
                 hostWindow.frame = CGRectMake(0, 0, 678.0, 466.0);
-                vc.view.frame = CGRectMake(0, 466.0 - 204.0, 678.0, 204.0);
+                vc.view.frame = CGRectMake(0, 0, 678.0, 256.0);
+                [vc viewDidLayoutSubviews];
+                assert(fabs(heightCon.constant - 204.0) <= 0.5);
+                vc.view.frame = CGRectMake(0, 466.0 - heightCon.constant, 678.0, heightCon.constant);
                 [vc.view setNeedsLayout];
                 [vc.view layoutIfNeeded];
                 assert(fabs(CGRectGetHeight(container.bounds) - 204.0) <= 1.0);
 
-                // 3. Unfolded Inner Portrait (669 x 951pt -> 286pt mid-tablet keyboard height below horizontal crease)
+                // 3. Unfolded Inner Portrait (669 x 951pt -> _heightConstraint automatically updates to 286pt)
+                // + Audit Check: Horizontal fold region (0, 460, 669, 30) in QPThemeGalleryViewController MUST NOT produce negative card widths!
                 hostWindow.frame = CGRectMake(0, 0, 669.0, 951.0);
-                vc.view.frame = CGRectMake(0, 951.0 - 286.0, 669.0, 286.0);
+                vc.view.frame = CGRectMake(0, 0, 669.0, 260.0);
+                [vc viewDidLayoutSubviews];
+                assert(fabs(heightCon.constant - 286.0) <= 0.5);
+                vc.view.frame = CGRectMake(0, 951.0 - heightCon.constant, 669.0, heightCon.constant);
                 [vc.view setNeedsLayout];
                 [vc.view layoutIfNeeded];
                 assert(fabs(CGRectGetHeight(container.bounds) - 286.0) <= 1.0);
+                {
+                    QPThemeGalleryViewController *gallery = [[QPThemeGalleryViewController alloc]
+                        initWithPreviewProvider:^UIImage *(NSString *ident, BOOL dark) {
+                            (void)ident; (void)dark;
+                            return [UIImage new];
+                        }];
+                    gallery.view.frame = CGRectMake(0, 0, 669.0, 951.0);
+                    // Horizontal fold spanning full 669pt width: cardW must remain positive (> 180pt) and all 7 cards selectable!
+                    [gallery setValue:[NSValue valueWithCGRect:CGRectMake(0.0, 460.0, 669.0, 30.0)]
+                               forKey:@"_simulatedFoldRegion"];
+                    [gallery.view setNeedsLayout];
+                    [gallery.view layoutIfNeeded];
+                    [gallery viewDidLayoutSubviews];
+                    NSArray<UIControl *> *gCards = [gallery valueForKey:@"_cards"];
+                    assert(gCards.count == 7);
+                    for (UIControl *gc in gCards) {
+                        assert(CGRectGetWidth(gc.frame) >= 180.0 && CGRectGetHeight(gc.frame) >= 120.0);
+                    }
+                    // Now switch fold to vertical (316.5, 0, 36, 951) WITHOUT changing window width 669pt:
+                    // viewDidLayoutSubviews must detect fold change and rebuild cleanly into 2 non-straddling columns!
+                    [gallery setValue:[NSValue valueWithCGRect:CGRectMake(316.5, 0.0, 36.0, 951.0)]
+                               forKey:@"_simulatedFoldRegion"];
+                    [gallery viewDidLayoutSubviews];
+                    [gallery.view layoutIfNeeded];
+                    gCards = [gallery valueForKey:@"_cards"];
+                    assert(gCards.count == 7);
+                    assert(CGRectGetMaxX(gCards[0].frame) <= 316.5 && CGRectGetMinX(gCards[1].frame) >= 352.5);
+                }
 
-                // 4. Unfolded Inner Landscape (951 x 669pt -> 266pt keyboard height, Split-Crease 5|5 26-Key + Dual Spacebars)
+                auto captureKeyboard = ^(NSString *name) {
+                    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+                    fmt.scale = 2.0;
+                    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:fmt];
+                    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                        // This test renders the extension alone. Stand in for the system backdrop.
+                        [UIColor.secondarySystemBackgroundColor setFill];
+                        UIRectFill(container.bounds);
+                        [container.layer renderInContext:ctx.CGContext];
+                    }];
+                    assert([UIImagePNGRepresentation(image) writeToFile:[outDir stringByAppendingPathComponent:name] atomically:YES]);
+                };
+
+                // Inset host widths without a reserved region use the same thumb spacing.
+                hostWindow.frame = CGRectMake(0, 0, 951, 669);
+                for (NSNumber *width in @[@799, @800, @801, @802, @951]) {
+                    CGFloat w = width.doubleValue;
+                    vc.view.frame = CGRectMake(0, 0, w, 266);
+                    [vc.view setNeedsLayout];
+                    [vc.view layoutIfNeeded];
+                    assert(heightCon.constant == 266);
+                    CGRect t = keyFrameInGrid(grid, @"key_t");
+                    CGRect y = keyFrameInGrid(grid, @"key_y");
+                    assert(fabs(CGRectGetMinX(y) - CGRectGetMaxX(t) - (w - 616)) <= 1);
+                    assert([grid keyIndexAtPoint:CGPointMake(350, CGRectGetMidY(t))] == NSNotFound);
+                    for (char ch = 'a'; ch <= 'z'; ++ch) {
+                        CGRect r = keyFrameInGrid(grid, [NSString stringWithFormat:@"key_%c", ch]);
+                        assert(fabs(r.size.width - 54) < 0.5 && r.size.height == 45);
+                        assert([grid keyIndexAtPoint:CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r))] != NSNotFound);
+                    }
+                    if (w == 801) {
+                        captureKeyboard(@"ios-foldable-801.png");
+                        UIButton *theme = (UIButton *)findByID(bar, @"cand_theme");
+                        CGPoint top = CGPointMake(CGRectGetMidX([theme convertRect:theme.bounds toView:bar]), 2);
+                        assert([bar hitTest:top withEvent:nil] == theme);
+                    }
+                }
+
+                // 4. Unfolded Inner Landscape (951 x 669pt -> _heightConstraint automatically updates to 266pt,
+                // Split-Crease 5|5 26-Key + Dual Spacebars + Candidate Bar & Expanded Drawer Crease Clearance + Toast Non-Overlap)
                 hostWindow.frame = CGRectMake(0, 0, 951.0, 669.0);
-                vc.view.frame = CGRectMake(0, 669.0 - 266.0, 951.0, 266.0);
-                grid.simulatedFoldRegion = CGRectMake(457.5, 0.0, 36.0, 216.0);
+                vc.view.frame = CGRectMake(0, 0, 951.0, 286.0);
+                [vc viewDidLayoutSubviews];
+                assert(fabs(heightCon.constant - 266.0) <= 0.5);
+                vc.view.frame = CGRectMake(0, 669.0 - heightCon.constant, 951.0, heightCon.constant);
+                [vc.view setNeedsLayout];
+                [vc.view layoutIfNeeded];
+                [vc setSimulatedFoldRegionInKeyboard:CGRectMake(457.5, 0.0, 36.0, 266.0)];
                 [vc.view setNeedsLayout];
                 [vc.view layoutIfNeeded];
                 assert(fabs(CGRectGetHeight(container.bounds) - 266.0) <= 1.0);
@@ -3671,32 +3410,119 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                 // Touch directly on the central fold crease returns NSNotFound (zero accidental key triggers!)
                 assert([grid keyIndexAtPoint:CGPointMake(475.5, CGRectGetMidY(tRect))] == NSNotFound);
 
-                // Verify full sentence typing across Left & Right split clusters AND both Left & Right thumb Spacebars!
+                // Verify full sentence typing across Left & Right split clusters, toast auto-dismissal on first key,
+                // Candidate Bar & Expanded Drawer zero-crease-overlap, AND both Left & Right thumb Spacebars!
+                tapUIButton(bar, @"cand_layout"); // switch to T9 -> shows toast below candidate bar
+                UIView *idleToast = [vc valueForKey:@"_actionToast"];
+                assert(idleToast && CGRectGetMinY(idleToast.frame) >= CGRectGetMaxY(bar.frame));
+                tapUIButton(bar, @"cand_layout"); // switch back to 26-key
                 [proxy reset];
                 typeWord(@"nihao");
+                // Toast MUST be dismissed immediately upon typing so it NEVER covers candidates!
+                assert([vc valueForKey:@"_actionToast"] == nil);
                 tapGridKey(grid, @"key_space"); // left thumb spacebar
                 typeWord(@"shijie");
-                {
-                    UIGraphicsImageRendererFormat *dfmt = [UIGraphicsImageRendererFormat defaultFormat];
-                    dfmt.scale = 3.0;
-                    dfmt.opaque = YES;
-                    UIGraphicsImageRenderer *dr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:dfmt];
-                    UIImage *dimg = [dr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
-                        [container.layer renderInContext:rctx.CGContext];
-                    }];
-                    assert([UIImagePNGRepresentation(dimg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-duo-split-26.png"] atomically:YES]);
+                assert([vc valueForKey:@"_actionToast"] == nil);
+
+                // Verify NO visible candidate button in QPCandidateBarView straddles [457.5 .. 493.5] in container space!
+                for (NSUInteger ci = 0; ci < 16; ++ci) {
+                    UIButton *cb = (UIButton *)findByID(bar, [NSString stringWithFormat:@"cand_%lu", (unsigned long)ci]);
+                    if (!cb || cb.hidden) continue;
+                    CGRect inCont = [cb convertRect:cb.bounds toView:container];
+                    assert(CGRectGetMaxX(inCont) <= 457.5 || CGRectGetMinX(inCont) >= 493.5);
                 }
+                UIScrollView *candidateScroll = [bar valueForKey:@"_scrollView"];
+                for (NSNumber *offset in @[@-15, @27, @68, @135, @0]) {
+                    candidateScroll.contentOffset = CGPointMake(offset.doubleValue, 0);
+                    for (UIButton *button in [bar valueForKey:@"_candidateButtonPool"]) {
+                        if (button.hidden) continue;
+                        CGRect r = [button convertRect:button.bounds toView:container];
+                        assert(CGRectGetMaxX(r) <= 457.5 || CGRectGetMinX(r) >= 493.5);
+                    }
+                }
+                // Verify Expanded Drawer ALSO keeps every candidate cell clear of [457.5 .. 493.5]!
+                tapUIButton(bar, @"cand_expand");
+                assert(!exp.hidden);
+                for (NSUInteger ei = 0; ei < 20; ++ei) {
+                    UIButton *eb = (UIButton *)findByID(exp, [NSString stringWithFormat:@"exp_cand_%lu", (unsigned long)ei]);
+                    if (!eb || eb.hidden) continue;
+                    CGRect inCont = [eb convertRect:eb.bounds toView:container];
+                    assert(CGRectGetMaxX(inCont) <= 457.5 || CGRectGetMinX(inCont) >= 493.5);
+                }
+                captureKeyboard(@"ios-foldable-expanded.png");
+                tapUIButton(bar, @"cand_expand");
+                assert(exp.hidden);
+                captureKeyboard(@"ios-foldable-split-26.png");
                 tapGridKey(grid, @"key_space_right"); // right thumb spacebar!
                 assert([proxy.storage isEqualToString:@"你好世界"]);
 
-                // Verify Duo Theme Picker splits 2x2 Left | fold gutter | 2x2 Right without crossing center crease!
+                // Priority #1 Audit Case: Hold Return (last index 32 in Split 26-Key), Right Spacebar, and Backspace,
+                // then fold device to compact 466x256 1-Spacebar layout (shrinking _keys from 33 -> 32) BEFORE lifting finger,
+                // then slide (`touchesMoved:`) and release (`touchesEnded:`):
+                // MUST NOT crash out-of-bounds, submit newline, toggle language, or continue repeating Backspace!
+                {
+                    auto verifyHeldTouchAcrossFold = ^(NSString *keyID, NSString *initialText, NSString *expectedAfterDown) {
+                        hostWindow.frame = CGRectMake(0, 0, 951.0, 669.0);
+                        vc.view.frame = CGRectMake(0, 669.0 - 266.0, 951.0, 266.0);
+                        [vc setSimulatedFoldRegionInKeyboard:CGRectMake(457.5, 0.0, 36.0, 266.0)];
+                        [vc.view setNeedsLayout];
+                        [vc.view layoutIfNeeded];
+                        [proxy reset];
+                        if (initialText.length) [proxy insertText:initialText];
+
+                        CGRect kf = keyFrameInGrid(grid, keyID);
+                        assert(!CGRectIsEmpty(kf));
+                        FakeTouch *ht = [FakeTouch new];
+                        ht->_targetView = grid;
+                        ht->_pt = CGPointMake(CGRectGetMidX(kf), CGRectGetMidY(kf));
+                        NSSet *hset = [NSSet setWithObject:ht];
+                        ht->_customPhase = UITouchPhaseBegan;
+                        [grid touchesBegan:hset withEvent:nil];
+                        assert([proxy.storage isEqualToString:expectedAfterDown]);
+
+                        // Fold device to 466x256 Cover screen WITHOUT touchesCancelled:!
+                        [vc setSimulatedFoldRegionInKeyboard:CGRectZero];
+                        hostWindow.frame = CGRectMake(0, 0, 466.0, 678.0);
+                        vc.view.frame = CGRectMake(0, 678.0 - 256.0, 466.0, 256.0);
+                        [vc.view setNeedsLayout];
+                        [vc.view layoutIfNeeded];
+
+                        // Wait past 0.40s (would fire hold/repeat timers if not cancelled!), move finger, and lift!
+                        pumpRunLoop(0.42);
+                        ht->_pt = CGPointMake(220.0, 120.0);
+                        ht->_customPhase = UITouchPhaseMoved;
+                        [grid touchesMoved:hset withEvent:nil];
+                        ht->_customPhase = UITouchPhaseEnded;
+                        [grid touchesEnded:hset withEvent:nil];
+                        assert([proxy.storage isEqualToString:expectedAfterDown]);
+                        assert(!grid.englishMode);
+                    };
+
+                    verifyHeldTouchAcrossFold(@"key_return", @"测试", @"测试");
+                    verifyHeldTouchAcrossFold(@"key_space_right", @"测试", @"测试");
+                    verifyHeldTouchAcrossFold(@"key_backspace", @"测试文字", @"测试文"); // 1 delete on down, 0 repeat after fold!
+
+                    // Restore Unfolded Landscape 951x266 with 36pt fold region for remaining Foldable checks
+                    hostWindow.frame = CGRectMake(0, 0, 951.0, 669.0);
+                    vc.view.frame = CGRectMake(0, 669.0 - 266.0, 951.0, 266.0);
+                    [vc setSimulatedFoldRegionInKeyboard:CGRectMake(457.5, 0.0, 36.0, 266.0)];
+                    [vc.view setNeedsLayout];
+                    [vc.view layoutIfNeeded];
+                }
+
+                // Verify Foldable Theme Picker splits 2x2 Left | fold gutter | 2x2 Right without crossing center crease!
                 tapUIButton(bar, @"cand_theme");
-                UIView *duoPicker = findByID(container, @"kbd_theme_picker");
-                assert(duoPicker && !duoPicker.hidden);
-                UIView *col1Card = findByID(duoPicker, @"in_kbd_theme_Typewriter"); // col 1 (index 1)
-                UIView *col2Card = findByID(duoPicker, @"in_kbd_theme_Mechanical"); // col 2 (index 2)
+                UIView *foldablePicker = findByID(container, @"kbd_theme_picker");
+                assert(foldablePicker && !foldablePicker.hidden);
+                UIView *col1Card = findByID(foldablePicker, @"in_kbd_theme_Typewriter"); // col 1 (index 1)
+                UIView *col2Card = findByID(foldablePicker, @"in_kbd_theme_Mechanical"); // col 2 (index 2)
                 assert(col1Card && col2Card);
                 assert(CGRectGetMaxX(col1Card.frame) < 475.5 && CGRectGetMinX(col2Card.frame) > 475.5);
+                [vc setSimulatedFoldRegionInKeyboard:CGRectMake(360, 0, 36, 266)];
+                assert(CGRectGetMaxX(col1Card.frame) <= 360 && CGRectGetMinX(col2Card.frame) >= 396);
+                assert(CGRectGetMidX(col2Card.frame) < 475.5);
+                [vc setSimulatedFoldRegionInKeyboard:CGRectMake(457.5, 0, 36, 266)];
+                captureKeyboard(@"ios-foldable-theme-picker.png");
                 tapUIButton(bar, @"cand_theme");
 
                 // 5. Unfolded Inner Landscape T9 One-Hand Thumb Dock (Right dock -> flip to Left dock -> flip back)
@@ -3706,47 +3532,487 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
                 assert(grid.t9Layout == YES);
                 UIButton *dockBtn = (UIButton *)findByID(grid, @"key_t9_dock");
                 assert(dockBtn && !dockBtn.hidden);
-                // Right-hand dock: entire T9 pad sits cleanly to the right of the fold crease (x > 493.5)!
+                // Right-hand dock: entire T9 pad sits cleanly to the right of the fold crease (x > 493.5),
+                // AND touching fold center (475.5) or either inner fold edge (457.5, 490.0, 493.5) across ALL 4 rows outputs nothing!
                 CGRect rDockApos = keyFrameInGrid(grid, @"key_page_123");
                 assert(CGRectGetMinX(rDockApos) >= 493.5);
-                {
-                    UIGraphicsImageRendererFormat *tfmt = [UIGraphicsImageRendererFormat defaultFormat];
-                    tfmt.scale = 3.0;
-                    tfmt.opaque = YES;
-                    UIGraphicsImageRenderer *tr = [[UIGraphicsImageRenderer alloc] initWithSize:container.bounds.size format:tfmt];
-                    UIImage *timg = [tr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
-                        [container.layer renderInContext:rctx.CGContext];
-                    }];
-                    assert([UIImagePNGRepresentation(timg) writeToFile:[outDir stringByAppendingPathComponent:@"ios-duo-docked-t9.png"] atomically:YES]);
+                [proxy reset];
+                for (NSUInteger row = 0; row < 4; ++row) {
+                    CGFloat ry = 22.0 + row * 52.0;
+                    for (NSNumber *fx in @[@457.5, @475.5, @490.0, @493.5]) {
+                        assert([grid keyIndexAtPoint:CGPointMake(fx.doubleValue, ry)] == NSNotFound);
+                        tapGridPoint(grid, CGPointMake(fx.doubleValue, ry));
+                    }
                 }
+                assert(proxy.storage.length == 0 &&
+                       [[vc valueForKeyPath:@"_session.raw.length"] unsignedIntegerValue] == 0);
+                [vc dismissActionToast];
+                captureKeyboard(@"ios-foldable-docked-t9.png");
 
-                // Flip to Left-hand dock via 1-tap 'key_t9_dock' button: entire T9 pad moves to left half (maxX <= 457.5)!
+                // Flip to Left-hand dock via 1-tap 'key_t9_dock' button: entire T9 pad moves to left half (maxX <= 457.5),
+                // AND touching fold center or inner edges across ALL 4 rows STILL outputs nothing!
                 fireControlEvent(dockBtn, UIControlEventTouchUpInside);
                 pumpRunLoop(0.02);
                 assert(QPSharedConfig.t9DockLeft == YES);
                 CGRect lDockDel = keyFrameInGrid(grid, @"key_backspace");
                 assert(CGRectGetMaxX(lDockDel) <= 457.5);
                 [proxy reset];
+                for (NSUInteger row = 0; row < 4; ++row) {
+                    CGFloat ry = 22.0 + row * 52.0;
+                    for (NSNumber *fx in @[@457.5, @461.0, @475.5, @493.5]) {
+                        assert([grid keyIndexAtPoint:CGPointMake(fx.doubleValue, ry)] == NSNotFound);
+                        tapGridPoint(grid, CGPointMake(fx.doubleValue, ry));
+                    }
+                }
+                assert(proxy.storage.length == 0);
                 for (NSUInteger i = 0; i < 5; ++i) {
                     NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
                     tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
                 }
+                pumpRunLoop(0.04);
+                captureKeyboard(@"ios-foldable-left-t9.png");
                 tapGridKey(grid, @"key_space");
                 assert([proxy.storage isEqualToString:@"你好"]);
 
+                // 6. Render FULL-SCREEN Browser + Live Keyboard screenshots across ALL 7 styles
+                // (默认, 复古打字机, 机械键盘, 鹅卵石, 液态玻璃, 和纸, 原木) on iPad Landscape/Portrait
+                // and Foldable phone Unfolded (Split 26-Key, Left/Right Docked T9, Expanded, Picker) & Folded Cover!
+                {
+                    NSString *previewDir = [[outDir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"ipad-foldable-previews"];
+                    [NSFileManager.defaultManager removeItemAtPath:previewDir error:nil];
+                    [NSFileManager.defaultManager createDirectoryAtPath:previewDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+                    auto captureFullBrowserScreen = ^(NSString *fileName,
+                                                      NSString *deviceSubtitle,
+                                                      NSString *committedPrefix,
+                                                      BOOL showFoldCrease,
+                                                      CGFloat renderScale) {
+                        CGSize screenSz = hostWindow.bounds.size;
+                        CGFloat kbdH = CGRectGetHeight(vc.view.frame);
+                        vc.view.frame = CGRectMake(0.0, screenSz.height - kbdH, screenSz.width, kbdH);
+                        [vc.view setNeedsLayout];
+                        [vc.view layoutIfNeeded];
+
+                        UIView *browserBg = [[UIView alloc] initWithFrame:hostWindow.bounds];
+                        browserBg.backgroundColor = [UIColor colorWithRed:0.953 green:0.949 blue:0.933 alpha:1.0];
+
+                        // 1. iOS Status Bar
+                        CGFloat statusH = (screenSz.width < 520.0) ? 44.0 : 28.0;
+                        UILabel *timeLbl = [[UILabel alloc] initWithFrame:CGRectMake(22.0, (statusH - 18.0) * 0.5, 220.0, 18.0)];
+                        timeLbl.text = (screenSz.width >= 700.0) ? @"9:41  12月29日周二" : @"9:41";
+                        timeLbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+                        timeLbl.textColor = [UIColor colorWithWhite:0.12 alpha:1.0];
+                        [browserBg addSubview:timeLbl];
+
+                        UILabel *batLbl = [[UILabel alloc] initWithFrame:CGRectMake(screenSz.width - 132.0, (statusH - 18.0) * 0.5, 110.0, 18.0)];
+                        batLbl.text = @"5G   100% 🔋";
+                        batLbl.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+                        batLbl.textColor = [UIColor colorWithWhite:0.12 alpha:1.0];
+                        batLbl.textAlignment = NSTextAlignmentRight;
+                        [browserBg addSubview:batLbl];
+
+                        // 2. Safari Navigation & URL Bar
+                        CGFloat navH = (screenSz.width < 520.0) ? 48.0 : 52.0;
+                        UIView *navBar = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, screenSz.width, statusH + navH)];
+                        navBar.backgroundColor = [UIColor colorWithRed:0.986 green:0.984 blue:0.978 alpha:1.0];
+                        [browserBg insertSubview:navBar belowSubview:timeLbl];
+
+                        UIView *navBorder = [[UIView alloc] initWithFrame:CGRectMake(0.0, statusH + navH - 0.5, screenSz.width, 0.5)];
+                        navBorder.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.12];
+                        [navBar addSubview:navBorder];
+
+                        if (screenSz.width >= 600.0) {
+                            CGFloat iconY = statusH + (navH - 20.0) * 0.5;
+                            NSArray<NSString *> *leftSyms = @[@"sidebar.left", @"chevron.left", @"chevron.right"];
+                            for (NSUInteger si = 0; si < leftSyms.count; ++si) {
+                                UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:leftSyms[si]]];
+                                iv.tintColor = [UIColor colorWithWhite:0.28 alpha:1.0];
+                                iv.contentMode = UIViewContentModeScaleAspectFit;
+                                iv.frame = CGRectMake(20.0 + si * 36.0, iconY, 20.0, 20.0);
+                                [navBar addSubview:iv];
+                            }
+                            NSArray<NSString *> *rightSyms = @[@"square.and.arrow.up", @"plus", @"square.on.square"];
+                            for (NSUInteger si = 0; si < rightSyms.count; ++si) {
+                                UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:rightSyms[si]]];
+                                iv.tintColor = [UIColor colorWithWhite:0.28 alpha:1.0];
+                                iv.contentMode = UIViewContentModeScaleAspectFit;
+                                iv.frame = CGRectMake(screenSz.width - 116.0 + si * 36.0, iconY, 20.0, 20.0);
+                                [navBar addSubview:iv];
+                            }
+                        }
+
+                        CGFloat pillW = MIN(screenSz.width - (screenSz.width >= 600.0 ? 300.0 : 32.0), 520.0);
+                        UIView *urlPill = [[UIView alloc] initWithFrame:CGRectMake((screenSz.width - pillW) * 0.5,
+                                                                                   statusH + (navH - 34.0) * 0.5,
+                                                                                   pillW, 34.0)];
+                        urlPill.backgroundColor = [UIColor colorWithRed:0.925 green:0.922 blue:0.910 alpha:1.0];
+                        urlPill.layer.cornerRadius = 11.0;
+                        [navBar addSubview:urlPill];
+
+                        UILabel *urlLbl = [[UILabel alloc] initWithFrame:CGRectInset(urlPill.bounds, 12.0, 0.0)];
+                        urlLbl.text = [NSString stringWithFormat:@"🔒  zizai.ime  ·  %@", deviceSubtitle];
+                        urlLbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+                        urlLbl.textColor = [UIColor colorWithWhite:0.16 alpha:1.0];
+                        urlLbl.textAlignment = NSTextAlignmentCenter;
+                        [urlPill addSubview:urlLbl];
+
+                        // 3. Webpage Content Card above Keyboard
+                        CGFloat bodyTop = statusH + navH;
+                        CGFloat availH = MAX(140.0, (screenSz.height - kbdH) - bodyTop);
+                        CGFloat cardW = MIN(screenSz.width - 32.0, (screenSz.width >= 1000.0 ? 820.0 : 720.0));
+                        CGFloat cardH = MIN(availH - 24.0, (availH >= 280.0 ? 250.0 : availH - 18.0));
+                        UIView *card = [[UIView alloc] initWithFrame:CGRectMake((screenSz.width - cardW) * 0.5,
+                                                                                bodyTop + round((availH - cardH) * 0.42),
+                                                                                cardW, cardH)];
+                        card.backgroundColor = UIColor.whiteColor;
+                        card.layer.cornerRadius = 18.0;
+                        card.layer.borderWidth = 0.5;
+                        card.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.07].CGColor;
+                        [browserBg addSubview:card];
+
+                        CGFloat pad = (cardH < 195.0) ? 14.0 : 22.0;
+                        UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(pad, pad, 236.0, 22.0)];
+                        badge.text = @"Safari 浏览器网页输入实测";
+                        badge.textAlignment = NSTextAlignmentCenter;
+                        badge.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
+                        badge.backgroundColor = [UIColor colorWithRed:0.761 green:0.988 blue:0.0 alpha:1.0];
+                        badge.textColor = [UIColor colorWithWhite:0.05 alpha:1.0];
+                        badge.layer.cornerRadius = 11.0;
+                        badge.clipsToBounds = YES;
+                        [card addSubview:badge];
+
+                        NSString *curThemeName = [QPKeyboardTheme displayNameForIdentifier:QPSharedConfig.themeIdentifier];
+                        NSString *layoutName = grid.t9Layout ? @"九宫格拼音" : @"26键全拼";
+                        UILabel *heading = [[UILabel alloc] initWithFrame:CGRectMake(pad, CGRectGetMaxY(badge.frame) + 8.0,
+                                                                                     cardW - pad * 2.0, 26.0)];
+                        heading.text = [NSString stringWithFormat:@"字在输入法  ·  当前样式：%@（%@）", curThemeName, layoutName];
+                        heading.font = [UIFont systemFontOfSize:(screenSz.width < 520.0 ? 16.5 : 19.5) weight:UIFontWeightBold];
+                        heading.textColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+                        [card addSubview:heading];
+
+                        // Search / Input Box showing live committed text + underlined inline Pinyin preedit!
+                        CGFloat boxY = CGRectGetMaxY(heading.frame) + ((cardH < 195.0) ? 8.0 : 14.0);
+                        CGFloat boxH = (cardH < 195.0) ? 44.0 : 50.0;
+                        UIView *inputBox = [[UIView alloc] initWithFrame:CGRectMake(pad, boxY, cardW - pad * 2.0, boxH)];
+                        inputBox.backgroundColor = [UIColor colorWithRed:0.982 green:0.980 blue:0.972 alpha:1.0];
+                        inputBox.layer.cornerRadius = 12.0;
+                        inputBox.layer.borderWidth = 2.0;
+                        inputBox.layer.borderColor = [UIColor colorWithWhite:0.12 alpha:1.0].CGColor;
+                        [card addSubview:inputBox];
+
+                        NSMutableAttributedString *liveText = [[NSMutableAttributedString alloc] init];
+                        NSString *fullStorage = proxy.storage ?: @"";
+                        NSRange mr = proxy.markedRange;
+                        NSDictionary *plainAttrs = @{
+                            NSFontAttributeName: [UIFont systemFontOfSize:(screenSz.width < 520.0 ? 16.0 : 17.5) weight:UIFontWeightRegular],
+                            NSForegroundColorAttributeName: [UIColor colorWithWhite:0.08 alpha:1.0]
+                        };
+                        if (committedPrefix.length) {
+                            [liveText appendAttributedString:[[NSAttributedString alloc] initWithString:committedPrefix attributes:plainAttrs]];
+                        }
+                        if (mr.location != NSNotFound && NSMaxRange(mr) <= fullStorage.length) {
+                            NSString *before = [fullStorage substringToIndex:mr.location];
+                            NSString *marked = [fullStorage substringWithRange:mr];
+                            if (before.length) {
+                                [liveText appendAttributedString:[[NSAttributedString alloc] initWithString:before attributes:plainAttrs]];
+                            }
+                            NSDictionary *markedAttrs = @{
+                                NSFontAttributeName: [UIFont systemFontOfSize:(screenSz.width < 520.0 ? 16.0 : 17.5) weight:UIFontWeightMedium],
+                                NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.32 blue:0.82 alpha:1.0],
+                                NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle),
+                                NSBackgroundColorAttributeName: [UIColor colorWithRed:0.12 green:0.45 blue:0.98 alpha:0.11]
+                            };
+                            [liveText appendAttributedString:[[NSAttributedString alloc] initWithString:marked attributes:markedAttrs]];
+                        } else if (fullStorage.length) {
+                            [liveText appendAttributedString:[[NSAttributedString alloc] initWithString:fullStorage attributes:plainAttrs]];
+                        }
+                        // Caret indicator
+                        [liveText appendAttributedString:[[NSAttributedString alloc] initWithString:@"|" attributes:@{
+                            NSFontAttributeName: [UIFont systemFontOfSize:(screenSz.width < 520.0 ? 17.0 : 19.0) weight:UIFontWeightLight],
+                            NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.42 blue:0.95 alpha:1.0]
+                        }]];
+
+                        UILabel *inputLbl = [[UILabel alloc] initWithFrame:CGRectInset(inputBox.bounds, 14.0, 4.0)];
+                        inputLbl.attributedText = liveText;
+                        [inputBox addSubview:inputLbl];
+
+                        if (CGRectGetMaxY(inputBox.frame) + 34.0 <= cardH) {
+                            UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(pad, CGRectGetMaxY(inputBox.frame) + 10.0,
+                                                                                      cardW - pad * 2.0, 38.0)];
+                            hint.text = @"100% 本地离线 8M 模型推理  ·  零网络权限  ·  支持 7 套拟物/极简主题与自适应多形态布局";
+                            hint.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
+                            hint.textColor = [UIColor colorWithWhite:0.44 alpha:1.0];
+                            hint.numberOfLines = 2;
+                            [card addSubview:hint];
+                        }
+
+                        // Keyboard background extension into bottom safe area + Home Indicator
+                        UIView *kbdBackdrop = [[UIView alloc] initWithFrame:vc.view.frame];
+                        kbdBackdrop.backgroundColor = UIColor.secondarySystemBackgroundColor;
+                        [browserBg addSubview:kbdBackdrop];
+
+                        [hostWindow insertSubview:browserBg belowSubview:vc.view];
+
+                        UIView *creaseGuide = nil;
+                        if (showFoldCrease) {
+                            creaseGuide = [[UIView alloc] initWithFrame:CGRectMake(457.5, 0.0, 36.0, screenSz.height)];
+                            creaseGuide.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.035];
+                            creaseGuide.userInteractionEnabled = NO;
+                            UIView *centerLine = [[UIView alloc] initWithFrame:CGRectMake(17.75, 0.0, 0.5, screenSz.height)];
+                            centerLine.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.14];
+                            [creaseGuide addSubview:centerLine];
+                            [hostWindow addSubview:creaseGuide];
+                        }
+
+                        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+                        fmt.scale = renderScale;
+                        fmt.opaque = YES;
+                        UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:screenSz format:fmt];
+                        UIImage *shot = [ren imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                            [hostWindow.layer renderInContext:rctx.CGContext];
+                        }];
+                        assert([UIImagePNGRepresentation(shot) writeToFile:[previewDir stringByAppendingPathComponent:fileName] atomically:YES]);
+
+                        [creaseGuide removeFromSuperview];
+                        [browserBg removeFromSuperview];
+                    };
+
+                    NSArray<NSDictionary *> *allThemes = @[
+                        @{@"id": @"default",     @"cn": @"默认"},
+                        @{@"id": @"Typewriter",  @"cn": @"复古打字机"},
+                        @{@"id": @"Mechanical",  @"cn": @"机械键盘"},
+                        @{@"id": @"Pebble",      @"cn": @"鹅卵石"},
+                        @{@"id": @"LiquidGlass", @"cn": @"液态玻璃"},
+                        @{@"id": @"Washi",       @"cn": @"和纸"},
+                        @{@"id": @"Timber",      @"cn": @"原木"},
+                    ];
+
+                    // (A) Foldable phone Unfolded Inner Dual-Screen (951x669) — Docked T9 across all 7 styles!
+                    UIImageView *keyboardBackground = [vc valueForKey:@"_backgroundImageView"];
+                    auto verifySplitBackground = ^{
+                        assert(!CGRectIsEmpty(grid.verticalFold));
+                        assert(keyboardBackground.superview == container);
+                        assert(CGRectEqualToRect(keyboardBackground.frame, container.bounds));
+                        assert([container.backgroundColor isEqual:grid.theme.keyboardBackground]);
+                        assert(keyboardBackground.image == grid.theme.backgroundImage);
+                        assert(keyboardBackground.hidden == !grid.theme.isTextured);
+                    };
+                    hostWindow.frame = CGRectMake(0, 0, 951.0, 669.0);
+                    vc.view.frame = CGRectMake(0, 669.0 - 266.0, 951.0, 266.0);
+                    [vc setSimulatedFoldRegionInKeyboard:CGRectMake(457.5, 0.0, 36.0, 266.0)];
+                    [vc.view setNeedsLayout];
+                    [vc.view layoutIfNeeded];
+                    for (NSUInteger idx = 0; idx < allThemes.count; ++idx) {
+                        @autoreleasepool {
+                            NSString *tid = allThemes[idx][@"id"];
+                            NSString *tcn = allThemes[idx][@"cn"];
+                            if (QPSharedConfig.t9DockLeft != (idx % 2 == 1)) {
+                                fireControlEvent(dockBtn, UIControlEventTouchUpInside);
+                            }
+                            QPSharedConfig.themeIdentifier = tid;
+                            pumpRunLoop(0.02);
+                            [vc dismissActionToast];
+                            [proxy reset];
+                            for (NSUInteger i = 0; i < 5; ++i) {
+                                NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
+                                tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                            }
+                            pumpRunLoop(0.03);
+                            NSString *sideCn = QPSharedConfig.t9DockLeft ? @"左手九宫格" : @"右手九宫格";
+                            verifySplitBackground();
+                            NSString *fn = [NSString stringWithFormat:@"1%02lu-Foldable展开浏览器-%@-%@.png",
+                                            (unsigned long)(idx + 1), sideCn, tcn];
+                            captureFullBrowserScreen(fn, @"Foldable phone 展开双屏 (951×669)", @"浏览器正在输入：", YES, 2.0);
+                            tapGridKey(grid, @"key_space");
+                            assert([proxy.storage isEqualToString:@"你好"]);
+                        }
+                    }
+
+                    // Switch back to 26-Key for Foldable Split 26-Key, Foldable Folded Cover & iPad full-screen browser shots!
+                    QPSharedConfig.t9DockLeft = NO;
+                    tapUIButton(bar, @"cand_layout");
+                    pumpRunLoop(0.02);
+                    assert(!grid.t9Layout);
+
+                    // (B) Foldable phone Unfolded Inner Dual-Screen (951x669) — Split 5|5 26-Key across all 7 styles!
+                    for (NSUInteger idx = 0; idx < allThemes.count; ++idx) {
+                        @autoreleasepool {
+                            NSString *tid = allThemes[idx][@"id"];
+                            NSString *tcn = allThemes[idx][@"cn"];
+                            QPSharedConfig.themeIdentifier = tid;
+                            pumpRunLoop(0.02);
+                            [vc dismissActionToast];
+                            [proxy reset];
+                            typeWord(@"shijie");
+                            pumpRunLoop(0.03);
+                            NSString *fn = [NSString stringWithFormat:@"0%02lu-Foldable展开浏览器-分体26键-%@.png",
+                                            (unsigned long)(idx + 1), tcn];
+                            vc.view.frame = CGRectMake(75, 403, 801, 266);
+                            [vc setSimulatedFoldRegionInKeyboard:CGRectZero];
+                            verifySplitBackground();
+                            assert(fabs(keyFrameInGrid(grid, @"key_b").size.width - 54.0) <= 0.5);
+                            captureKeyboard([NSString stringWithFormat:@"ios-foldable-801-%@.png", tid]);
+                            vc.view.frame = CGRectMake(0, 403, 951, 266);
+                            [vc setSimulatedFoldRegionInKeyboard:CGRectMake(457.5, 0, 36, 266)];
+                            captureFullBrowserScreen(fn, @"Foldable phone 展开双屏 (951×669)", @"你好，美好的", YES, 2.0);
+                            if (idx == 1) {
+                                // Also capture Expanded Candidates Drawer in Typewriter style on Foldable Unfolded!
+                                tapUIButton(bar, @"cand_expand");
+                                pumpRunLoop(0.02);
+                                captureFullBrowserScreen(@"008-Foldable展开浏览器-展开候选避折痕-复古打字机.png",
+                                                         @"Foldable phone 展开双屏 · 展开候选面板", @"你好，美好的", YES, 2.0);
+                                tapUIButton(bar, @"cand_expand");
+                                pumpRunLoop(0.02);
+                            }
+                            if (idx == 2) {
+                                // Also capture In-Keyboard Theme Picker on Foldable Unfolded!
+                                tapUIButton(bar, @"cand_theme");
+                                pumpRunLoop(0.02);
+                                captureFullBrowserScreen(@"009-Foldable展开浏览器-样式选择面板避折痕.png",
+                                                         @"Foldable phone 展开双屏 · 样式选择面板", @"你好，美好的", YES, 2.0);
+                                tapUIButton(bar, @"cand_theme");
+                                pumpRunLoop(0.02);
+                            }
+                            tapGridKey(grid, @"key_space_right");
+                            assert([proxy.storage isEqualToString:@"世界"]);
+                        }
+                    }
+
+                    // (C) Foldable phone Folded Outer Cover (466x678) — Compact 26-Key in Mechanical & LiquidGlass!
+                    [vc setSimulatedFoldRegionInKeyboard:CGRectZero];
+                    hostWindow.frame = CGRectMake(0, 0, 466.0, 678.0);
+                    vc.view.frame = CGRectMake(0, 678.0 - 256.0, 466.0, 256.0);
+                    [vc.view setNeedsLayout];
+                    [vc.view layoutIfNeeded];
+                    assert(CGRectIsEmpty(grid.verticalFold));
+                    assert(!keyboardBackground.hidden && keyboardBackground.image == grid.theme.backgroundImage);
+                    for (NSDictionary *item in @[@{@"id": @"Mechanical", @"cn": @"机械键盘", @"n": @"110"},
+                                                 @{@"id": @"Washi",      @"cn": @"和纸",     @"n": @"111"}]) {
+                        @autoreleasepool {
+                            QPSharedConfig.themeIdentifier = item[@"id"];
+                            pumpRunLoop(0.02);
+                            [vc dismissActionToast];
+                            [proxy reset];
+                            typeWord(@"nihao");
+                            pumpRunLoop(0.03);
+                            NSString *fn = [NSString stringWithFormat:@"%@-Foldable折叠外屏浏览器-26键-%@.png", item[@"n"], item[@"cn"]];
+                            captureFullBrowserScreen(fn, @"Foldable 折叠外屏 (466×678)", @"外屏单手输入：", NO, 3.0);
+                            tapGridKey(grid, @"key_space");
+                        }
+                    }
+
+                    vc.testingInterfaceIdiom = @(UIUserInterfaceIdiomPad);
+                    // (D) iPad Pro 13-inch Landscape (1366x1024) — Full-Width 26-Key across all 7 styles + Centered T9 + 9-Col Expanded + Theme Picker!
+                    hostWindow.frame = CGRectMake(0, 0, 1366.0, 1024.0);
+                    vc.view.frame = CGRectMake(0, 1024.0 - 356.0, 1366.0, 356.0);
+                    [vc.view setNeedsLayout];
+                    [vc.view layoutIfNeeded];
+                    for (NSUInteger idx = 0; idx < allThemes.count; ++idx) {
+                        @autoreleasepool {
+                            NSString *tid = allThemes[idx][@"id"];
+                            NSString *tcn = allThemes[idx][@"cn"];
+                            QPSharedConfig.themeIdentifier = tid;
+                            pumpRunLoop(0.02);
+                            [vc dismissActionToast];
+                            [proxy reset];
+                            typeWord(@"zizai");
+                            pumpRunLoop(0.03);
+                            NSString *fn = [NSString stringWithFormat:@"2%02lu-iPad横屏浏览器-26键-%@.png",
+                                            (unsigned long)(idx + 1), tcn];
+                            captureKeyboard([NSString stringWithFormat:@"ios-ipad-26-theme-%@.png", tid]);
+                            captureFullBrowserScreen(fn, @"iPad Pro 13″ 横屏 (1366×1024)", @"在 iPad 浏览器中使用", NO, 2.0);
+                            if (idx == 4) {
+                                // LiquidGlass 9-column Expanded Candidates Drawer on iPad Landscape
+                                tapUIButton(bar, @"cand_expand");
+                                pumpRunLoop(0.02);
+                                captureFullBrowserScreen(@"208-iPad横屏浏览器-9列展开候选-液态玻璃.png",
+                                                         @"iPad Pro 13″ 横屏 · 9列展开候选", @"在 iPad 浏览器中使用", NO, 2.0);
+                                tapUIButton(bar, @"cand_expand");
+                                pumpRunLoop(0.02);
+                            }
+                            if (idx == 6) {
+                                // Timber Theme Picker on iPad Landscape
+                                tapUIButton(bar, @"cand_theme");
+                                pumpRunLoop(0.02);
+                                captureFullBrowserScreen(@"209-iPad横屏浏览器-样式选择面板无裁切.png",
+                                                         @"iPad Pro 13″ 横屏 · 样式选择面板", @"在 iPad 浏览器中使用", NO, 2.0);
+                                tapUIButton(bar, @"cand_theme");
+                                pumpRunLoop(0.02);
+                            }
+                            tapGridKey(grid, @"key_space");
+                        }
+                    }
+
+                    // Centered T9 on iPad Landscape (Timber & Typewriter) + iPad Portrait (834x1194, Pebble)
+                    tapUIButton(bar, @"cand_layout");
+                    pumpRunLoop(0.02);
+                    assert(grid.t9Layout);
+                    for (NSDictionary *item in @[@{@"id": @"Timber",     @"cn": @"原木",       @"n": @"210"},
+                                                 @{@"id": @"Typewriter", @"cn": @"复古打字机", @"n": @"211"}]) {
+                        @autoreleasepool {
+                            QPSharedConfig.themeIdentifier = item[@"id"];
+                            pumpRunLoop(0.02);
+                            [vc dismissActionToast];
+                            [proxy reset];
+                            for (NSUInteger i = 0; i < 5; ++i) {
+                                NSString *d = [@"64426" substringWithRange:NSMakeRange(i, 1)];
+                                tapGridKey(grid, [NSString stringWithFormat:@"key_t9_%@", d]);
+                            }
+                            pumpRunLoop(0.03);
+                            NSString *fn = [NSString stringWithFormat:@"%@-iPad横屏浏览器-居中九宫格-%@.png", item[@"n"], item[@"cn"]];
+                            captureFullBrowserScreen(fn, @"iPad Pro 13″ 横屏 · 居中九宫格", @"大屏九宫格输入：", NO, 2.0);
+                            tapGridKey(grid, @"key_space");
+                        }
+                    }
+                    tapUIButton(bar, @"cand_layout");
+                    pumpRunLoop(0.02);
+                    assert(!grid.t9Layout);
+
+                    // iPad Portrait (834x1194) Full-Screen Browser + Mechanical 26-Key
+                    hostWindow.frame = CGRectMake(0, 0, 834.0, 1194.0);
+                    vc.view.frame = CGRectMake(0, 1194.0 - 312.0, 834.0, 312.0);
+                    [vc.view setNeedsLayout];
+                    [vc.view layoutIfNeeded];
+                    QPSharedConfig.themeIdentifier = @"Mechanical";
+                    pumpRunLoop(0.02);
+                    [vc dismissActionToast];
+                    [proxy reset];
+                    typeWord(@"shijie");
+                    pumpRunLoop(0.03);
+                    captureFullBrowserScreen(@"212-iPad竖屏浏览器-26键-机械键盘.png",
+                                             @"iPad Pro 11″ 竖屏 (834×1194)", @"竖屏网页搜索：", NO, 2.0);
+                    tapGridKey(grid, @"key_space");
+
+                    // Also save full-screen iPad HomeViewController (centered 640pt column with 3-col theme gallery) into previewDir!
+                    HomeViewController *fullHome = [HomeViewController new];
+                    QPSharedConfig.themeIdentifier = @"Typewriter";
+                    fullHome.view.frame = CGRectMake(0, 0, 1366.0, 1024.0);
+                    [fullHome.view setNeedsLayout];
+                    [fullHome.view layoutIfNeeded];
+                    {
+                        UIGraphicsImageRendererFormat *hfmt = [UIGraphicsImageRendererFormat defaultFormat];
+                        hfmt.scale = 2.0;
+                        hfmt.opaque = YES;
+                        UIGraphicsImageRenderer *hr = [[UIGraphicsImageRenderer alloc] initWithSize:fullHome.view.bounds.size format:hfmt];
+                        UIImage *himg = [hr imageWithActions:^(UIGraphicsImageRendererContext *rctx) {
+                            [fullHome.view.layer renderInContext:rctx.CGContext];
+                        }];
+                        assert([UIImagePNGRepresentation(himg) writeToFile:[previewDir stringByAppendingPathComponent:@"300-iPad宿主应用首页-居中640列-复古打字机选中.png"] atomically:YES]);
+                    }
+
+                    QPSharedConfig.themeIdentifier = @"default";
+                    pumpRunLoop(0.02);
+                }
+
                 // Restore defaults & geometry
-                QPSharedConfig.t9DockLeft = NO;
-                grid.simulatedFoldRegion = CGRectZero;
-                tapUIButton(bar, @"cand_layout");
-                pumpRunLoop(0.02);
-                assert(!grid.t9Layout);
+                vc.testingInterfaceIdiom = nil;
                 hostWindow.frame = savedHostFrame;
                 vc.view.frame = savedVcFrame;
                 [vc.view setNeedsLayout];
                 [vc.view layoutIfNeeded];
                 [proxy reset];
             }
-            printf("21. iPhone Duo folded cover (466x678), unfolded split-crease 26-key (951x669) & one-hand docked T9 verified OK\n");
+            printf("21. Foldable phone folded cover (466x678), unfolded split-crease 26-key (951x669) & one-hand docked T9 verified OK\n");
         }
 
         [vc didReceiveMemoryWarning];

@@ -6,7 +6,21 @@ import Carbon
 let store = CommandLine.arguments.contains("--store")
 let traceSwitch = CommandLine.arguments.contains("--imk-switch")
 let traceIMK = traceSwitch || CommandLine.arguments.contains("--imk")
-let bundleID = store ? "com.linlu.zizai.inputmethod.ZiZai" : "local.inputmethod.QingPin"
+func storeInputID() -> String {
+    if let host = ProcessInfo.processInfo.environment["ZIZAI_BUNDLE_ID"] {
+        return host + ".inputmethod.ZiZai"
+    }
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    for name in ["Store.local.xcconfig", "Store.xcconfig"] {
+        guard let config = try? String(contentsOf: root.appendingPathComponent(name), encoding: .utf8) else { continue }
+        for line in config.split(separator: "\n") {
+            let pair = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if pair.count == 2 && pair[0] == "ZIZAI_BUNDLE_ID" { return pair[1] + ".inputmethod.ZiZai" }
+        }
+    }
+    fatalError("Set ZIZAI_BUNDLE_ID or run from the project root")
+}
+let bundleID = store ? storeInputID() : "local.inputmethod.QingPin"
 func sourceID(_ item: TISInputSource) -> String {
     guard let value = TISGetInputSourceProperty(item, kTISPropertyInputSourceID) else { return "" }
     return Unmanaged<CFString>.fromOpaque(value).takeUnretainedValue() as String
