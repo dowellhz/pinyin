@@ -1,4 +1,5 @@
 #import "Client.h"
+#import "LiveMark.h"
 #import <Carbon/Carbon.h>
 #import "InputProbe.h"
 #import <objc/runtime.h>
@@ -224,7 +225,8 @@ static inline QPTargetBinding qpEmptyTargetBinding(void) {
 }
 - (void)observe:(NSString *)echo expected:(NSString *)expected {
     if (echo.length <= expected.length && ![echo isEqualToString:expected]) {
-        _stale = [self tag:echo];
+        // An absent echo predicts lag, but never matches a nonempty mark.
+        _stale = echo.length ? [self tag:echo] : [NSData data];
     }
 }
 - (BOOL)lagging { return _stale != nil; }
@@ -746,109 +748,79 @@ typedef struct {
     BOOL unverifiedHostMark;
 } QPMarkInspection;
 
-// With a matching echo, a cached insertion point may even be outside the mark.
-// A partial nonempty selection still needs the normal text check.
-static BOOL selectionCompatibleWithLiveMark(NSRange selection, NSRange mark, NSRange relative) {
-    if (selection.location >= NSNotFound || selection.length > NSNotFound - selection.location) return NO;
-    if (!selection.length) return YES;
-    NSRange expected = NSMakeRange(mark.location + relative.location, relative.length);
-    return NSEqualRanges(selection, expected) || NSEqualRanges(selection, mark) ||
-           NSMaxRange(selection) <= mark.location || selection.location >= NSMaxRange(mark);
-}
-
-// A read is retried at most once and only against the same active range.
-static BOOL readMarkedString(QPRPCGuard *g, NSRange mark, BOOL retry,
-                             NSString *expected, NSString **outText, NSRange *stableSelection) {
+// The client can provide a valid range but no text. Distinguish that
+// response from a failed read, which must never authorize a write.
+static BOOL readMarkEcho(QPRPCGuard *g, NSRange mark, NSString **outText) {
     *outText = nil;
-    NSRange selection = kEmptyRange;
-    if (stableSelection) *stableSelection = kEmptyRange;
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        NSAttributedString *sub;
-        @try { sub = [g->client attributedSubstringFromRange:mark]; }
-        @catch (NSException *exception) {
-            QP_COUNT(echoException);
-            return !qpRPCAborted(g);
-        }
-        if (qpRPCAborted(g)) return NO;
-        BOOL conflict = expected && sub.length == mark.length && ![sub.string isEqualToString:expected];
-        if (!retry || attempt || (sub.length >= mark.length && !conflict)) {
-            *outText = sub.string;
-            if (stableSelection) *stableSelection = selection;
-            return YES;
-        }
-        // A missing substring is common during an asynchronous edit. Get the
-        // caret between two matching ranges, then re-read the text in case
-        // the host changed fields during the caret query.
-        if (stableSelection && sub.length < mark.length &&
-            (!sub.length || [expected hasPrefix:sub.string]) &&
-            !qpRPCReadSelection(g, &selection)) return NO;
-        NSRange again;
-        if (!qpRPCReadMarkedRange(g, &again, NULL)) return NO;
-        if (!NSEqualRanges(again, mark)) {
-            QP_COUNT(echoRangeChanged);
-            return YES;
-        }
+    @try {
+        NSAttributedString *sub = [g->client attributedSubstringFromRange:mark];
+        *outText = sub.string ?: @"";
+    } @catch (NSException *exception) {
+        QP_COUNT(echoException);
     }
-    return YES;
+    return !qpRPCAborted(g);
 }
 
-// Only the live writer can recognize its previous update. A defocus, close,
-// secure transition or different generation always uses strict reconciliation.
+// Strict readers (blur, restart and cleanup) cannot use geometry alone.
+static BOOL readMarkedString(QPRPCGuard *g, NSRange mark, BOOL retry, NSString **outText) {
+    if (!readMarkEcho(g, mark, outText)) return NO;
+    if (!*outText || !retry || (*outText).length >= mark.length) return YES;
+    NSRange again;
+    if (!qpRPCReadMarkedRange(g, &again, NULL)) return NO;
+    *outText = nil;
+    return !NSEqualRanges(again, mark) || readMarkEcho(g, mark, outText);
+}
+
 static QPMarkInspection inspectLiveMark(QPRPCGuard *g, const QPMarkExpectation *exp,
                                         NSRange mark, NSString *canonical) {
-    QPMarkInspection retry = { .state = QPMarkReconcileUnknown, .unverifiedHostMark = YES };
-    QPMarkInspection aborted = { .state = QPMarkReconcileAborted };
+    const QPMarkInspection interrupted = { .state = QPMarkReconcileAborted };
+    const QPMarkInspection unavailable = { .state = QPMarkReconcileRetryActive };
+    const QPMarkInspection conflict = { .state = QPMarkReconcileUnknown, .unverifiedHostMark = YES };
     NSRange expected = NSMakeRange(exp->expectedLoc, exp->expectedText.length);
-    if (mark.location >= NSNotFound || mark.length > NSNotFound - mark.location) return retry;
-    BOOL shifted = !exp->rangeSupported || mark.location != expected.location;
-    BOOL previous = !shifted && mark.length == exp->history.previousLength && mark.length < expected.length;
-    BOOL compatible = NO, aligned = NO;
-    if (previous || shifted || mark.length < canonical.length || exp->history.lagging) {
-        NSRange selection, again;
-        if (!qpRPCReadSelection(g, &selection) || !qpRPCReadMarkedRange(g, &again, NULL)) return aborted;
-        if (!NSEqualRanges(again, mark)) {
-            if (!NSEqualRanges(again, expected)) return retry;
-            mark = again;
-            previous = shifted = NO;
-        }
-        NSRange relative = g->session.markedClientSelection;
-        compatible = selectionCompatibleWithLiveMark(selection, mark, relative);
-        aligned = selection.location >= mark.location &&
-                  selection.location - mark.location == relative.location &&
-                  selection.length == relative.length;
-    }
-    if (mark.length < canonical.length && !previous) {
-        QP_COUNT(shortRange);
-        return retry;
+    if (mark.location >= NSNotFound || mark.length > NSNotFound - mark.location) return conflict;
+    NSRange relative = g->session.markedClientSelection;
+    BOOL anchored = exp->rangeSupported && NSEqualRanges(mark, expected);
+    NSString *text = nil;
+    // Exact echoes normally need no selection query. For known lag or a
+    // shorter range, read the text only once, after checking the selection.
+    if ((anchored || !exp->rangeSupported) && mark.length == expected.length && !exp->history.lagging) {
+        if (!readMarkEcho(g, mark, &text)) return interrupted;
+        if (!text) return unavailable;
+        if (anchored && text.length == mark.length && [qpCanonicalMarkString(text) isEqualToString:canonical])
+            return (QPMarkInspection){ .state = QPMarkReconcileIntact, .resolvedLoc = mark.location };
     }
 
-    NSString *text;
-    NSString *verify = exp->history.lagging ? nil : exp->expectedText;
-    BOOL anchored = NSEqualRanges(mark, expected) && exp->rangeSupported;
-    NSRange stableSelection = kEmptyRange;
-    if (!readMarkedString(g, mark, mark.length == expected.length, verify, &text,
-                          anchored ? &stableSelection : NULL)) return aborted;
-    BOOL exact = text.length == mark.length && [qpCanonicalMarkString(text) isEqualToString:canonical];
-    // A cached echo alone cannot establish a new anchor. When the editor
-    // relocates the mark, require its selection to move with the mark too.
-    BOOL knownEcho = !exact && compatible && (!shifted || aligned) &&
-                     (previous || mark.length == expected.length) &&
-                     [exp->history matches:text previous:previous];
-    // Only a live, uninterrupted writer can use geometry instead of text.
-    // A different nonempty composition, exception or changed range stays
-    // unverified, regardless of how many times the user has tried.
-    BOOL partial = anchored && text.length < mark.length &&
-        (!text.length || [exp->expectedText hasPrefix:text]) &&
-        selectionCompatibleWithLiveMark(stableSelection, mark, g->session.markedClientSelection);
-    if (partial) QP_COUNT(stablePartial);
-    if (!knownEcho && !partial && !(exact && (!shifted || compatible))) {
-        if (!text.length) QP_COUNT(missingEcho);
-        else if (exact) QP_COUNT(selectionMismatch);
-        else if (text.length < mark.length) QP_COUNT(partialConflict);
-        else if (text.length > mark.length) QP_COUNT(oversizedEcho);
-        else QP_COUNT(otherEcho);
-        if (!anchored) QP_COUNT(noAnchor);
-        return retry;
+    NSRange selection, again;
+    BOOL threw = NO;
+    if (!qpRPCReadSelection(g, &selection) || !qpRPCReadMarkedRange(g, &again, &threw)) return interrupted;
+    if (threw || isUnavailableMarkedRange(again)) return unavailable;
+    if (!NSEqualRanges(again, mark)) {
+        if (!exp->rangeSupported || !NSEqualRanges(again, expected)) return conflict;
+        mark = again;
+    }
+    if (NSEqualRanges(selection, kEmptyRange)) return unavailable;
+    if (!QPSelectionFitsLiveMark(selection, mark, relative)) return conflict;
+    BOOL priorConflict = text.length && ![exp->expectedText hasPrefix:text];
+    if (!readMarkEcho(g, mark, &text)) return interrupted;
+    if (!text) return unavailable;
+
+    BOOL sameStart = exp->rangeSupported && mark.location == expected.location;
+    NSString *echo = qpCanonicalMarkString(text);
+    BOOL exact = text.length == mark.length && [echo isEqualToString:canonical];
+    BOOL previous = sameStart && mark.length == exp->history.previousLength && mark.length < expected.length;
+    BOOL follows = selection.location >= mark.location && selection.location - mark.location == relative.location &&
+                   selection.length == relative.length;
+    BOOL known = !exact && (sameStart || follows) && (previous || mark.length == expected.length) &&
+                 [exp->history matches:text previous:previous];
+    if (!exact && !known) {
+        BOOL prefix = !text.length || (echo.length && text.length <= mark.length &&
+                                      echo.length < canonical.length && [canonical hasPrefix:echo]);
+        if (priorConflict || !prefix ||
+            !QPLiveMarkFitsAnchor(mark, selection, relative, expected, exp->rangeSupported, exp->fallbackCursor)) {
+            QP_COUNT(echoConflict);
+            return conflict;
+        }
+        QP_COUNT(stablePartial);
     }
     return (QPMarkInspection){ .state = QPMarkReconcileIntact, .resolvedLoc = mark.location };
 }
@@ -954,7 +926,7 @@ static QPMarkInspection inspectHostMarkInSession(QPRPCGuard *g, const QPMarkExpe
     }
     NSString *sub;
     BOOL retry = exp->continuous && nowMarked.location == exp->expectedLoc && nowMarked.length == expectedLen;
-    if (!readMarkedString(g, nowMarked, retry, nil, &sub, NULL)) {
+    if (!readMarkedString(g, nowMarked, retry, &sub)) {
         res.state = QPMarkReconcileAborted;
         return res;
     }
@@ -1039,7 +1011,7 @@ static BOOL resolveMarkedLocationIfNeeded(QPRPCGuard *g, NSUInteger fullMarkedLe
         session.markedClientRangeSupported = YES;
         if (history && mr.length == fullMarkedLen) {
             NSString *echo;
-            if (!readMarkedString(g, mr, NO, nil, &echo, NULL)) {
+            if (!readMarkedString(g, mr, NO, &echo)) {
                 qpCleanAbortedRPC(g, YES, NO, YES);
                 return NO;
             }
@@ -1852,9 +1824,9 @@ static BOOL recordDeliveredMarkOnSession(QPRPCGuard *g,
             ev == QPHostMarkEvidencePresentRange && NSEqualRanges(history.restartRange, mark)) {
             NSString *text;
             NSRange again;
-            if (!readMarkedString(&guard, mark, YES, nil, &text, NULL) ||
+            if (!readMarkedString(&guard, mark, YES, &text) ||
                 !qpRPCReadMarkedRange(&guard, &again, NULL)) ev = QPHostMarkEvidenceAborted;
-            else if (!text || !NSEqualRanges(mark, again)) ev = QPHostMarkEvidenceQueryFailed;
+            else if (!text.length || !NSEqualRanges(mark, again)) ev = QPHostMarkEvidenceQueryFailed;
             else restartable = [history matches:text previous:YES];
         }
         if (ev == QPHostMarkEvidenceAborted) {

@@ -73,9 +73,13 @@ static BOOL canStartCompositionEvent(NSEvent *event, BOOL useEnglish) {
     return c == ';' || (c >= 'a' && c <= 'z');
 }
 
+static BOOL isCandidateCommitKey(NSUInteger key, unichar ch, NSUInteger count) {
+    return ch == ' ' || (ch >= '1' && ch <= '0' + count) ||
+           key == kVK_Return || key == kVK_ANSI_KeypadEnter;
+}
+
 static BOOL isCommitTriggerKey(NSUInteger key, NSString *chars, unichar ch, BOOL includeTab) {
-    return (ch == ' ') || (ch >= '1' && ch <= '0' + PageSize) ||
-           (key == kVK_Return) || (key == kVK_ANSI_KeypadEnter) ||
+    return isCandidateCommitKey(key, ch, PageSize) ||
            (includeTab && key == kVK_Tab) ||
            (ch && [@",.? !:;()[]<>\\\"'" rangeOfString:chars].location != NSNotFound);
 }
@@ -85,6 +89,7 @@ typedef NS_ENUM(NSUInteger, QPDeferredOwnershipState) {
     QPDeferredOwnershipCleared,
     QPDeferredOwnershipPausePostBlur,
     QPDeferredOwnershipPauseContinuous,
+    QPDeferredOwnershipRetryKey,
     QPDeferredOwnershipBlocked
 };
 
@@ -807,6 +812,32 @@ enum { NilFocusDisplacedCap = 8 };
     if (_hasIMKServer) [super hidePalettes];
 }
 
+- (BOOL)rejectInvalidOwnership:(QPMarkReconcileResult)rec
+                        client:(id<IMKTextInput>)client
+                    generation:(NSUInteger)expectedGen {
+    if (rec.state == QPMarkReconcileAborted ||
+        !_session.clientActive || _session.clientGeneration != expectedGen ||
+        ![_session isBoundToClient:client]) {
+        _deferredUnderNilFocus = NO;
+        if (!_session.clientActive || [_session matchesBoundClient:client]) {
+            [_session clearActiveTargetOwnership];
+            [_session clear];
+            [_session resetClientState];
+        }
+        [self hidePalettes];
+        return YES;
+    }
+    if (rec.foreignHostMark) {
+        QP_COUNT(foreignMark);
+        _deferredUnderNilFocus = NO;
+        [self recordForeignMarkForClient:client];
+        [self clearNilFocusDisplaced];
+        [self hidePalettes];
+        return YES;
+    }
+    return NO;
+}
+
 - (QPDeferredOwnershipState)verifyDeferredOwnershipForClient:(id<IMKTextInput>)client
                                                   generation:(NSUInteger)expectedGen
                                                      focused:(BOOL)focusedNow
@@ -815,25 +846,7 @@ enum { NilFocusDisplacedCap = 8 };
                                               orphanHostMark:(BOOL *)outOrphanMark {
     QPMarkReconcileResult rec = [_session reconcileDeferredMarkInClient:client];
     if (outOrphanMark) *outOrphanMark = rec.orphanHostMark;
-    if (rec.state == QPMarkReconcileAborted ||
-        !_session.clientActive || _session.clientGeneration != expectedGen ||
-        ![_session isBoundToClient:client]) {
-        _deferredUnderNilFocus = NO;
-        if (!_session.clientActive || [_session matchesBoundClient:client]) {
-            [_session clear];
-            [_session resetClientState];
-        }
-        [self hidePalettes];
-        return QPDeferredOwnershipBlocked;
-    }
-    if (rec.foreignHostMark) {
-        QP_COUNT(foreignMark);
-        _deferredUnderNilFocus = NO;
-        [self recordForeignMarkForClient:client];
-        [self clearNilFocusDisplaced];
-        [self hidePalettes];
-        return QPDeferredOwnershipBlocked;
-    }
+    if ([self rejectInvalidOwnership:rec client:client generation:expectedGen]) return QPDeferredOwnershipBlocked;
     if (rec.state == QPMarkReconcileUnknown) {
         if (focusedNow) _boundClientHadFocus = YES;
         if (rec.unverifiedHostMark) {
@@ -872,25 +885,17 @@ enum { NilFocusDisplacedCap = 8 };
     BOOL uninterrupted = focusedNow && _boundClientHadFocus && !_deferredUnderNilFocus &&
                          _tracksServerClient && _markMouseDownCount == [self mouseDownCount];
     QPMarkReconcileResult rec = [_session verifyActiveTargetInClient:client uninterrupted:uninterrupted];
-    if (rec.state == QPMarkReconcileAborted ||
-        !_session.clientActive || _session.clientGeneration != expectedGen ||
-        ![_session isBoundToClient:client]) {
-        _deferredUnderNilFocus = NO;
-        if (!_session.clientActive || [_session matchesBoundClient:client]) {
-            [_session clearActiveTargetOwnership];
-            [_session clear];
-            [_session resetClientState];
-        }
-        [self hidePalettes];
+    if ([self rejectInvalidOwnership:rec client:client generation:expectedGen]) return QPDeferredOwnershipBlocked;
+    // A click during synchronous mark/selection queries can move focus to a
+    // different editor that reports exactly the same marked span.
+    if (uninterrupted && [self discardAfterOutsideClickInClient:client panelClick:NO])
         return QPDeferredOwnershipBlocked;
-    }
-    if (rec.foreignHostMark) {
-        QP_COUNT(foreignMark);
-        _deferredUnderNilFocus = NO;
-        [self recordForeignMarkForClient:client];
-        [self clearNilFocusDisplaced];
-        [self hidePalettes];
-        return QPDeferredOwnershipBlocked;
+    // No usable RPC response: keep the current panel while the same client
+    // owns the composition. Contradictory evidence still blocks delivery.
+    if (uninterrupted && rec.state == QPMarkReconcileRetryActive && !rec.unverifiedHostMark &&
+        _session.hasActiveComposition && [_session needsClickGuardInClient:client] &&
+        !QPIsSecureInputActive()) {
+        return QPDeferredOwnershipRetryKey;
     }
     if (rec.state == QPMarkReconcileRetryActive || rec.state == QPMarkReconcileUnknown) {
         QP_COUNT(retryOrUnknown);
@@ -900,10 +905,6 @@ enum { NilFocusDisplacedCap = 8 };
         [self hidePalettes];
         return QPDeferredOwnershipBlocked;
     }
-    // A click during synchronous mark/selection queries can move focus to a
-    // different editor that reports exactly the same marked span.
-    if (uninterrupted && [self discardAfterOutsideClickInClient:client panelClick:NO])
-        return QPDeferredOwnershipBlocked;
     if (!_session.hasActiveComposition) {
         [self clearNilFocusDisplaced];
         [self hidePalettes];
@@ -1296,6 +1297,23 @@ enum { NilFocusDisplacedCap = 8 };
     return YES;
 }
 
+- (BOOL)handleUnavailableMark:(NSEvent *)event client:(id)client {
+    if (event.type != NSEventTypeKeyDown ||
+        (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                                NSEventModifierFlagOption | NSEventModifierFlagCapsLock))) return NO;
+    if (event.keyCode == kVK_Escape) {
+        // Let the host cancel its own mark. Never clear an unreadable range.
+        [self abandonForPossibleFocusChange:client];
+        return NO;
+    }
+    if (!_session.items.count || self.activeModes.useEnglish) return NO;
+    NSString *chars = event.characters;
+    unichar ch = chars.length == 1 ? [chars characterAtIndex:0] : 0;
+    if (!isCandidateCommitKey(event.keyCode, ch, _session.candidateCount)) return NO;
+    QP_COUNT(commitDeferred);
+    return YES;
+}
+
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     QP_COUNT(received);
     if (!sender || _closed || _handlingEvent || _session.deliveringClient) {
@@ -1453,6 +1471,7 @@ enum { NilFocusDisplacedCap = 8 };
             if (ownership == QPDeferredOwnershipCleared &&
                 !canStartCompositionEvent(event, self.activeModes.useEnglish)) return NO;
         }
+        if (ownership == QPDeferredOwnershipRetryKey) return [self handleUnavailableMark:event client:sender];
         if (ownership == QPDeferredOwnershipBlocked) {
             QP_COUNT(ownershipBlocked);
             return NO;

@@ -22,8 +22,9 @@ static void checkServerRouting(Engine *engine) {
             if (action == 5) {
                 a.useOverrideSelectedRange = YES;
                 a.overrideSelectedRange = NSMakeRange(NSNotFound,0);
-                assert(![ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,2) client:client]);
-                assert(a.insertCalls == 0 && [a.marked isEqual:@"dandu"]);
+                // An unavailable caret must not leak Space to the editor.
+                assert([ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,2) client:client]);
+                assert(ctl.candidatesVisible && a.insertCalls == 0 && [a.marked isEqual:@"dandu"]);
                 a.useOverrideSelectedRange = NO;
                 assert([ctl handleEvent:keyDownEvent(kVK_Space,@" ",0,3) client:client]);
             }
@@ -296,6 +297,7 @@ static void checkWebSelectionGuards(Engine *engine) {
 static BOOL sendServerKey(QingInputController *ctl, _IPMDServerClientWrapperTestMock *client, NSString *key) {
     client.target.turnMutations = 0;
     NSUInteger code = [key isEqual:@" "] ? kVK_Space : [key isEqual:@"1"] ? kVK_ANSI_1 : 0;
+    if ([key isEqual:@"\r"]) code = kVK_Return;
     return [ctl handleEvent:keyDownEvent(code,key,0,gSimEventClock += 0.03) client:client];
 }
 
@@ -331,11 +333,141 @@ static void checkContinuousWebInput(Engine *engine) {
             assert(!sendServerKey(ctl,client,@" "));
             assert(!doc.insertCalls && !other.turnMutations && [other.marked isEqual:@"ni"]);
         } else {
+            NSUInteger reads = doc.attributedSubstringCalls;
             assert(sendServerKey(ctl,client,@" "));
+            if (test == Empty) assert(doc.attributedSubstringCalls == reads + 1);
             assert([doc.text isEqual:@"安"] && doc.insertCalls == 1);
             for (NSString *key in @[@"n",@"i",@"h",@"a",@"o",@" "]) assert(sendServerKey(ctl,client,key));
             assert([doc.text isEqual:@"安你好"] && doc.insertCalls == 2 && !doc.marked.length);
         }
+        [ctl inputControllerWillClose];
+    }
+}
+
+// Keep the host behind for the entire event. A test which catches up in
+// selectedRange only exercises the synchronous recovery path.
+static void checkDelayedWebInput(Engine *engine) {
+    enum { OneEmpty, Two, TwoEmpty, Three, LateEmpty, MovedEmpty, Ongoing };
+    for (int mode = OneEmpty; mode <= Ongoing; ++mode) {
+        for (NSString *key in @[@" ",@"1",@"\r"]) {
+            Document *doc = [Document new];
+            doc.text = @"前";
+            _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+            client.target = doc;
+            QingInputController *ctl = serverController(engine,client,nil);
+            doc.omitMarkedRange = mode == LateEmpty;
+            if (mode != Two && mode != Three) doc.nilAttributedSubstringCount = 100;
+            assert(sendServerKey(ctl,client,@"a"));
+            doc.omitMarkedRange = NO;
+            assert(sendServerKey(ctl,client,@"n"));
+            assert(ctl.session.markedClientRangeSupported);
+            if (mode == Ongoing) doc.marked = @"a";
+            assert(sendServerKey(ctl,client,@"g"));
+            if (mode == Three) assert(sendServerKey(ctl,client,@"e"));
+            if (mode == OneEmpty) doc.marked = @"an";
+            if (mode == Two || mode == TwoEmpty || mode == Three || mode == Ongoing) doc.marked = @"a";
+            if (mode == MovedEmpty) doc.text = @"";
+            assert(ctl.candidatesVisible);
+            NSString *before = doc.text;
+            NSString *expected = [key isEqual:@"\r"] ? ctl.session.raw : ctl.session.items.firstObject.text;
+            assert(expected.length);
+            NSUInteger reads = doc.attributedSubstringCalls;
+            assert(sendServerKey(ctl,client,key));
+            // A known lag should not trigger repeated synchronous text reads.
+            assert(doc.attributedSubstringCalls == reads + 1);
+            assert(doc.insertCalls == 1 && !doc.marked.length && !ctl.candidatesVisible);
+            assert([doc.text isEqual:[before stringByAppendingString:expected]]);
+            for (NSString *letter in @[@"n",@"i",@"h",@"a",@"o",@" "])
+                assert(sendServerKey(ctl,client,letter));
+            assert(doc.insertCalls == 2 && [doc.text hasSuffix:@"你好"]);
+            [ctl inputControllerWillClose];
+        }
+    }
+}
+
+static void checkWebCommitRetry(Engine *engine) {
+    enum { NoRange, RangeException, TextException, NoCaret };
+    for (int failure = NoRange; failure <= NoCaret; ++failure) {
+        for (NSString *key in @[@" ",@"1",@"\r"]) {
+            Document *doc = [Document new];
+            doc.text = @"";
+            _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+            client.target = doc;
+            QingInputController *ctl = serverController(engine,client,nil);
+            assert(sendServerKey(ctl,client,@"a") && sendServerKey(ctl,client,@"n"));
+            doc.unavailableMarkedRange = failure == NoRange;
+            doc.throwMarkedRangeCount = failure == RangeException ? 20 : 0;
+            doc.throwAttributedSubstringCount = failure == TextException ? 20 : 0;
+            if (failure == NoCaret) {
+                doc.nilAttributedSubstringCount = 20;
+                doc.useOverrideSelectedRange = YES;
+                doc.overrideSelectedRange = NSMakeRange(NSNotFound,0);
+            }
+            assert(sendServerKey(ctl,client,key));
+            assert(!doc.turnMutations && ctl.candidatesVisible && [ctl.session.raw isEqual:@"an"]);
+            doc.unavailableMarkedRange = NO;
+            doc.useOverrideSelectedRange = NO;
+            doc.throwMarkedRangeCount = doc.throwAttributedSubstringCount = 0;
+            assert(sendServerKey(ctl,client,key));
+            assert(doc.insertCalls == 1 && !doc.marked.length);
+            assert([doc.text isEqual:([key isEqual:@"\r"] ? @"an" : @"安")]);
+            [ctl inputControllerWillClose];
+        }
+    }
+}
+
+static void checkWebRetryGuards(Engine *engine) {
+    enum { Persistent, FarMove, DistantCaret, Overlap };
+    for (int mode = Persistent; mode <= Overlap; ++mode) {
+        Document *doc = [Document new];
+        doc.text = @"前文";
+        _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+        client.target = doc;
+        QingInputController *ctl = serverController(engine,client,nil);
+        assert(sendServerKey(ctl,client,@"a") && sendServerKey(ctl,client,@"n"));
+        if (mode == Persistent) {
+            doc.unavailableMarkedRange = YES;
+            for (int i = 0; i < 4; ++i) {
+                assert(sendServerKey(ctl,client,@" ") && ctl.candidatesVisible && !doc.turnMutations);
+            }
+            assert(![ctl handleEvent:keyDownEvent(kVK_Space,@" ",NSEventModifierFlagCommand,
+                                                  gSimEventClock += 0.03) client:client]);
+            assert(![ctl handleEvent:keyDownEvent(kVK_LeftArrow,@"\uF702",0,gSimEventClock += 0.03) client:client]);
+            assert(![ctl handleEvent:keyDownEvent(kVK_Escape,@"\x1b",0,gSimEventClock += 0.03) client:client]);
+            assert(!ctl.candidatesVisible && !ctl.session.hasActiveComposition && !doc.turnMutations);
+            doc.unavailableMarkedRange = NO;
+            doc.marked = @"";
+            assert(sendServerKey(ctl,client,@"n") && [doc.marked isEqual:@"n"]);
+        } else {
+            doc.nilAttributedSubstringCount = 20;
+            if (mode == FarMove) doc.text = @"一段完全不同的前文";
+            else {
+                doc.marked = @"a";
+                doc.useOverrideSelectedRange = YES;
+                doc.overrideSelectedRange = mode == DistantCaret ? NSMakeRange(0,0) : NSMakeRange(1,2);
+            }
+            assert(!sendServerKey(ctl,client,@" ") && !doc.turnMutations);
+        }
+        assert(!doc.insertCalls);
+        [ctl inputControllerWillClose];
+    }
+}
+
+static void checkConflictingWebCommit(Engine *engine) {
+    for (NSString *key in @[@" ",@"1",@"\r"]) {
+        Document *doc = [Document new];
+        doc.text = @"前";
+        _IPMDServerClientWrapperTestMock *client = [_IPMDServerClientWrapperTestMock new];
+        client.target = doc;
+        QingInputController *ctl = serverController(engine,client,nil);
+        for (NSString *letter in @[@"a",@"n",@"g"]) assert(sendServerKey(ctl,client,letter));
+        NSString *saved = doc.marked;
+        doc.marked = @"shi";
+        for (int i = 0; i < 10; ++i) {
+            assert(!sendServerKey(ctl,client,key) && !doc.turnMutations && [doc.marked isEqual:@"shi"]);
+        }
+        doc.marked = saved;
+        assert(sendServerKey(ctl,client,key) && doc.insertCalls == 1 && !doc.marked.length);
         [ctl inputControllerWillClose];
     }
 }

@@ -482,6 +482,10 @@ static void checkController(Engine *engine) {
     checkIndependentWebSelection(engine);
     checkWebSelectionGuards(engine);
     checkContinuousWebInput(engine);
+    checkDelayedWebInput(engine);
+    checkWebCommitRetry(engine);
+    checkWebRetryGuards(engine);
+    checkConflictingWebCommit(engine);
     checkLiveMarkRecovery(engine);
     checkLateMarkAnchor(engine);
     checkRestartAfterNavigation(engine);
