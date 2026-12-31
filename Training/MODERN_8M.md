@@ -27,7 +27,7 @@
 
 下列比例是构造语料时的建议。示例脚本读取一个文本文件，需自行准备各域样本和配比。前三步 CPU 示例导出 `QPCAUS06`，第四步属于拼写实验。当前 `QPCAUS10` 的续训、历史蒸馏与实测分别见[模型说明](MODEL.md#从零训练与蒸馏)。
 
-> **语料与许可说明**：本仓库仅开放模型定义、量化导出工具、损失函数实现与小型公开示例（`Training/examples/`），**不分发任何第三方原始训练语料、外部评测原题或用户输入数据**。应用默认随包权重的上游公开语料许可声明见 [Resources/Smart/NOTICE](../Resources/Smart/NOTICE) 与 [Data/NOTICE.md](../Data/NOTICE.md)。使用者基于下列脚本从零训练或微调自定义模型时，应仅使用自有或具备合规开源许可（如 MIT、ODC-BY、CC-BY-SA）的中文语料，并在训练前严格隔离开发集与评测集。
+> **语料与许可说明**：本仓库提供[可继续训练的 FP32 权重](weights/qingpin-8m.safetensors)、模型定义、量化导出工具、损失函数实现与小型公开示例（`Training/examples/`），**不分发任何第三方原始训练语料、外部评测原题或用户输入数据**。应用默认随包权重的上游公开语料许可声明见 [Resources/Smart/NOTICE](../Resources/Smart/NOTICE) 与 [Data/NOTICE.md](../Data/NOTICE.md)。使用者基于下列脚本从零训练或微调自定义模型时，应仅使用自有或具备合规开源许可（如 MIT、ODC-BY、CC-BY-SA）的中文语料，并在训练前严格隔离开发集与评测集。
 
 ### 1. 多域正字法平衡与多粒度 `<eos>` 从零预训练（[pretrain_modern8.py](solo/pretrain_modern8.py)）
 - **推荐语料域配比**（见 `DEFAULT_DOMAIN_MIX`，示例不会自动按比例取样）：
@@ -60,6 +60,8 @@
 ---
 
 ## 三、本地 CPU 快速验证与训练示例
+
+请先按[模型指南](MODEL.md#从已有模型开始)创建 Python 3.12 环境并安装依赖，随后执行 `source build/train8-venv/bin/activate`。以下小样本流程导出的是 `QPCAUS06`。要复核发布版 `QPCAUS10`，使用指南中的 `python -m solo.train8 verify`。
 
 在仓库根目录可直接用 CPU 运行新一代 8M 架构、`QPCAUS06` 二进制导出回读、候选树 `<eos>` 排序、偏好间隔量化精调、残差融合与缩放律拟合的单元测试（无需原始大规模语料，不修改应用默认权重）：
 

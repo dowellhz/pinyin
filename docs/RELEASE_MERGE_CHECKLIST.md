@@ -1,14 +1,10 @@
-# 正式版合入注意事项清单（引擎与 `ModernLMv2-8M` 升级）
+# 字在发布前检查清单
 
-本文档供负责正式发版合入的代理（Agent）与维护者核对本次核心引擎、`ModernLMv2-8M`（`QPCAUS10`）模型升级及九宫格/个人词频整句融合改动，确保合入、签名打包与 GitHub Actions CI 一次通过。
+用于核对本次准备发布的提交。按实际改动选择平台，记录提交、应用版本、构建号、设备和测试结果。历史评测见[模型演进记录](../Training/MODEL_HISTORY.md)，不要直接沿用到新版本。
 
----
+## 一、构建输入与暂存区
 
-## 一、发布前已入库构建输入与工作区清洁度核对
-
-当前仓库已完整跟踪核心引擎层（`Sources/`）、macOS 与 iOS 平台前端（`Sources/Client.{h,m}`、`Sources/Controller.{h,m}`、`iOS/`）、词表与模型资源（`Data/`、`Resources/`）、构建校验脚本（`Tools/`）及训练模块（`Training/`）。每次正式发版或打 Tag 前请重点核对以下两项：
-
-### 1. 关键构建输入文件完整性核对
+### 1. 核对关键文件
 
 确认以下构建输入均处于 Git 已跟踪且无意外缺失状态（漏缺会导致编译失败或纯声母索引被跳过）：
 
@@ -28,7 +24,7 @@
 
 ## 二、模型资源与 SHA-256 清单强绑定约束
 
-[../Tools/smart.py](../Tools/smart.py) 与 `Training.solo.train8 verify` 对随包模型和派生索引执行字节级 SHA-256 强校验。以下文件**必须成套原样提交**，合入过程中切勿单独修改其中某一项或用旧脚本重新导出覆盖：
+[../Tools/smart.py](../Tools/smart.py) 与 `Training.solo.train8 verify` 对随包模型和派生索引执行字节级 SHA-256 强校验。下表列出当前基线。修改模型时重新生成受影响的派生文件、更新清单并验证。日常发布无需重训或重新导出。
 
 | 文件路径 | 规格 / 格式 | 作用 |
 |---|---|---|
@@ -48,7 +44,7 @@
    - **原因**：`SessionTests`、`LearningTests`、`PersonalizationTests`、`ProductivityTests` 等独立单元测试只编译 `Session.m` 而不链接 `SmartRanker.o`；直接引用类符号会导致测试二进制链接报错 `Undefined symbol: _OBJC_CLASS_$_QPRankState`。
 2. **公开发行包严禁使用 `./build.sh --local`**
    - 独立版执行 `./installer.sh`，商店版执行 `./macOS/build.sh`（仅编译 `Data/*.tsv` 下具备明确开源授权的公开词表，`words.bin` 约 `9.13 MiB`）。
-   - 两个渠道统一修改 [版本和构建号](../Resources/Info.plist)。运行 `python3 -m macOS.compare build/ZiZaiInstaller.app "$archive/Products/Applications/ZiZai.app"` 校验两个渠道的外层应用、输入法、架构和公开数据。`archive` 取商店构建打印的归档目录。
+   - 两个渠道统一修改 [版本和构建号](../Resources/Info.plist)。按下方[双渠道验证步骤](#mac-独立版与商店版)核对两个渠道的外层应用、输入法、架构和公开数据。
    - `--local` 合并了 macOS 系统内置词典，生成的 `words.bin` **仅限用户本机自用，严禁提交入库或打入 Release 安装包公开分发**。
 3. **零警告与标准库约束**
    - 所有 C11 / Objective-C / Objective-C++17 源码在 macOS 与 iOS（Simulator + Device）下均须通过 `-Wall -Wextra -Werror` 零警告编译。
@@ -56,49 +52,60 @@
 
 ---
 
-## 四、版本号与 `README.md` 数据同步指引
+## 四、版本、签名和发布说明
 
-1. **版本号升级**
-   - 升级正式版本号时，请同步修改 macOS [../Resources/Info.plist](../Resources/Info.plist) 与 iOS 工程生成脚本 [../iOS/gen_xcodeproj.py](../iOS/gen_xcodeproj.py)（及生成的 `QingPinIOS.xcodeproj` / `Info.plist`）中的 `CFBundleShortVersionString` 与 `CFBundleVersion`。
-2. **评测表与响应耗时更新参考值**
-   - 本次终版相对 `字在 1.3.1` 在 40,715 题（`confirm` 20,352 题 + `fresh` 20,363 题）全部 26 个主项与子项实现 **100% 零退步（`+0.00%` 至 `+7.00%`）**，更新 [../README.md](../README.md) 首页 `confirm`（20,352 题）离线对比表时可直接使用以下实测值：
+- **Mac**　独立版与商店宿主共用 [Info.plist](../Resources/Info.plist)。检查安装包、下载链接、版本和构建号一致。源码构建的安装器使用 `ZiZaiInstaller.app`，已发布的 1.0.8 下载包内仍是 `安装字在.app`。
+- **iOS**　分别核对 [工程生成器](../iOS/gen_xcodeproj.py)、生成的 Xcode 工程和归档中宿主、扩展的最终版本。命令行覆盖值可能与工程默认值不同。仅发布 Mac 时无需修改 iOS 版本。
+- **签名**　`./installer.sh` 生成的是本地签名构建。对外分发前核对正式签名、公证和下载后解压结果。仅验证本地签名不能代替发布包验收。
+- **评测**　改动模型、词库或解码器时检查[工程规范](../AGENTS.md)指定的八类题，分别报告新增命中和退步。记录样本、配置及基线。没有本机参考数据时标记为未测。[公开题](../Training/MODEL.md#公开题库实测)和[离线候选回归](../MobileBench/REGRESSION.md)的样本和计分不同。
 
-| 题型 | 题数 | 搜狗 6.25.5 | 百度 6.0.3 | 字在 1.3.1 | **本次新版（精确值 / 一位小数）** |
-|---|---:|---:|---:|---:|---:|
-| 短词全拼（2–4 字） | 2,000 | 75.4% | 77.5% | 78.5% | **`78.55%`（`78.6%`）** |
-| 长句全拼（5–16 字） | 3,000 | 46.4% | 52.0% | 64.6% / 65.1% | **`68.30%`（`68.3%`）** |
-| 单字全拼 | 1,000 | 52.4% | 51.2% | 54.0% | **`54.00%`（`54.0%`）** |
-| 键盘错拼 | 2,995 | 32.5% | 50.4% | 58.3% | **`59.20%`（`59.2%`）** |
-| 易混音 | 2,473 | 1.7% | 25.1% | 57.1% | **`58.35%`（`58.4%`）** |
-| 简拼 | 2,942 | 11.7% | 15.2% | 18.6% | **`18.73%`（`18.7%`）** |
-| 混拼 | 2,942 | 33.1% | 40.0% | 41.8% | **`42.18%`（`42.2%`）** |
-| 后半句单打 | 3,000 | 55.6% | 58.3% | 61.5% | **`61.53%`（`61.5%`）** |
+## 五、本地验证
 
-   - **逐键响应延迟**（790 题 / 8,503 次按键同机交替实测）：全按键中位耗时 **`0.86 ms`**（`1.3.1` 同机为 `0.87 ms`，目标 `< 2.0 ms`），末键完成态中位耗时 **`1.03 ms`**（长句末键中位 `3.75 ms ≤ 6.0 ms` 同步预算）。
+以下命令从仓库根目录执行。[持续集成](../.github/workflows/ci.yml)和[文档检查](../.github/workflows/docs.yml)各自运行。本地完整 Mac 测试需要图形会话，商店归档和 iOS 测试需要完整 Xcode。
 
----
-
-## 五、合入后宿主终端一键验收步骤（对齐 `.github/workflows/ci.yml`）
-
-请在**非沙箱宿主终端**（需要访问 macOS `LaunchServices` 与 Xcode `CoreSimulatorService`）依次运行以下 4 步，全部返回 `0` 即可安全推送与打 Tag：
+### 提交前
 
 ```sh
-# 1. Linux CI 等价可移植性检查（Python 词库/包摘要单元测试 + C11 短词纠错测试）
+git status --short
+git diff --cached --check
+python3 Tools/check_doc_links.py
+git diff --cached
+```
+
+`git diff --cached --check` 仅检查空白等问题。还要检查实际差异中是否出现个人路径、签名配置、私有语料和设备信息。文档检查只核对相对路径，改过标题时另查章节链接。
+
+### 可移植测试
+
+从仓库根目录执行，依赖 Python 3 和 Clang。Linux 作业也会检查签名配置示例和隐私清单是否入库。
+
+```sh
 python3 -m unittest discover -s Tests
 python3 -m unittest Training.solo.test_short_words Training.solo.test_short_eval
-mkdir -p build && python3 Tools/lexicon.py build/check-words.bin && rm -f build/check-words.bin
+mkdir -p build
+python3 Tools/lexicon.py build/check-words.bin
 clang -std=c11 -ISources -O2 -Wall -Wextra -Werror Tests/ShortEdits.c -o build/short-edits-tests
-build/short-edits-tests Resources/short.qps && rm -f build/short-edits-tests
+build/short-edits-tests Resources/short.qps
+```
 
-# 2. macOS 默认公开词库版构建、安装器签名校验与全量单元/排序回归测试
-./build.sh
-python3 Tools/smart.py --check-bundle build/QingPin.app
+### Mac 独立版与商店版
+
+```bash
+set -eo pipefail
 ./Tests/run.sh
+python3 Tools/smart.py --check-bundle build/QingPin.app
+./macOS/build.sh | tee build/store.log
+archive=$(sed -n 's/^Archive: //p' build/store.log)
+test -n "$archive"
+python3 -m macOS.compare build/ZiZaiInstaller.app "$archive/Products/Applications/ZiZai.app"
+```
 
-# 3. iOS 宿主应用与键盘扩展双架构（Simulator + Device）构建及模拟器集成验证
+`./Tests/run.sh` 会重建公开安装器。若修改网页输入，另按[输入恢复记录](INPUT_RECOVERY.md)复测实际浏览器的首页、已有对话和划词浮窗。区分模拟客户端、WebKit 和实机反馈。
+
+### iOS
+
+```sh
 ./iOS/build.sh
 ./iOS/Tests/run.sh
-
-# 4. Git 空白符与公开仓库脱敏检查（确保无本机绝对路径、真实姓名或内网信息）
-git diff --cached --check
 ```
+
+[真机步骤](../iOS/README.md#构建与真机安装)须使用签名构建。分开记录模拟器、iPhone 和 iPad 的候选、上屏、切换及设置同步结果。

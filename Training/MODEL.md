@@ -2,7 +2,7 @@
 
 字在先把拼音切分并召回候选，再用这个模型给每个候选打分。例如，`bianyi` 在「病毒发生了」后应选「变异」，在「这段代码还没有」后应选「编译」。模型只看最近的中文上文与候选本身。应用还会用汉字搭配表补充候选，参考手动置顶、学习记录和词频。
 
-**第一次读，建议先跑一个例子，再选一条路线。** 本文的应用基准是 Mac 独立版 1.0.5（构建 40）。模型格式由文件头标识，应用版本号与模型代次分别记录。
+**第一次读，建议先跑一个例子，再选一条路线。** 本文的应用基准是 Mac 独立版 1.0.5（构建 40）。模型格式由文件头标识，应用版本号与模型代次分别记录。1.0.5 到 1.0.8 的随包模型与短词、读音索引未变。模型相同也要单独验证应用的输入和上屏行为。
 
 | 想学什么 | 从哪里开始 | 能自己验证什么 |
 |---|---|---|
@@ -446,6 +446,8 @@ PY
 
 ## 公开题库实测
 
+**复核记录**　用 `536cd9c` 的公开词库、Mac 引擎和下方命令复测。两组首选、前三、前八的计数均与下表一致。智能模式在 1,000 题中首选命中 858 题，比基础模式净增 163 题，其中 179 题由错变对、16 题由对变错。这是公开题库的回归结果，和下文 20,352 题的八类诊断分开计算。
+
 以下用 [Mac 独立版 1.0.5（构建 40）对应的源码](https://github.com/dowellhz/pinyin/tree/v1.0.5)、默认公开词库和随包 `QPCAUS10` 测得。题目在 [dev.tsv](../MobileBench/suite/dev.tsv) 与 [holdout.tsv](../MobileBench/suite/holdout.tsv)。两份文件分别有 760 和 190 种键串，本次检查两组键串交集为空。统计单位是题，同一键串可以在不同上文下重复出现。
 
 | 划分 | 模式 | 首选 | 前三 | 前八 |
@@ -493,19 +495,21 @@ PY
 
 ### 在 Mac 上复跑公开题
 
-用默认 `./build.sh` 构建，保留构建目录里的 `SmartRanker.o`。在仓库根目录执行下面整段，使用 Python 3.12 与系统编译器，无需安装输入法。要严格对照上表，请在 `v1.0.5` 源码副本中运行。脚本每行的三个数依次是首选、前三和前八。
+用默认 `./build.sh` 构建，保留构建目录里的 `SmartRanker.o`。在仓库根目录执行下面整段，使用 Python 3.12 与系统编译器，无需安装输入法。要严格对照上表，请在 `v1.0.5` 源码副本中运行。每组三个数依次是首选、前三和前八的命中数。当前代码需要单独编译 `Candidate.m`，脚本也兼容尚未拆出该文件的历史版本。
 
 <details>
 <summary>展开完整命令，包含逐题判分、分组统计和去掉上文的对照</summary>
 
-```sh
+```bash
 set -e
 ./build.sh
 mkdir -p build
 lab=$(mktemp -d build/public-replay.XXXXXXXX)
-clang -ISources -O2 -fobjc-arc -Wall -Wextra -Werror \
+candidate=()
+if [ -f Sources/Candidate.m ]; then candidate=(Sources/Candidate.m); fi
+clang -std=c11 -ISources -O2 -fobjc-arc -Wall -Wextra -Werror \
   -framework Foundation -framework Accelerate -lc++ -lsqlite3 \
-  Sources/Engine.m Sources/English.m Sources/Learning.m \
+  "${candidate[@]}" Sources/Engine.m Sources/English.m Sources/Learning.m \
   build/SmartRanker.o MobileBench/probe.m -o "$lab/probe"
 python3.12 - "$lab" <<'PY'
 import csv, json, subprocess, sys

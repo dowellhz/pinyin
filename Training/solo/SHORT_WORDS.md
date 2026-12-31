@@ -62,11 +62,13 @@ python3 -m Training.solo.short_eval challenge --chat "$LCCC_BASE_GZ" \
 
 对两个版本分别用对应源码和构建对象编译 [probe.m](../../MobileBench/probe.m)。在各自工作目录执行以下命令，`OUT` 指向该版本独立构建的输出目录，`BANK` 指向上面生成的同一份试题目录。对照时核对两边 `words.bin`、`lm.qpc` 一致。不同版本使用各自的排序程序和附加索引。`BEFORE` 和 `AFTER` 分别指向两个输出目录。
 
-```sh
+```bash
 export MACOSX_DEPLOYMENT_TARGET=13.0
-clang -ISources -Os -fobjc-arc -Wall -Wextra -Werror \
+candidate=()
+if [ -f Sources/Candidate.m ]; then candidate=(Sources/Candidate.m); fi
+clang -std=c11 -ISources -Os -fobjc-arc -Wall -Wextra -Werror \
   -framework Foundation -framework Accelerate -lc++ -lsqlite3 \
-  Sources/Engine.m Sources/English.m Sources/Learning.m \
+  "${candidate[@]}" Sources/Engine.m Sources/English.m Sources/Learning.m \
   "$OUT/SmartRanker.o" MobileBench/probe.m -o "$OUT/probe"
 for split in test extra; do
     "$OUT/probe" "$OUT/QingPin.app/Contents" "$BANK/$split.tsv" settled 0 \

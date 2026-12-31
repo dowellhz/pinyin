@@ -4,6 +4,17 @@
 
 ---
 
+## 先选要复现的结果
+
+| 目标 | 从哪里开始 | 可以核对什么 |
+|---|---|---|
+| 用 CPU 运行一次模型 | [从已有模型开始](MODEL.md#从已有模型开始) | 两组 `bianyi` 同音词评分，FP32 重新导出与应用内 INT8 文件逐字节一致 |
+| 看模型在输入法里是否有用 | [公开题库实测](MODEL.md#公开题库实测) | 在 Mac 回放 800 道开发题和 200 道留出题，检查新增命中和退步 |
+| 自己训练小样例 | [三阶段教学实验](MODEL.md#可以直接跑的三阶段教学实验) | 用仓库内的示例跑通流程。完整生产语料、教师模型和中间检查点未公开 |
+| 分析为什么增加训练量仍未胜出 | [训练曲线](PROGRESSIVE_8M.md) → [控制训练量的对照](RECIPE_8M.md) | 在同一验证集上看交叉熵，再核对候选命中率。两轮实验都没有替换随包模型 |
+
+**先确认版本。** 应用内使用 `QPCAUS10`（8 层、32 字窗口）。[早期尺寸对照](solo/README.md)记录 6 层模型和 20 字窗口。历史实验中的版本号只标识当次构建。阅读顺序见[项目文档目录](../docs/README.md)。
+
 ## 一、核心文档导览
 
 | 文档 | 内容说明 |
@@ -25,7 +36,7 @@
 
 | 子目录 | 角色 | 核心文件 |
 |---|---|---|
-| [weights/](weights) | **随包 FP32 权重** | `qingpin-8m.safetensors`（可继续训练的 83 个 FP32 张量，`7,914,574` 参数）、`training.json` |
+| [weights/](weights) | **仓库中的 FP32 训练权重** | `qingpin-8m.safetensors`（可继续训练的 83 个 FP32 张量，`7,914,574` 参数）、`training.json` |
 | [examples/](examples) | **CPU 快速示例** | `sentences.txt`、`ranking.jsonl`、`name8.tsv`（无需大规模语料即可跑通本地训练与校验） |
 | [solo/](solo) | **8M 单模型主力与索引工具** | **模型与训练**：[modern_model.py](solo/modern_model.py)、[pretrain_modern8.py](solo/pretrain_modern8.py)、[fit_modern8.py](solo/fit_modern8.py)、[preference_qat8.py](solo/preference_qat8.py)、[variant_mlp8.py](solo/variant_mlp8.py)、[scaling_dhl8.py](solo/scaling_dhl8.py)<br>**导出与校验**：[train8.py](solo/train8.py)、[native.py](solo/native.py)、[mark8.py](solo/mark8.py)、[name8.py](solo/name8.py)、[verify_app.sh](solo/verify_app.sh)<br>**索引编译**：[short_words.py](solo/short_words.py)（`short.qps`）、[transitions.py](solo/transitions.py)（`pairs.qpl`） |
 | [variants/](variants) | **读音索引与变体评测** | [native_export.py](variants/native_export.py)（导出 `variants.qpv`）及合成错拼/简混拼评测工具 |
@@ -39,7 +50,7 @@
 <details>
 <summary>展开查看 0.8 时代早期 16M 双向模型与千万组语料对照复现步骤</summary>
 
-下文保留早期双向模型（`15,931,072` 参数，7 层双向 Transformer）与千万组语料扩展对照实验说明，对应脚本均已归档至 [legacy/](legacy)：
+下文保留早期双向模型（`15,931,072` 参数，7 层双向 Transformer）与千万组语料扩展对照实验说明，对应脚本均已归档至 [legacy/](legacy)。以下命令需自行准备 `build/qp-train/cmn.tsv.bz2`，建议在单独的虚拟环境中运行。
 
 ```sh
 python3.12 -m venv build/qp-train/venv

@@ -1,54 +1,52 @@
-# 字在输入法 iOS 版（iPhone / iPad 原生 26 键与九宫格离线拼音输入法）
+# 字在 iPhone 和 iPad 键盘
 
-本目录为字在输入法的 iOS 宿主应用（`QingPin.app`，显示名称「字在」）与系统键盘扩展（`QingPinKeyboard.appex`，显示名称「字在输入法」），与 macOS 版直接共享 [Sources/](../Sources) 核心词库引擎、输入会话状态机（`Session`）与 `8.08 MB` `ModernLM-8M`（`QPCAUS10` INT8）原生语言模型。
+[文档目录](../docs/README.md) · [启用键盘](#启用键盘) · [设置和学习数据](#设置和学习数据) · [开发者构建](#构建与真机安装)
+
+## 启用键盘
+
+适用于已安装字在 App 的设备。工程最低系统版本为 iOS / iPadOS 16.4。
+
+1. 打开「字在」，选择 26 键或九宫格，确认学习开关和主题。
+2. 打开「设置 → 通用 → 键盘 → 键盘 → 添加新键盘…」，在第三方键盘中选择字在。无需开启「允许完全访问」。
+3. 回到字在 App 的试用框，长按地球键，选择「字在输入法」。在 26 键中文模式输入 `nihao`，点候选「你好」确认上屏。
 
 | 浅色外观（简拼整句与候选栏） | 深色外观 |
 |---|---|
 | ![字在 iOS 浅色键盘](../docs/ios-light.png) | ![字在 iOS 深色键盘](../docs/ios-dark.png) |
 
----
+## 输入与选词
 
-## 一、设计特点
+| 操作 | 效果 |
+|---|---|
+| 输入拼音后点「分词」 | 插入音节分隔符。想保留原字母时点「确认」 |
+| 横滑候选栏或点右侧展开按钮 | 查看更多候选。长按候选可置顶 |
+| 按住空格并左右滑动 | 移动光标 |
+| 长按退格 | 连续删除。空闲时双击空格可以输入句号 |
 
-- **仿 iOS 原生视觉与深浅色自适应**
-  - 按键配色、1pt 底部阴影、圆角比例、SF Symbols 图标（`shift` / `capslock.fill` / `delete.left` / `globe`）与 iOS 原生简体拼音全键盘保持一致，自动跟随系统与宿主输入框深浅色外观，并根据输入框类型切换蓝色「搜索 / 发送 / 前往 / 完成」回车键。
-  - 拼音组词时使用 `setMarkedText:selectedRange:` 在光标处直接展示分音节预编辑串，左下修饰键自动切换为 **「分词」**（`'`），回车键切换为 **「确认」**（上屏原字母）。
-- **零死区单画布触控与原生手势**
-  - **零死区最近键命中**：整块键盘采用单视图统一命中计算（`QPKeyGridView`），按键缝隙无断触死区；支持双手拇指交叉并发输入（Multi-Touch Rollover）。
-  - **原生按键放大气泡**：按下字母/符号键实时绘制单轮廓浮起键帽气泡（`QPCalloutBubbleView`），边缘键自动防裁切。
-  - **长按空格滑动移光标**：按住空格键 `0.36 秒` 或横向拖动即进入触控板移光标模式（自动隐藏键帽文字并伴随细腻刻度反馈）。
-  - **退格加速与双击空格句号**：按下退格即时响应，长按自动连删加速；空闲时双击空格自动替换为中文句号 `。`（英文模式下为 `. `）。
-- **候选栏、多列展开页与低内存保护**
-  - 顶栏支持横向流畅滑动选词、长按候选词一键**置顶个人词频**，空闲时提供常用中文标点快捷栏；点击右侧 `⌄` 展开全键盘区域的多列自适应选词面板。
-  - 词库与 8M 模型全程只读 `mmap` 映射；收到 iOS `didReceiveMemoryWarning` 时立即释放推理工作缓冲并平滑回退基础词库，严守 iOS 键盘扩展内存上限。
-  - **无需开启「允许完全访问」**：`RequestsOpenAccess = NO`，零网络权限，100% 本机离线运行。
-
----
-
-## 二、编译与安装到真机 / 模拟器
-
-### 1. 命令行一键生成工程并验证编译
-
-在仓库根目录执行：
-
-```sh
-./iOS/build.sh
-```
-
-脚本会自动编译离线词库、生成 iOS 图标资源与 `iOS/QingPinIOS.xcodeproj`，并同时验证 `iphonesimulator` 与 `iphoneos`（`arm64`）两个目标零警告构建。
-
-### 2. 安装到自己的 iPhone 真机
-
-1. 打开生成的 Xcode 工程：
-   ```sh
-   open iOS/QingPinIOS.xcodeproj
-   ```
-2. 在 **Signing & Capabilities** 中为两个目标选择同一开发团队。公开工程使用 [Store.xcconfig](../Store.xcconfig) 的默认标识。正式构建前在仓库根目录创建已忽略的 `Store.local.xcconfig`，写一行 `ZIZAI_BUNDLE_ID = 你的正式宿主标识`。键盘扩展在其后追加 `.keyboard`，两个目标共享 `group.宿主标识`。请在签名配置中启用同一群组。
-3. 用数据线或无线连接 iPhone，顶部设备选择你的 iPhone，按 **`⌘R`** 运行安装。
-4. 在 iPhone 上打开 **「设置 → 通用 → 键盘 → 键盘 → 添加新键盘…」**，选择 **「字在」**，在任意输入框点地球键 🌐 切换到「字在输入法」即可使用。
-
-### 3. 设置和学习数据
+## 设置和学习数据
 
 首次使用请先打开字在 App。宿主将偏好与清空请求原子写入共享组。键盘在出现时和收到变更通知时读取，未取得有效设置时暂停学习。键盘中单独切换的主题、布局会保留到下次在宿主中重选该项。九宫格左右停靠只保存在键盘中。
 
 词频和置顶偏好只存在键盘私有数据库。清空由键盘在收到通知或下次启用时执行。失败后暂停学习并在下次读取时重试。宿主无法从只读键盘取得完成回执。详见 [Apple 自定义键盘访问说明](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard)。
+
+## 构建与真机安装
+
+需要完整 Xcode、iOS SDK 和 Python 3。在仓库根目录执行。脚本会重新生成工程，请在 [gen_xcodeproj.py](gen_xcodeproj.py) 中维护工程配置。
+
+```sh
+./iOS/build.sh
+./iOS/Tests/run.sh
+```
+
+[构建脚本](build.sh)准备离线资源、检查已有图标，再构建 arm64 模拟器版和未签名的真机版。[测试脚本](Tests/run.sh)在模拟器执行回归。编译通过仍需签名和真机输入验证。
+
+1. 用 `open iOS/QingPinIOS.xcodeproj` 打开工程。
+2. 在 **Signing & Capabilities** 中为两个目标选择同一开发团队。公开工程使用 [Store.xcconfig](../Store.xcconfig) 的默认标识。正式构建前在仓库根目录创建已忽略的 `Store.local.xcconfig`，写一行 `ZIZAI_BUNDLE_ID = 你的正式宿主标识`。键盘扩展在其后追加 `.keyboard`，两个目标共享 `group.宿主标识`。请在签名配置中启用同一群组。
+3. 连接 iPhone 或 iPad，在 Xcode 中选择该设备，按 `⌘R` 安装并运行。
+4. 按[启用步骤](#启用键盘)切换到扩展，实测连续输入、分段选词、删除、布局切换和学习设置。分别记录 iPhone 和 iPad 结果。
+
+## 工程入口
+
+- 宿主 `QingPin.app` 负责引导和偏好设置。键盘扩展 `QingPinKeyboard.appex` 通过 [QPSharedConfig](Shared/QPSharedConfig.m) 读取配置。[扩展清单](Keyboard/Info.plist)关闭了 `RequestsOpenAccess`。
+- [键盘控制器](Keyboard/KeyboardViewController.m)负责预编辑、上屏和内存告警处理。[触控网格](Keyboard/QPKeyGridView.m)和[候选栏](Keyboard/QPCandidateBarView.m)处理交互。
+- 与 Mac 共用 [Sources](../Sources/) 中的引擎和一份 [ModernLMv2-8M 模型](../Training/MODEL.md)。验证共享代码改动时需分别运行两端测试。

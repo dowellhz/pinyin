@@ -2,17 +2,59 @@
 
 # 字在输入法
 
-原生 macOS 与 iOS 简体拼音输入法（简称「字在」）。拼音匹配、8M 语言模型智能整句、错拼与简混拼纠错、个人词库学习全部在**本机离线完成**。支持轻点 **Shift** 切换中英文、中英混输与自定义扩展词库。
+字在是一款适用于 Mac、iPhone 和 iPad 的简体拼音输入法。查词、整句选词、纠错和个人词频学习都在设备上完成。日常使用不需要联网，也不需要自己训练模型。
 
-> **系统要求**：Apple 芯片或 Intel Mac，macOS 13.0 及以上（智能选词与模型纠错需 macOS 13.4 起） · [下载最新公证安装包](https://github.com/dowellhz/pinyin/releases/latest) · [版本更新记录](https://github.com/dowellhz/pinyin/releases)
+**[下载 Mac 1.0.8](https://github.com/dowellhz/pinyin/releases/download/v1.0.8/QingPin-Installer-1.0.8-universal.zip)** · [Mac 使用指南](docs/MAC_GUIDE.md) · [更新与已知限制](docs/MAC_NEXT.md) · [iPhone 和 iPad 启用方法](iOS/README.md#启用键盘) · [文档目录](docs/README.md) · [版本记录](https://github.com/dowellhz/pinyin/releases)
 
 ![字在输入法候选栏预览（整句全拼、简混拼与分号快捷输入）](docs/preview.png)
 
-[离线准确率](#一离线准确率对比) · [快速安装](#二快速安装) · [功能与快捷键](#三核心功能与操作速查) · [离线 8M 模型](#四离线-8m-语言模型) · [目录与源码构建](#五项目结构与源码构建) · [深色预览](docs/preview-dark.png)
+[深色预览](docs/preview-dark.png) · [常用操作](#mac-常用操作) · [离线评测](#离线准确率对比) · [模型训练](Training/README.md) · [源码构建](#本地构建与测试)
 
----
+## 快速安装
 
-## 一、离线准确率对比
+**Mac 独立版**支持 Apple 芯片和 Intel Mac，最低 macOS 13.0。智能选词和模型纠错需要 macOS 13.4 或更高版本。
+
+1. [下载 QingPin-Installer-1.0.8-universal.zip](https://github.com/dowellhz/pinyin/releases/download/v1.0.8/QingPin-Installer-1.0.8-universal.zip) 并解压（已通过 Apple Developer ID 签名与公证）。
+2. 双击 **安装字在.app**，点击「安装」（已有旧版时自动提示「更新」并保留全部个人词库与学习记录）。
+3. 在系统菜单栏输入法列表中选择「字在输入法」，输入 `nhsj` 按空格即可上屏「你好世界」。
+
+如果菜单栏没有出现字在，打开「系统设置 → 键盘 → 文字输入 → 编辑 → ＋ → 简体中文」，添加「字在输入法」。升级后列表仍未刷新时，保存工作后注销并重新登录。
+
+- **覆盖更新**　1.0.8（构建 48）支持从之前的独立版更新，包括早期编号为 1.4.0 的版本。个人词库和设置会保留。商店版与独立版的数据各自保存。
+- **从源码安装**　公开版运行 `./installer.sh`，双击生成的 `build/ZiZaiInstaller.app`。1.0.8 已发布的压缩包仍使用中文文件名。仅供本机使用的扩充版可双击 [InstallZiZai.command](Installer/InstallZiZai.command)，脚本会安装到个人资源库并尝试注册输入源。
+- **卸载独立版**　切换到其他输入法，在系统设置中移除字在，将 `~/Library/Input Methods/QingPin.app` 移入废纸篓并重新登录。个人数据另存于 `~/Library/Application Support/QingPin/`，可按需备份。
+
+**iPhone 和 iPad**　安装并打开字在 App 后，在系统设置添加键盘，再用地球键切换。无需开启「允许完全访问」。[查看启用、学习设置和真机构建步骤](iOS/README.md)
+
+## Mac 常用操作
+
+| 想做什么 | 怎么操作 |
+|---|---|
+| 开始打字 | 试试 `nihaoshijie`、`nhsj` 或 `nihaosj`。按空格确认高亮项，按数字选当前行的候选，回车保留原字母 |
+| 翻页和改字 | 默认在多行候选时用逗号、句号或中括号翻页。按 Tab 逐字选词，Shift + Tab 修改整句中的单字。[查看按键说明](docs/MAC_GUIDE.md#拼音翻页与改字) |
+| 切换语言和打开设置 | 空闲时轻点 Shift 切换中英文。点菜单栏的「中。」「中.」或「英」，选择「字在设置…」 |
+| 加词和导入词库 | 在「词库 → 扩展词库」新增词条或导入 TXT、CSV、TSV。拼音和权重可以留空。[示例 CSV](docs/vocabulary.csv) · [导入说明](docs/MAC_GUIDE.md#导入个人词库) |
+| 保存常用回复 | 在「快捷短语」设置缩写，如 `hf`。输入 `;hf` 调出回复 |
+| 网页选词没有上屏 | 候选仍在时等光标恢复，再按一次选词键。[常见情况](docs/MAC_GUIDE.md#网页输入遇到问题) · [1.0.8 已知限制](docs/MAC_NEXT.md) |
+
+**学习和隐私**　智能排序可以利用字在刚上屏的中文，评分最多取最近 32 字。Mac 的本机学习可以暂停或清空。剪贴板历史是独立功能，默认关闭，开启后最多在内存中保留 12 条纯文本。[学习设置](docs/MAC_GUIDE.md#学习快捷短语与工具) · [备份范围](docs/MAC_GUIDE.md#换机或恢复)
+
+## 离线准确率对比
+
+### 当前源码的公开题库复测
+
+用 `536cd9c` 对应的 Mac 代码、公开词库和随包模型，在相同题目上比较两种模式。首选命中要求第一个候选等于目标文字且覆盖全部按键。
+
+| 公开题库 | 基础模式首选 | 智能模式首选 | 新增命中 / 退步 |
+|---|---:|---:|---:|
+| 开发集 800 题 | 553 | 683（85.38%） | 145 / 15 |
+| 留出集 200 题 | 142 | 175（87.50%） | 34 / 1 |
+
+智能模式合计命中 **858 / 1,000**。开发集的上下文题从 37 提升到 70 道，拼音纠错却从 75 降到 70 道。智能模式等待完整排序，无法据此推断实际按键延迟。题目已公开并多次使用。[分组结果与复现命令](Training/MODEL.md#公开题库实测)
+
+### 历史版本与搜狗、百度的对照
+
+以下对照使用另一套题和不同的计分方式。没有用 1.0.8 重测三款输入法，不能把下表与上面的 1,000 题结果直接比较。
 
 **字在 Mac 1.0（构建 26）** 在 20,352 道离线测试题中首选命中 11,014 道（54.1%）。其中，5,000 道 2–16 字全拼题命中 **3,620 道（72.4%）**。
 
@@ -40,138 +82,46 @@
 
 </details>
 
----
+## 离线模型与训练
 
-## 二、快速安装
+Mac 和 iOS 共享一份约 8.08 MB 的 8 层字级语言模型（`ModernLMv2-8M`，格式 `QPCAUS10`）。词库先找出候选，模型再结合前文排序。例如，同样输入 `bianyi`，在“病毒发生了”之后更倾向于“变异”，在“这段代码还没有”之后更倾向于“编译”。
 
-官网独立版 **Mac 1.0.8（构建 48）** 可直接覆盖更新独立版 1.0.7、1.0.6、1.0.5、1.0.4、1.0.3、1.0.2、1.0.1、1.0 和此前的 1.4.0，保留个人词库和设置。商店版与独立版各自保存个人词库和设置。
+[从已有权重运行示例](Training/MODEL.md#从已有模型开始) · [历代模型对照](Training/MODEL_HISTORY.md) · [训练数据与验证方法](Training/CORPUS.md) · [重训结果与曲线](Training/README.md) · [模型结构](Training/MODERN_8M.md)
 
-1.0.8 改进了网页连续输入。快速打字、退格改字或分段选词后，即使网页暂时还显示上一步的拼音，也可以继续输入或按空格选词。[查看更新与测试记录](docs/MAC_NEXT.md)
-
-1. [下载 QingPin-Installer-1.0.8-universal.zip](https://github.com/dowellhz/pinyin/releases/download/v1.0.8/QingPin-Installer-1.0.8-universal.zip) 并解压（已通过 Apple Developer ID 签名与公证）。
-2. 双击 **安装字在.app**，点击「安装」（已有旧版时自动提示「更新」并保留全部个人词库与学习记录）。
-3. 在系统菜单栏输入法列表中选择「字在输入法」，输入 `nhsj` 按空格即可上屏「你好世界」。
-
-- **首次启用**：若菜单栏未出现「字在输入法」，可在「系统设置 → 键盘 → 文字输入 → 编辑 → ＋ → 简体中文」中添加；升级后若列表未刷新，注销重新登录即可。
-- **源码本地安装**：克隆仓库后可双击 [Installer/InstallZiZai.command](Installer/InstallZiZai.command)（自动按 `--local` 构建本机扩充版并注册），或执行 `./installer.sh` 构建公开版安装器 `build/ZiZaiInstaller.app`。
-- **卸载**：切换到其他输入法，在系统设置中移除「字在输入法」，将 `~/Library/Input Methods/QingPin.app` 移入废纸篓并重新登录（个人词库位于 `~/Library/Application Support/QingPin/`，可按需保留或删除）。
-
----
-
-## 三、核心功能与操作速查
-
-### 1. 拼音输入、简混拼与整句改字
-
-| 按键 / 输入示例 | 作用 |
-|---|---|
-| `nihaoshijie` / `nhsj` / `nihaosj` | 支持整句全拼、首字母简拼、任意位置混拼（如 `sjku` →「数据库」、`qbwjcyx` →「请帮我检查一下」） |
-| `空格` / `数字 1–8` / `鼠标点击` | 上屏高亮词或指定序号词；长句首格保留整句，后七格提供开头短词与单字供分段确认 |
-| `↓` / `↑` / `-` `=` / `←` `→` | 按 **↓** 展开三行（最多 24 个候选），`-` `=` 翻页，`←` `→` 移动高亮，`Esc` 收起或取消 |
-| `Shift + Tab`（整句改字） | 多字全拼上屏前按 **Shift + Tab**，用左右键定位任意字位，按 `1–8` 替换单字后空格确认整句 |
-| `Tab`（逐字选词） / `;xm`（姓名模式） | 全拼后按 **Tab** 逐字选名（退格重选上一字）；输入 `;xmouyangzihao` 进入姓名专用排序模式 |
-| `'` / `v` / `回车` / `中文标点` | 单引号分隔音节（`xi'an`），`v` 代替 `ü`（`nv'er`），回车上屏原字母，未用于翻页的标点键确认候选并输出中文标点 |
-
-**Mac 1.0.8** 默认开启快捷翻页。普通拼音有多行候选时，按 `,` 或 `[` 翻到上一页，按 `.` 或 `]` 翻到下一页。首次按 `↓` 就选中下一行，每行有 5、7、8 项时，接着按 `2` 分别可选第 7、9、10 项。要打逗号或句号，先选词再按标点。只有一行候选时可直接按标点。
-
-在输入法菜单的 **候选翻页 → 字在原操作** 可恢复原键位，也可以单独开关各组按键。`Shift + Tab` 和 `Tab` 翻页默认关闭，保留整句改字和逐字选词。
-
-![逐字选姓名和模糊音纠错](docs/typing.png)
-
-### 2. 智能选词、上屏历史与拼音纠错
-
-- **前文语境消歧**：自动结合同一输入框最近确认的 **32 个中文字符**给候选打分（内存最多暂存 64 字，仅核对光标位置，绝不读取文档正文或剪贴板；空闲 15 秒、切窗口、移动光标或进入安全输入时自动清空；兼容 Terminal、iTerm2、Warp、Ghostty）。
-  - 例：输入「病毒发生了」后再打 `bianyi` 首选 **「变异」**；输入「这段代码」后再打 `bianyi` 首选 **「编译」**；输入「请帮我」后再打 `jcyx` 首选 **「检查一下」**。
-- **单模型拼音纠错**（可在菜单「拼音纠错」开关）：
-  - **易混音双向纠正**：支持 `z/zh`、`c/ch`、`s/sh`、`an/ang`、`en/eng`、`in/ing`、`n/l`、`r/l`、`f/h` 及 `ign/agn/egn/ogn`（如 `woxiangcifan` →「我想吃饭」、`sijie` →「世界」）。
-  - **键盘误触纠正**：支持漏键、多键、邻键误触与相邻换位（如 `woxiangchifna` →「我想吃饭」、`jintiantiannqihenhao` →「今天天气很好」）。
-
-### 3. 中英文切换与混输
-
-- **轻点 Shift 切换**：无未确认拼音时单独按下左/右 **Shift**（500 ms 内松开）切换内部中英文模式，光标旁短暂提示「中 / 英」，不影响按住 Shift 输入大写或快捷键。
-- **中英混输与英文直输**：中文模式下支持英文补全与混输（如 `hel` → `hello`）；英文模式下所有按键原样直输。
-- **按应用记忆模式**（菜单可选开启）：开启后终端、VS Code、Xcode 等默认英文，其余应用默认中文，并支持按应用单独记忆偏好。
-
-[Mac 1.0.8 使用指南](docs/MAC_GUIDE.md)介绍了候选竖排、拼音中间改错、右键加词、短语直输、邮箱和网址、中英文排版、双拼键位图、可配置快捷键与本机备份。
-
-- 菜单栏的 `中。`、`中.`、`英` 分别表示中文标点、英文标点和英文直输。可在输入法菜单里关闭「在菜单栏显示输入状态」。
-- 打开「中文输入时默认用英文标点」，可以用拼音打出 `你好!`。原有翻页键优先，分号短语仍可用，连按两次分号输出半角 `;`。
-- 在「当前应用」里分别指定语言和标点。例如把终端设为「进入时用英文」，轻点 Shift 可临时输入中文，切到其他应用后再回终端会回到英文。选择「记住上次的中英文」则保留上一次切换的结果。
-
-切换到字在后，点菜单栏中的「中。」「中.」或「英」，选择 **字在设置…**。如果隐藏了状态按钮，可以从 macOS 的输入法菜单进入同一窗口。
-
-| 页面 | 使用方法 |
-|---|---|
-| 常规 | 调整轻点 Shift、菜单栏状态、按应用记忆、智能选词、纠错、学习和剪贴板历史 |
-| 候选与翻页 | 字号 13–24 pt，每行 5、7 或 8 项，实时预览。默认 16 pt、8 项。当前拼音保留原布局，下一串生效 |
-| 语言与标点 | 中文空闲时按 Control + 句号切换标点，可关闭。当前应用有独立标点规则时只切换该应用。中文符号配对默认关闭，开启后先输入左括号或引号，再输入拼音，选词时整对上屏。终端中不启用配对 |
-| 词库 | 选择「扩展词库 → 新增」，输入汉字自动生成拼音。例如「输入法」可填 `shurufa`、`srf` 或 `shu ru fa`。多音字可手动改全拼。置顶提高词条权重。「学习与置顶」单独管理本机学习记录和偏好 |
-| 快捷短语 | 例如为 `hf` 保存两条回复，设置各自在同一缩写中的顺序。输入 `;hf` 后按数字选用。支持多行回复，最多 2,000 个字符 |
-| 拼音方案 | 默认全拼，可选三种双拼方案。支持双拼时补充全拼整词、三组快捷选词键和九组模糊音 |
-| 更多 | 设置全双拼切换、候选横竖排和短语直输快捷键，导出或恢复本机备份 |
-
-**双拼与选词**　以「你好」为例，全拼输入 `nihao`，小鹤双拼输入 `nihc`，自然码双拼输入 `nihk`。下一串拼音才使用新方案。回车保留原字母。选择分号和斜杠快选后，`;`、`/` 选择当前行第二、三项，空闲时 `;hf` 仍是短语，单引号仍可分音。模糊音在原首选后补充相近读音，和「常规 → 拼音纠错」各自生效。
-
-**本机迁移**　在对应页面点「导入…」，选择自己导出的文件。先看样例及新增、重复、不支持的数量，再点「合并」。同一页面内可撤销上次导入，后续编辑、重新加载、切页或关闭设置后失效。文件在外部修改后不能直接覆盖。
-
-- 「词库」接受逐字拼音 TSV（汉字、制表符、空格分隔的拼音、可选制表符及数字权重）和每行一个中文词的 `.txt`。纯汉字自动注音，请核对多音字。合并后最多 4,096 条、512 KiB。
-- **下载词库模板**　在「字在设置 → 词库 → 扩展词库」点右上角「格式与模板…」。只有汉字词时选 TXT，用 Excel 编辑时选 CSV，修改字在导出的文件时选 TSV。保存模板后，用自己的词替换示例，回到词库点「导入…」。
-- [CSV 示例](docs/vocabulary.csv) 使用英文逗号，按 `词语,拼音,权重` 排列，可省略表头。只填词语会自动注音，多音字可像 `银行,yin hang` 一样指定读音。CSV 和 TSV 的权重均为选填，可留空或省略整列，默认 1000000。手动填写时用 1–9 位数字。只指定权重时写成 `绿茶,,900000`，也可用 `词语,权重` 表头。相同词语和读音只保留第一条，已有词条优先。Excel 请另存为 CSV UTF-8。单文件最多 1 MiB、10,000 行，导出仍为 TSV。
-- 「快捷短语」接受字在文本、[Mac 文本替换](https://support.apple.com/zh-cn/guide/mac-help/mchl2a7bd795/mac)导出的 `.plist`、带序号的单行短语（如 `hf,1=稍后回复`）。同缩写按原位置排序并追加，缩写转小写，使用分号加缩写触发。保留字、无法转换的缩写和不支持的记录会提示。合并后最多 256 KiB。
-- 支持 UTF-8 或带 BOM 的 UTF-16 文本，不读取第三方应用数据目录。专有词库备份、细胞词库、动态函数和历史学习权重暂不支持。导出只包含手动文件，不含自动学习记录、剪贴板或应用使用情况。备份文件是明文，请妥善保存。
-
-![中文模式下的英文候选和中英混输](docs/english.png)
-
-### 4. 本机学习、扩展词库与快捷短语
-
-- **本机自学习与候选管理**：本地 SQLite（`~/Library/Application Support/QingPin/learned.sqlite3`）按拼写、应用与前词记录常用搭配；**右键点击候选词**可直接「置顶 / 降低排序 / 恢复默认 / 删除记录」；菜单支持随时暂停学习或清空词库，也可开启 **下一词联想**（上屏后按 `Tab` 接受建议）。
-- **独立扩展词库**：菜单点击「编辑扩展词库…」（`vocabulary.tsv`，每行 `词语<Tab>分音节拼音`，可选第三列权重，最多 4,096 条），保存后点「重新加载扩展词库」即刻生效，支持全拼与简拼，升级不丢失。
-- **分号快捷输入**（空闲时按 `;` 查看，`;;` 输出「；」）：`;dy` 常用短语（可编辑 `phrases.txt`）、`;rq` 日期、`;sj` 时间、`;jt` 剪贴板历史（默认关闭，开启后仅在内存保留最近 12 条纯文本，自动跳过安全输入与保密标记）。
-
----
-
-## 四、离线 8M 语言模型
-
-源码内置单文件 `8.08 MB` 的现代字级因果 Transformer（`ModernLMv2-8M` / `QPCAUS10`，`7,914,574` 参数，8 层、GQA 8/2、半切分 RoPE、SwiGLU、首层 Value 残差与逐头门控、32 字上文窗口），配合 `0.99 MB` 汉字二元搭配表、`2.18 MB` 短词索引与 `0.12 MB` 零参数读音索引，统一负责同音消歧、整句跨词切分、错拼修复与简混拼束搜索，无需联网或外部推理引擎。
-
-| 文档 | 说明 |
-|---|---|
-| [Training/MODEL.md](Training/MODEL.md) | **模型实操指南** · [训练曲线与发布权重](Training/MODEL.md#从训练日志追到发布权重)、[数据集清单](Training/CORPUS.md#八层模型的训练数据)、三组 CPU 续训对照、从零训练、INT8 导出、[1,000 题复测](Training/MODEL.md#公开题库实测)与[八类误差分析](Training/MODEL.md#八类诊断与误差分析) |
-| [Training/MODEL_HISTORY.md](Training/MODEL_HISTORY.md) | **十二代模型演进通俗记录**：从初代实验到 `ModernLMv2-8M`（`QPCAUS10`）的痛点、试错取舍、16M 对照与实测数据 |
-| [Training/TRAINING_LESSONS.md](Training/TRAINING_LESSONS.md) | **`ModernLMv2-8M` 训练与协同教训**：INT4 vs INT8 取舍、16M 跨尺度蒸馏、`<bos>` 后半句根因训练与防误纠经验 |
-| [Training/MODERN_8M.md](Training/MODERN_8M.md) | **新一代 8M 架构与缩放律**：`QPCAUS06` / `QPCAUS10` 结构、四阶段训练方法与 12 组超参数缩放律定量实验 |
-| [Training/README.md](Training/README.md) | **训练目录总览**：短词索引（[SHORT_WORDS.md](Training/solo/SHORT_WORDS.md)）、读音索引（[variants/README.md](Training/variants/README.md)）与代码分层索引 |
-
----
-
-## 五、项目结构与源码构建
+## 项目结构与源码构建
 
 ### 目录结构
 
 | 目录 | 用途 |
 |---|---|
-| [Sources/](Sources) | macOS `InputMethodKit` 输入法核心源码（词库解码、Accelerate 原生推理、整句与纠错搜索、学习与候选栏 UI） |
+| [Sources/](Sources) | 两端共享的查词、会话、推理和学习代码，以及 Mac 专用的输入控制器与候选窗 |
 | [Resources/](Resources) | 应用配置与随包离线模型资源（`Smart/lm.qpc`、`Smart/variants.qpv`、`pairs.qpl`、`short.qps`、`name-scores.json`） |
 | [Data/](Data) | 公开中文词表源文件（MIT 宽松词表、THUOCL 专业词、口语与网络词、地名姓氏）及许可说明 |
 | [Tools/](Tools) | 离线词库编译器（[lexicon.py](Tools/lexicon.py)）、资源摘要校验（[smart.py](Tools/smart.py)）、图标生成与命令行查词工具 |
 | [Installer/](Installer) | 图形安装器 **ZiZaiInstaller.app** 源码、[InstallZiZai.command](Installer/InstallZiZai.command) 一键构建脚本与 `.pkg` 打包配置 |
+| [macOS/](macOS) | Mac 商店版宿主、工程生成与双渠道资源核对 |
 | [iOS/](iOS) | iPhone / iPad 原生风 26 键与九宫格离线拼音键盘扩展与宿主应用（复用同一套查词与 8M 语言模型，详见 [iOS/README.md](iOS/README.md)） |
 | [Tests/](Tests) | C11、Objective-C/C++、Swift 与 Python 自动化单元测试及逐键排序回归用例 |
-| [Training/](Training) | `ModernLM-8M` 训练、量化导出、索引生成与研究复现代码 |
+| [Training/](Training) | `ModernLMv2-8M` 训练、量化导出、索引生成与研究复现代码 |
 | [MobileBench/](MobileBench) | 逐键延迟回放探针（`replay.m` / `probe.m`）与独立键盘评测套件 |
-| [docs/](docs) | [系统架构设计与开源实现对照（DESIGN.md）](docs/DESIGN.md) 及界面截图 |
+| [docs/](docs) | [按任务浏览文档](docs/README.md)，包括使用、排障、工程结构和评测 |
 
 ### 本地构建与测试
 
-需 Apple Silicon Mac、Xcode Command Line Tools 与 Python 3.9+（构建期仅用标准库编译词表与校验 SHA-256，运行时无需 Python）：
+在仓库根目录运行。Mac 独立版需要 Xcode Command Line Tools 和 Python 3.9+，构建脚本只用标准库。商店版和 iOS 工程需要完整 Xcode。先执行第一组，其他命令按需选择。
 
 ```sh
 ./build.sh                            # 构建默认公开词库版 build/QingPin.app（116,507 条基础字词，索引 9.13 MiB）
-./build.sh --local                    # 构建本机扩充版（结合 macOS 系统简体词典，仅限本机自用，请勿分发）
+python3 Tools/smart.py --check-bundle build/QingPin.app
+build/QingPin.app/Contents/MacOS/QingPin --check
+```
+
+```sh
+./build.sh --local                    # 合并系统词典及能读取的本机细胞词库，仅供本人使用
 ./build.sh --local 自定义.tsv            # 追加自定义三列 TSV 词表（格式见 Data/phrases.tsv）
 ./installer.sh                        # 重新构建公开词库版及图形安装器 build/ZiZaiInstaller.app
 ./macOS/build.sh                      # 生成 Mac App Store 本地验证归档
-./Tests/run.sh                        # 运行全套单元测试与逐键排序回归
-build/QingPin.app/Contents/MacOS/QingPin --check
+./Tests/run.sh                        # 运行 Mac 测试和逐键排序回归，需图形会话
 ```
 
 两个 Mac 渠道共用 [版本配置](Resources/Info.plist) 和 [资源构建脚本](macOS/resources.py)。本机扩充版和自定义词库版输出在 `build/local/QingPin.app`，仅限本人使用。公开安装器始终从公开词表重新构建。
@@ -180,6 +130,6 @@ build/QingPin.app/Contents/MacOS/QingPin --check
 
 ---
 
-## 六、开源许可与致谢
+## 开源许可与致谢
 
-本项目随附的词表索引与整体分发遵循 [MIT 许可](LICENSE)。各上游公开词典与语料组件的独立授权（`pypinyin`/`pinyin-data` MIT、`phrase-pinyin-data` MIT、`jieba` MIT、THUOCL MIT、LCCC MIT、FineWeb-2 ODC-BY 1.0）详见 [Data/NOTICE.md](Data/NOTICE.md) 与 [Resources/Smart/NOTICE](Resources/Smart/NOTICE)。架构设计与开源输入法实现对照见 [docs/DESIGN.md](docs/DESIGN.md)。
+项目代码采用 [MIT 许可](LICENSE)。各上游公开词典与语料组件的独立授权（`pypinyin`/`pinyin-data` MIT、`phrase-pinyin-data` MIT、`jieba` MIT、THUOCL MIT、LCCC MIT、FineWeb-2 ODC-BY 1.0）详见 [Data/NOTICE.md](Data/NOTICE.md) 与 [Resources/Smart/NOTICE](Resources/Smart/NOTICE)。架构设计与开源输入法实现对照见 [docs/DESIGN.md](docs/DESIGN.md)。

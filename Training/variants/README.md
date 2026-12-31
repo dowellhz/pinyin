@@ -1,10 +1,12 @@
 # 字在拼音纠错、简写与读音索引
 
-自 0.9.3 起，运行时已简化为**单模型结构**：由确定性音节/键盘单次编辑候选、词库最短路初筛与内置中文 8M 语言模型（`1.2+` 为 `7,914,240` 参数的 `ModernLM-8M` / `QPCAUS06`，配合 [variant_mlp8.py](../solo/variant_mlp8.py) 训练的轻量无词表物理键距残差重排）统一比较；简拼与混拼使用确定性音节动态规划加 8M 受约束束搜索，不再打包或运行独立的 6.7 万参数卷积神经网络。本目录保留纯读音索引导出工具（`native_export.py`）以及 0.9.2 时代双模型对照实验归档代码。输入法在本机离线推理，无需 Python、训练数据或网络连接。
+字在先用音节、键盘编辑规则和词库生成候选，再用中文语言模型比较候选。当前应用使用 `ModernLMv2-8M`（`QPCAUS10`，7,914,574 个参数）。`variants.qpv` 是读音索引，不含独立神经网络权重。[模型指南](../MODEL.md)记录当前格式与导出方法。
+
+下面的导出步骤可用仓库中的文件验证。后面的合成样本和续训部分保留了历史模型的实验流程，需另外准备语料、旧权重与评测集。
 
 ## 导出纯读音索引
 
-在仓库根目录运行，使用 Python 3.12 与 pypinyin 0.55.0（无需 PyTorch 或第二模型权重）。导出目录必须尚不存在。
+在仓库根目录运行，先在已激活的 Python 3.12 环境中安装 `pypinyin==0.55.0`。导出目录必须尚不存在。
 
 ```bash
 export PYTHONPATH="$PWD/Training/variants:$PWD/Training:$PWD"
@@ -13,7 +15,7 @@ cmp Resources/Smart/variants.qpv build/reproduce-reading/variants.qpv
 cmp Resources/Smart/model.json build/reproduce-reading/model.json
 ```
 
-导出文件 `variants.qpv`（`QPRDG001`，0 个模型参数）仅包含合法拼音音节表、按音节编号的汉字读音索引以及关联的 8M 模型与词表摘要，共 120,657 字节。构建检查见 [Tools/smart.py](../../Tools/smart.py)，运行流程见[设计说明](../../docs/DESIGN.md#拼音纠错和简写展开)。发布版的[准确率对照](../../README.md#离线准确率对比)用原生引擎回放。
+导出文件 `variants.qpv`（`QPRDG001`，0 个模型参数）仅包含合法拼音音节表、按音节编号的汉字读音索引以及关联的 8M 模型与词表摘要，共 120,657 字节。构建检查见 [Tools/smart.py](../../Tools/smart.py)，运行流程见[设计说明](../../docs/DESIGN.md#拼音纠错和简写展开)。[公开题复测与历史版本对照](../../README.md#离线准确率对比)使用不同题库和判分方法。
 
 ## 数据来源
 
@@ -73,7 +75,7 @@ python Training/variants/build_variants.py --chat "$CHAT" --exclude "${exclude[@
 python Training/variants/split.py --chat "$CHAT" --input build/variant-training \
   --exclude "${exclude[@]}" --out build/variant-splits
 python Training/variants/pack_choices.py --input build/variant-training --out build/spellings.txt
-clang -Os -fobjc-arc -Wall -Wextra -Werror -ISources -framework Cocoa Sources/{Engine,English}.m \
+clang -std=c11 -Os -fobjc-arc -Wall -Wextra -Werror -ISources -framework Cocoa Sources/{Candidate,Engine,English}.m \
   Training/variants/pool.m -o build/variant-pool
 build/variant-pool "$PUBLIC_WORDS" <build/spellings.txt >build/choices.tsv
 python Training/variants/pack_choices.py --input build/variant-training --pool build/choices.tsv \
@@ -102,8 +104,8 @@ python -m solo.native rank1/rank-2.safetensors native-2 --root Resources/Smart
 
 ```bash
 mkdir -p build/variant-bench/Contents/Helpers
-clang -ISources -O2 -fobjc-arc -Wall -Wextra -Werror -framework Foundation \
-  -framework Accelerate -lc++ Sources/{Engine,English,Learning}.m -lsqlite3 \
+clang -std=c11 -ISources -O2 -fobjc-arc -Wall -Wextra -Werror -framework Foundation \
+  -framework Accelerate -lc++ Sources/{Candidate,Engine,English,Learning}.m -lsqlite3 \
   build/SmartRanker.o MobileBench/probe.m -o build/variant-bench/Contents/Helpers/QingPinProbe
 python Training/variants/evaluate.py build/variant-splits/dev.tsv --app "$BASE_APP" \
   --bench build/variant-bench --model "$MODELS" --pool build/variant-pool \
