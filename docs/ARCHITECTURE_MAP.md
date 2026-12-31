@@ -1,5 +1,39 @@
 # 字在输入法工程索引
 
+## 一次选词经过哪些步骤
+
+对照[首页结构图](../README.md#拼音怎样变成汉字)，可以用三个问题追踪一次输入。哪些字词能匹配这串按键？哪一种说法更符合上文？选中后还剩多少拼音？
+
+| 步骤 | 程序怎样处理 | 代码入口 |
+|---|---|---|
+| 1. 接收按键 | 会话保留原始按键，另算查词用的键串。Mac 双拼可先展开读音，iOS 九宫格从数字查可能的音节。分号快捷短语走单独的命令路径 | [Session.m](../Sources/Session.m) 的 `update:committing:`、[QuickText.m](../Sources/QuickText.m) |
+| 2. 找候选 | 构建时把公开词表编成 `words.bin`，运行时只读映射。引擎按读音、词频和切分方式找候选。例如 `fangan` 可以切成 `fang + an`（方案）或 `fan + gan`（反感） | [lexicon.py](../Tools/lexicon.py)、[Engine.m](../Sources/Engine.m) 的 `lookup:` 和 `lookupT9:` |
+| 3. 合并 Mac 扩展词 | 手动新增和文件导入共用扩展词库。启用的词条按全拼和多字简拼建索引。当前查词键完整命中时，最多取 64 个扩展词，按权重排在前面，再补上文字不重复的内置候选 | [UserEntries.m](../Sources/UserEntries.m) 的 `previewFile:error:`、[Engine.m](../Sources/Engine.m) 的 `parseVocabulary:into:error:` 和 `_extra[input]` |
+| 4. 比较不同说法 | 首项带 `customWord` 标记时直接保留这批候选。普通候选可由本地模型结合上文打分。拼长句时，引擎还会沿不同分词路径组出新候选，边搜索边比较得分 | [SmartRanker.mm](../Sources/SmartRanker.mm) 的 `rank:input:context:state:` 和 `runNeuralWordLatticeBeam`、[NativeRanker.hpp](../Sources/NativeRanker.hpp) |
+| 5. 应用本机偏好 | 启用学习时，已学词组可参与普通拼音组词。显示前，个人词频、相邻搭配、置顶和降低排序还可能调整候选顺序 | [Session.m](../Sources/Session.m)、[Learning.m](../Sources/Learning.m) |
+| 6. 处理选择 | 每项同时带文字和覆盖的按键数 `consumed`。在 `shurufa` 中选「输入法」用完 7 键，选「输入」只用 5 键，剩下 `fa` 继续查词。「输入」可临时作为下一段的上文 | [Candidate.h](../Sources/Candidate.h)、[Session.m](../Sources/Session.m) 的 `chooseCandidate:` |
+| 7. 确认上屏 | Mac 通过输入法客户端写入，iOS 键盘通过文本代理写入。确认成功后才记录符合条件的选择。暂停学习或处于安全输入状态时跳过学习 | [Client.m](../Sources/Client.m)、[KeyboardViewController.m](../iOS/Keyboard/KeyboardViewController.m) |
+
+### 同一串拼音为什么有不同首选
+
+下表用公开词库和随包模型做[离线回放](../MobileBench/probe.m)，另用临时词库导入 [CSV](MAC_GUIDE.md#导入个人词库) 数据行 `便衣,bian yi,`。各行均未叠加个人学习，智能模式等待排序完成。
+
+| 按键 | 上文 | 条件 | 前三项 |
+|---|---|---|---|
+| `bianyi` | 无 | 基础查词 | 编译、变异、便衣 |
+| `bianyi` | 病毒发生了 | 智能选词 | 变异、编译、便衣 |
+| `bianyi` | 这段代码还没有 | 智能选词 | 编译、便宜、变异 |
+| `bianyi` | 病毒发生了 | 启用导入分组，跳过模型重排 | 便衣、编译、变异 |
+| `by` | 病毒发生了 | 同一分组，简拼命中 | 便衣、不要、不用 |
+
+停用示例分组后，`bianyi` 的基础首选恢复为「编译」。内置词库本来就有「便衣」，所以停用分组只撤掉了导入词的优先级。「便衣」仍能作为普通候选出现。
+
+### 模型没算完怎么办
+
+[智能排序](../Sources/SmartRanker.mm)的同步等待预算为 6 ms。关闭智能选词或模型尚未就绪时，基础查词仍可用。超时后先返回已完成的中间结果，没有中间结果就沿用原候选。
+
+部分拼写变体和九宫格请求允许在 60 ms 内补充排序。[会话](../Sources/Session.m)会核对请求、拼音串和选择状态。继续打字、翻页、选词或切换客户端使旧请求失效，晚到结果不会自行上屏。若候选正确但文字没有写入，请继续看[输入框与上屏回归](INPUT_RECOVERY.md)。
+
 ## 运行时边界
 
 | 边界 | 入口与依赖 |

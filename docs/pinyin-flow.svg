@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1120" viewBox="-20 0 1120 1120" role="img" aria-labelledby="title description" lang="zh-Hans">
+  <title id="title">字在怎样把 bianyi 变成候选词</title>
+  <desc id="description">内置词库与 Mac 扩展词库分别按键串查词。没有命中扩展词时，智能排序可按上文选出变异或编译。导入便衣并命中后，跳过模型重排。经过本机偏好调整，用户可以分段选词或确认上屏。</desc>
+  <defs>
+    <style>
+      text { font-family: "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-size: 23px; fill: #162e32 }
+      .head { font-size: 29px; font-weight: 650 }
+      .detail { font-size: 21px; fill: #415962 }
+      .sub { font-size: 20px; font-weight: 550 }
+      .mono { font-family: "SF Mono",Menlo,Consolas,monospace; font-size: 25px; font-weight: 550 }
+      .white { fill: #fff }
+      .green { fill: #00654d }
+      .blue { fill: #225997 }
+      .rail { fill: none; stroke: #557078; stroke-width: 3; stroke-linejoin: round }
+      .panel { fill: #fff; stroke: #ccd8dc; stroke-width: 2 }
+      .icon { fill: none; stroke: currentColor; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round }
+    </style>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 10 5 0 10Z" fill="#557078"/>
+    </marker>
+    <marker id="again" markerWidth="12" markerHeight="12" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 10 5 0 10Z" fill="#0a8264"/>
+    </marker>
+  </defs>
+
+  <rect x="-20" width="1120" height="1120" rx="28" fill="#f5f8f8"/>
+  <!-- The left return path carries only unconsumed input. -->
+  <path d="M72 1026H48Q25 1026 25 1003V96Q25 73 48 73H69" stroke="#0a8264" stroke-width="3" stroke-dasharray="9 7" fill="none" marker-end="url(#again)"/>
+  <g class="rail" marker-end="url(#arrow)">
+    <path d="M540 127V152H299V178"/>
+    <path d="M540 152H781V178"/>
+    <path d="M299 365V412"/>
+    <path d="M781 365V412"/>
+    <path d="M299 494V546"/>
+    <path d="M781 494V546"/>
+    <path d="M299 759V807"/>
+    <path d="M781 759V807"/>
+    <path d="M540 918V944H299V970"/>
+    <path d="M540 944H781V970"/>
+  </g>
+
+  <rect x="72" y="25" width="936" height="102" rx="20" fill="#142f33"/>
+  <g transform="translate(102 54)" class="icon" color="#d7f56f">
+    <rect x="0" y="3" width="52" height="36" rx="6"/>
+    <path d="M9 13h2m8 0h2m9 0h2m9 0h2M9 21h2m8 0h2m9 0h2m9 0h2M16 30h20"/>
+  </g>
+  <text x="177" y="86" class="head white">输入拼音</text>
+  <g transform="translate(342 45)" text-anchor="middle">
+    <g fill="#fff">
+      <rect width="53" height="60" rx="10"/><rect x="61" width="53" height="60" rx="10"/>
+      <rect x="122" width="53" height="60" rx="10"/><rect x="183" width="53" height="60" rx="10"/>
+      <rect x="244" width="53" height="60" rx="10"/><rect x="305" width="53" height="60" rx="10"/>
+    </g>
+    <text class="mono" y="39" x="26 87 148 209 270 331">bianyi</text>
+  </g>
+  <path d="M732 76h41m-11-10 11 10-11 10" class="icon" color="#d7f56f"/>
+  <text x="810" y="85" class="mono white">bian + yi</text>
+
+  <rect x="72" y="181" width="454" height="184" rx="20" class="panel"/>
+  <g class="icon" color="#00654d" transform="translate(101 207)">
+    <ellipse cx="18" cy="7" rx="17" ry="6"/><path d="M1 7v22c0 8 34 8 34 0V7M1 18c0 8 34 8 34 0"/>
+  </g>
+  <text x="152" y="237" class="head">内置词库</text>
+  <text x="101" y="278" class="detail">按读音查字词，比较词频和切分方式</text>
+  <rect x="100" y="298" width="398" height="47" rx="10" fill="#eff4f4"/>
+  <text x="120" y="330"><tspan font-weight="650">1 编译</tspan><tspan x="234">2 变异</tspan><tspan x="348">3 便衣</tspan><tspan x="450">…</tspan></text>
+
+  <rect x="554" y="181" width="454" height="184" rx="20" fill="#eef5ff" stroke="#b9d3f2" stroke-width="2"/>
+  <g class="icon" color="#225997" transform="translate(585 206)">
+    <path d="M18 1v23m-9-9 9 9 9-9M2 23v10h32V23"/>
+  </g>
+  <text x="634" y="237" class="head blue">用户扩展词库</text>
+  <rect x="905" y="208" width="76" height="36" rx="18" fill="#d8e8fd"/>
+  <text x="943" y="233" class="sub blue" text-anchor="middle">Mac</text>
+  <text x="584" y="278" class="detail">手动添加，或导入 TXT、CSV、TSV</text>
+  <rect x="582" y="298" width="398" height="47" rx="10" fill="white"/>
+  <text x="600" y="330" class="blue" font-weight="650">便衣</text>
+  <text x="682" y="329" class="mono blue">bianyi</text>
+  <text x="817" y="328" class="detail">简拼</text>
+  <text x="894" y="329" class="mono blue">by</text>
+
+  <rect x="72" y="415" width="936" height="79" rx="17" class="panel"/>
+  <text x="103" y="465" class="head">合并候选</text>
+  <path d="M260 435v39" stroke="#c7d4d7" stroke-width="2"/>
+  <text x="291" y="463">命中的扩展词按权重排在前面，再补上不重复的内置候选</text>
+  <rect x="164" y="503" width="270" height="34" rx="9" fill="#f5f8f8"/>
+  <rect x="681" y="503" width="200" height="34" rx="9" fill="#f5f8f8"/>
+  <text x="299" y="528" text-anchor="middle" class="sub green">未命中扩展词且模型可用</text>
+  <text x="781" y="528" text-anchor="middle" class="sub blue">首项为扩展词</text>
+
+  <rect x="72" y="549" width="454" height="210" rx="20" fill="#e1f5eb" stroke="#9dd9bf" stroke-width="2"/>
+  <text x="101" y="595" class="head green">8M 模型结合上文选词</text>
+  <text x="101" y="633" class="detail">为同音词和整句的不同组合打分</text>
+  <g fill="#fff">
+    <rect x="376" y="652" width="121" height="41" rx="10"/>
+    <rect x="376" y="704" width="121" height="41" rx="10"/>
+  </g>
+  <text x="102" y="681">病毒发生了</text>
+  <text x="102" y="733">这段代码还没有</text>
+  <path d="M309 672h43m-9-8 9 8-9 8M309 724h43m-9-8 9 8-9 8" class="icon" color="#11805f"/>
+  <text x="437" y="681" text-anchor="middle" class="green" font-weight="700">变异</text>
+  <text x="437" y="733" text-anchor="middle" class="green" font-weight="700">编译</text>
+
+  <rect x="554" y="549" width="454" height="210" rx="20" fill="#eef5ff" stroke="#b9d3f2" stroke-width="2"/>
+  <text x="584" y="595" class="head blue">跳过模型重排</text>
+  <text x="584" y="633" class="detail">导入“便衣”并启用该分组</text>
+  <rect x="582" y="649" width="398" height="57" rx="13" fill="white"/>
+  <rect x="592" y="654" width="98" height="47" rx="9" fill="#d8e8fd"/>
+  <text x="606" y="686"><tspan class="blue" font-weight="700">1 便衣</tspan><tspan x="718">2 编译</tspan><tspan x="832">3 变异</tspan><tspan x="935">…</tspan></text>
+
+  <text x="781" y="741" text-anchor="middle" class="sub blue">停用该组后，基础首选恢复为“编译”</text>
+
+  <rect x="72" y="810" width="936" height="108" rx="20" class="panel"/>
+  <text x="102" y="856" class="head">按本机偏好调整顺序</text>
+  <text x="102" y="894" class="detail">考虑个人词频、手动置顶或降低排序</text>
+  <path d="M521 833v62" stroke="#c7d4d7" stroke-width="2"/>
+  <text x="560" y="855" class="head">选择候选</text>
+  <text x="560" y="894" class="detail">空格、数字键、鼠标或触控</text>
+  <g class="icon" color="#0a8264" transform="translate(930 848)">
+    <circle cx="15" cy="15" r="21"/><path d="m5 15 7 7 14-15"/>
+  </g>
+
+  <rect x="72" y="973" width="454" height="117" rx="20" class="panel"/>
+  <text x="102" y="1021" class="head green">还有拼音，继续查词</text>
+  <text x="102" y="1063" class="detail">shurufa 选“输入”后，还剩 fa</text>
+  <rect x="554" y="973" width="454" height="117" rx="20" fill="#142f33"/>
+  <text x="584" y="1021" class="head white">选完后写入输入框</text>
+  <text x="584" y="1063" class="detail white">确认上屏后，符合条件才学习</text>
+</svg>
