@@ -104,6 +104,27 @@ static BOOL asciiLetter(unichar c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
+typedef NS_ENUM(NSUInteger, QPSuffixMatch) { QPNoSuffix, QPPartialSuffix, QPExactSuffix };
+
+// Only the short, ambiguous part after the first dot needs lookahead.
+static QPSuffixMatch addressSuffix(NSString *tail) {
+    static NSSet *suffixes, *prefixes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        suffixes = [NSSet setWithArray:[@"com cn net org edu gov mil int io co ai me cc tv uk us jp de fr hk tw au ca "
+            "dev app tech xyz site info biz online cloud top store shop pro vip name mobi museum travel "
+            "txt md pdf csv tsv json xml html css jpg jpeg png gif svg zip doc docx xls xlsx ppt pptx"
+            componentsSeparatedByString:@" "]];
+        NSMutableSet *partial = [NSMutableSet set];
+        for (NSString *s in suffixes)
+            for (NSUInteger i=1; i<s.length; ++i) [partial addObject:[s substringToIndex:i]];
+        prefixes = partial;
+    });
+    NSString *lower = tail.lowercaseString;
+    if ([suffixes containsObject:lower]) return QPExactSuffix;
+    return [prefixes containsObject:lower] ? QPPartialSuffix : QPNoSuffix;
+}
+
 static NSString *spacedCommit(NSString *text) {
     if (text.length < 2) return text;
     NSUInteger start = 0;
@@ -154,6 +175,7 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
     unichar _pairKey;
     NSUInteger _insertion;
     NSUInteger _literalTriggerLength;
+    Candidate *_dotChoice;
     NSArray<NSString *> *_doubleParts;
 #endif
     NSString *_chosenKey, *_chosenWord;
@@ -776,6 +798,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 
 - (void)resetCompositionBuffers {
 #if TARGET_OS_OSX
+    _dotChoice = nil;
     _literalTriggerLength = 0;
     _insertion = 0;
     _doubleParts = nil;
@@ -850,6 +873,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     if (prefix.length || !raw.length || [raw hasPrefix:@";"] || !_ranker.enabled) _rankState=nil;
     _raw = raw;
 #if TARGET_OS_OSX
+    _dotChoice = nil;
     _literalTriggerLength = 0;
     _insertion = raw.length;
     _doubleParts = nil;
@@ -1216,6 +1240,11 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 
 - (NSString *)preedit {
 #if TARGET_OS_OSX
+    if (_dotChoice) {
+        NSString *tail = [_raw substringFromIndex:_literalTriggerLength];
+        if (addressSuffix(tail) != QPExactSuffix)
+            return [[self outputText:self.sentenceHead] stringByAppendingString:tail];
+    }
     if (_pairClose) return [NSString stringWithFormat:@"%@%@%@", _pairOpen, self.innerPreedit, _pairClose];
 #endif
     return self.innerPreedit;
@@ -1368,6 +1397,22 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 }
 
 #if TARGET_OS_OSX
+- (NSString *)sentenceHead {
+    NSString *head = _dotChoice.text;
+    if (_typingOptions & QPAutoSpace) head = spacedCommit(head);
+    return [head stringByAppendingString:_englishPunctuation ? @"." : @"。"];
+}
+
+- (BOOL)addressHead {
+    NSString *lower = _raw.lowercaseString;
+    if ([@[@"www",@"mail",@"webmail",@"api",@"docs",@"blog",@"cdn",@"ftp",@"smtp",@"imap",@"dev"] containsObject:lower])
+        return YES;
+    Candidate *first = _items.firstObject;
+    return _spelling == QPFullPinyin && lower.length >= 3 && !first.rawLetters &&
+        [first.text.lowercaseString isEqual:lower] &&
+        [_engine fullPathCost:lower.UTF8String length:(int)lower.length] == INT_MAX;
+}
+
 // Keep the literal entirely in the marked range. No lookup, learning, or
 // access to the surrounding field. A leading grave accent is an explicit escape.
 - (BOOL)literalKey:(NSUInteger)key character:(unichar)c text:(NSString *)text {
@@ -1396,6 +1441,42 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     } else return NO;
     return YES;
 }
+
+// A dot can end a Chinese sentence or begin a domain suffix. Keep both
+// interpretations in the same mark until the next keys disambiguate them.
+- (BOOL)dotKey:(NSUInteger)key character:(unichar)c text:(NSString *)text flags:(NSEventModifierFlags)flags {
+    if (key == kVK_Escape || key == kVK_Delete)
+        return [self literalKey:key character:c text:text];
+    BOOL finish = key == kVK_Return || key == kVK_ANSI_KeypadEnter || c == ' ';
+    if (!finish && (c < 33 || c > 126)) return NO;
+    if (c == 96) { _dotChoice = nil; return YES; }
+    NSString *tail = [_raw substringFromIndex:_literalTriggerLength];
+    if (asciiLetter(c)) {
+        tail = [tail stringByAppendingString:text];
+        if (addressSuffix(tail) != QPNoSuffix)
+            return [self literalKey:key character:c text:text];
+    } else if (addressSuffix(tail) == QPExactSuffix ||
+               (!finish && tail.length && [@"@.+_-" containsString:text])) {
+        _dotChoice = nil;
+        return [self literalKey:key character:c text:text];
+    }
+    if (_commitPaused) return YES;
+    NSString *prefix = self.sentenceHead;
+    [self confirmChoice:_dotChoice];
+    [self update:tail committing:prefix];
+    if (asciiLetter(c) || (finish && !tail.length)) {
+        _commit = prefix;
+        return YES;
+    }
+    // Resolve an incomplete suffix as ordinary pinyin, including its
+    // terminating key. Client delivers the combined result in one mutation.
+    if (![self ordinaryKey:key character:c characters:text flags:flags numeric:NO]) {
+        _commit = [tail stringByAppendingString:text];
+        [self update:@""];
+    }
+    _commit = [prefix stringByAppendingString:(_commit ?: @"")];
+    return YES;
+}
 #endif
 
 - (BOOL)handleKey:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags {
@@ -1413,7 +1494,6 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     if (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
                  NSEventModifierFlagControl | NSEventModifierFlagCapsLock)) { [self breakPhrase]; return NO; }
     unichar c = characters.length == 1 ? [characters characterAtIndex:0] : 0;
-    BOOL directRows = NO;
 #if TARGET_OS_OSX
     if (_shortcut && !_parts) {
         BOOL calc = [_raw hasPrefix:@";:v"] || ([_raw hasPrefix:@";v"] &&
@@ -1426,12 +1506,32 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         if (calc && c == '=' && !_tip)
             return _commitPaused || [self chooseCandidate:_items.count == 2 ? 1 : 0];
     }
+    if (_dotChoice) return [self dotKey:key character:c text:characters flags:flags];
+    if (_literalTriggerLength) return [self literalKey:key character:c text:characters];
     BOOL plain = !_parts && !_shortcut && !_pairClose && !_inlinePrefix.length && !_terminal;
-    if (_literalTriggerLength || (plain && (_typingOptions & QPSmartASCII) && _insertion == _raw.length &&
-        ((!_raw.length && c == 96) || (c == '@' && _raw.length) ||
-         (c == '.' && [_raw.lowercaseString isEqual:@"www"]) ||
-         (c == ':' && [@[@"http",@"https",@"ftp"] containsObject:_raw.lowercaseString]))))
-        return [self literalKey:key character:c text:characters];
+    if (plain && (_typingOptions & QPSmartASCII) && _insertion == _raw.length) {
+        if (c == 96) return [self literalKey:key character:c text:_raw.length ? @"" : characters];
+        if ((c == '@' && _raw.length) ||
+            (c == ':' && [@[@"http",@"https",@"ftp"] containsObject:_raw.lowercaseString]))
+            return [self literalKey:key character:c text:characters];
+        if (c == '.' && _raw.length >= 2 && !_selection && !_expanded && ![_raw containsString:@"'"]) {
+            if ([self addressHead]) return [self literalKey:key character:c text:characters];
+            Candidate *first = _items.firstObject;
+            if (!(_pagingKeys & QPPageCommaPeriod) && _spelling == QPFullPinyin &&
+                first.consumed == _raw.length && ![first isKindOfClass:QPDirectPhrase.class]) {
+                _dotChoice = first;
+                return [self literalKey:key character:c text:characters];
+            }
+        }
+    }
+#endif
+    return [self ordinaryKey:key character:c characters:characters flags:flags numeric:numeric];
+}
+
+- (BOOL)ordinaryKey:(NSUInteger)key character:(unichar)c characters:(NSString *)characters
+              flags:(NSEventModifierFlags)flags numeric:(BOOL)numeric {
+    BOOL directRows = NO;
+#if TARGET_OS_OSX
     if ((_typingOptions & QPEditPinyin) && !_parts && !_shortcut && _raw.length &&
         (!(flags & NSEventModifierFlagShift) || asciiLetter(c))) {
         if (key == kVK_LeftArrow || key == kVK_RightArrow || key == kVK_Home || key == kVK_End) {
