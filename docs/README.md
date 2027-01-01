@@ -6,7 +6,7 @@
 
 | 要做什么 | 先看哪里 |
 |---|---|
-| 在 Mac 安装或覆盖旧版 | [下载和安装](../README.md#快速安装)。1.0.10 解压后打开 `ZiZaiInstaller.app` |
+| 在 Mac 安装或覆盖旧版 | [下载和安装](../README.md#快速安装)。1.0.9 解压后打开 `ZiZaiInstaller.app` |
 | 设置翻页、双拼、加词和常用回复 | [Mac 使用指南](MAC_GUIDE.md) · [词库模板](vocabulary.csv) · [换机和恢复](MAC_GUIDE.md#换机或恢复) |
 | 设置手机键盘，确认学习和清空方式 | [启用键盘](../iOS/README.md#启用键盘) · [设置和学习数据](../iOS/README.md#设置和学习数据) |
 | 网页候选消失、按空格没有写入 | [先按现象排查](MAC_GUIDE.md#网页输入遇到问题) · [连续输入与切框的判断依据](INPUT_RECOVERY.md) |

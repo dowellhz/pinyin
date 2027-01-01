@@ -81,7 +81,7 @@ static BOOL validKeys(NSArray *keys) {
         _pairPunctuation = [settings boolForKey:@"PairPunctuation"];
         NSNumber *paging = [settings objectForKey:@"CandidatePagingKeys"];
         _pagingKeys = [paging isKindOfClass:NSNumber.class]
-            ? paging.unsignedIntegerValue & QPPageAll : QPPageDefault;
+            ? paging.unsignedIntegerValue & (QPPageDefault | QPPageTab) : QPPageDefault;
         _tapEnabled=![settings boolForKey:@"DisableShiftTap"];
         _remember=[settings boolForKey:@"RememberApps"];
         // Before the two options were separated, remembering apps also restored ABC.
@@ -135,7 +135,7 @@ static BOOL validKeys(NSArray *keys) {
     BOOL legacy = !values[@"restoreFromABC"];
     if (values.count + legacy != schema.count) return NO;
     NSDictionary *limits = @{@"layout":@(QPMSPinyin), @"double":@(QPMSPinyin), @"sounds":@(QPFuzzyMask),
-        @"size":@24, @"count":@8, @"options":@(QPAllOptions), @"paging":@(QPPageAll)};
+        @"size":@24, @"count":@8, @"options":@(QPAllOptions), @"paging":@(QPPageDefault | QPPageTab)};
     for (NSString *key in schema) {
         id value = values[key];
         if ([key isEqual:@"keys"] || (legacy && [key isEqual:@"restoreFromABC"])) continue;

@@ -669,7 +669,7 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     [self typingOption:QPSmartASCII title:@"自动识别邮箱和网址" x:376 y:304];
     [self typingOption:QPAutoSpace title:@"中英文连续上屏时加空格" x:376 y:264];
     [self typingOption:QPCornerQuotes title:@"直角引号「」和『』" x:376 y:197];
-    label(_page,@"支持 mail.、https:// 和常见域名。输入前或拼音末尾按反引号可直输英文，回车或空格确认。",NSMakeRect(34,15,670,32),12,NO);
+    label(_page,@"网址支持 www. 和 https:// 开头。其他英文串可先按反引号，回车或空格确认。",NSMakeRect(34,15,670,32),12,NO);
     [self typingOption:QPTraditional title:@"繁体候选与输出" x:34 y:334];
     [self typingOption:QPWideASCII title:@"全角字母、数字和符号" x:376 y:334];
     _application = _modes.application;

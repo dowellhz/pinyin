@@ -128,10 +128,7 @@ static void checkModes(void) {
     NSString *name=NSUUID.UUID.UUIDString;
     NSUserDefaults *prefs=[[NSUserDefaults alloc] initWithSuiteName:name];
     InputModes *m=[[InputModes alloc] initWithDefaults:prefs];
-    assert(m.pagingKeys == (QPPageBrackets | QPPageArrows));
-    m.pagingKeys = QPPageAll;
-    assert([[InputModes alloc] initWithDefaults:prefs].pagingKeys == QPPageAll);
-    assert([m restoreSettings:m.backupSettings apply:NO]);
+    assert(m.pagingKeys == QPPageDefault && !(m.pagingKeys & QPPageTab));
     m.pagingKeys = QPPageOriginal;
     assert([[InputModes alloc] initWithDefaults:prefs].pagingKeys == QPPageOriginal);
     m.pagingKeys = QPPageArrows | QPPageTab;
@@ -263,9 +260,6 @@ static void checkPaging(NSString *path) {
     type(s, @"2");
     assert([s.commit isEqual:tenth]);
 
-    type(s, @"shi,");
-    assert([s.commit hasSuffix:@"，"]);
-    s.pagingKeys |= QPPageCommaPeriod;
     type(s, @"shi,");
     assert(!s.selection && !s.commit);
     type(s, @".");

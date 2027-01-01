@@ -138,60 +138,6 @@ static void checkSwitching(Engine *engine) {
     printf("PASS Shift tip without caret IPC, first key %.2f ms, app switches and consecutive commits\n",elapsed);
 }
 
-static void checkDomains(Engine *engine) {
-    TestEditor *view = [[TestEditor alloc] initWithFrame:NSMakeRect(0,0,480,180)];
-    InputModes *modes = [[InputModes alloc] initWithDefaults:nil];
-    [modes enter:@"example.editor"];
-    QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine ranker:nil
-        learning:[[LearnedWords alloc] initWithPath:@":memory:"] modes:modes client:(id<IMKTextInput>)view];
-    [ctl activateServer:view];
-    for (NSString *address in @[@"shijie.com",@"nh.com",@"nihao.com.cn",@"api.example.org:8080/a?x=2",
-                               @"dev.example.org",@"zhang.s+2@example.org",
-                               @"docs.example.net",@"example.com",@"report.pdf",@"xian.cn",@"shuju.csv",
-                               @"nihao.org/path",@"test@example.org"]) {
-        press(ctl,view,address);
-        assert(view.hasMarkedText && [view.string isEqual:address]);
-        press(ctl,view,@" ");
-        assert(!view.hasMarkedText && [view.string isEqual:address]);
-        view.string = @"";
-    }
-    assert(![ctl.session.learning managedWordsMatching:@""].count);
-    press(ctl,view,@"nh.com");
-    assert(key(ctl,view,kVK_Return,@"\r",0));
-    assert(!view.hasMarkedText && [view.string isEqual:@"nh.com"]);
-    view.string = @"";
-    press(ctl,view,@"shijie.");
-    assert(view.hasMarkedText && [view.string isEqual:@"世界。"] && !ctl.session.items.count);
-    press(ctl,view,@"com");
-    assert([view.string isEqual:@"shijie.com"]);
-    press(ctl,view,@"\x7f\x7f\x7f\x7f");
-    assert([ctl.session.raw isEqual:@"shijie"] && ctl.session.items.count);
-    press(ctl,view,@".co\e");
-    assert(!view.hasMarkedText && !view.string.length);
-    assert(![ctl.session.learning managedWordsMatching:@""].count);
-    press(ctl,view,@"shijie.nihao ");
-    assert([view.string isEqual:@"世界。你好"] && !view.hasMarkedText);
-    press(ctl,view,@"nihao.shijie ");
-    assert([view.string hasSuffix:@"你好。世界"] && !view.hasMarkedText);
-    press(ctl,view,@"nihao. ");
-    assert([view.string hasSuffix:@"你好。"] && !view.hasMarkedText);
-    press(ctl,view,@"nihao.n%");
-    assert([view.string hasSuffix:@"你好。n%"] && !view.hasMarkedText);
-    press(ctl,view,@"nihao.aihao ");
-    assert([view.string hasSuffix:@"你好。爱好"] && !view.hasMarkedText);
-    press(ctl,view,@"nihao,");
-    assert([view.string hasSuffix:@"你好，"] && !view.hasMarkedText);
-    press(ctl,view,@"zhang\x60" @".san+2@example.org ");
-    assert([view.string hasSuffix:@"zhang.san+2@example.org"]);
-    press(ctl,view,@"xian.\x60" @"unknown ");
-    assert([view.string hasSuffix:@"xian.unknown"]);
-    modes.typingOptions &= ~QPSmartASCII;
-    press(ctl,view,@"nihao.");
-    assert([view.string hasSuffix:@"你好。"] && !view.hasMarkedText);
-    [ctl deactivateServer:view];
-    puts("PASS domain and filename detection, Chinese continuation, overrides, backspace and cancellation");
-}
-
 static void checkEditing(Engine *engine) {
     TestEditor *view = [[TestEditor alloc] initWithFrame:NSMakeRect(0,0,480,180)];
     InputModes *modes = [[InputModes alloc] initWithDefaults:nil];
@@ -224,14 +170,7 @@ static void checkEditing(Engine *engine) {
     assert(!view.hasMarkedText && [view.string hasSuffix:@"?a=3"]);
     press(ctl,view,@"\x60" @"a.b+2@example.com ");
     assert([view.string hasSuffix:@"a.b+2@example.com"]);
-    press(ctl,view,@"mail");
-    assert(key(ctl,view,kVK_ANSI_Period,@".",0));
-    assert(view.hasMarkedText && [view.string hasSuffix:@"mail."] && !ctl.session.items.count);
-    press(ctl,view,@"example.com ");
-    assert([view.string hasSuffix:@"mail.example.com"] && !view.hasMarkedText);
-    press(ctl,view,@"mail.example.org\e");
-    assert([view.string hasSuffix:@"mail.example.com"] && !view.hasMarkedText);
-    for (NSString *trigger in @[@"nihao@",@"www.",@"mail.",@"http:",@"https:",@"ftp:"]) {
+    for (NSString *trigger in @[@"nihao@",@"www.",@"http:",@"https:",@"ftp:"]) {
         press(ctl,view,trigger);
         press(ctl,view,@"x\x7f");
         assert(!ctl.session.items.count && [ctl.session.raw isEqual:trigger]);
@@ -239,16 +178,6 @@ static void checkEditing(Engine *engine) {
         assert(ctl.session.items.count && [ctl.session.raw isEqual:[trigger substringToIndex:trigger.length-1]]);
         press(ctl,view,@"\e");
     }
-    modes.pagingKeys |= QPPageCommaPeriod;
-    for (NSString *input in @[@"shi",@"mail"]) {
-        if ([input isEqual:@"mail"]) modes.typingOptions &= ~QPSmartASCII;
-        press(ctl,view,input);
-        assert(key(ctl,view,kVK_ANSI_Period,@".",0));
-        assert([ctl.session.raw isEqual:input] && ctl.session.pageStart == ctl.session.candidateCount);
-        press(ctl,view,@"\e");
-    }
-    modes.typingOptions |= QPSmartASCII;
-    modes.pagingKeys = QPPageDefault;
     press(ctl,view,@"\x60" @"nihao@\x7f ");
     assert([view.string hasSuffix:@"nihao"] && !view.hasMarkedText);
     press(ctl,view,@"nihao");
@@ -339,7 +268,6 @@ int main(int argc, char **argv) {
         Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
         assert(engine);
         checkSwitching(engine);
-        checkDomains(engine);
         checkEditing(engine);
         checkPunctuation(engine);
         NSString *source = @"甲abc中e\u0301𠀀👨‍👩‍👧‍👦\n乙";

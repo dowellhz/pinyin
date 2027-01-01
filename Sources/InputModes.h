@@ -6,8 +6,7 @@ typedef NS_OPTIONS(NSUInteger, QPPagingKeys) {
     QPPageBrackets = 1 << 1,
     QPPageArrows = 1 << 2,
     QPPageTab = 1 << 3,
-    QPPageDefault = QPPageBrackets | QPPageArrows,
-    QPPageAll = QPPageDefault | QPPageCommaPeriod | QPPageTab
+    QPPageDefault = QPPageCommaPeriod | QPPageBrackets | QPPageArrows
 };
 
 typedef NS_ENUM(NSInteger, QPAppLanguage) {

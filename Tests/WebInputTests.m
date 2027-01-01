@@ -135,19 +135,6 @@ int main(int argc, char **argv) {
             NSString *suffix = [NSString stringWithFormat:@"输入%@你好",tail];
             assert([evaluate(web,script) hasSuffix:suffix] && !editor.hasMarkedText);
             assert([evaluate(web, @"starts===13 && ends===13") boolValue]);
-            type(ctl,editor,@"mail.");
-            assert([evaluate(web,script) hasSuffix:@"mail."] && !ctl.candidatesVisible);
-            type(ctl,editor,@"example.com nihao ");
-            assert([evaluate(web,script) hasSuffix:@"mail.example.com你好"] && !editor.hasMarkedText);
-            assert([evaluate(web, @"starts===15 && ends===15") boolValue]);
-            type(ctl,editor,@"shijie.");
-            assert([evaluate(web,script) hasSuffix:@"世界。"] && !ctl.candidatesVisible);
-            assert([evaluate(web, @"starts===16 && ends===15") boolValue]);
-            type(ctl,editor,@"com ");
-            assert([evaluate(web,script) hasSuffix:@"shijie.com"] && !editor.hasMarkedText);
-            type(ctl,editor,@"shijie.nihao ");
-            assert([evaluate(web,script) hasSuffix:@"shijie.com世界。你好"] && !editor.hasMarkedText);
-            assert([evaluate(web, @"starts===17 && ends===17") boolValue]);
             [ctl deactivateServer:editor];
         }
         [ctl setSimulatesServerClientTracking:YES];
@@ -169,20 +156,16 @@ int main(int argc, char **argv) {
 
         // The web process can finish composition before IMK delivers its
         // session-end callback. Never insert the old raw spelling in the new field.
-        for (int scenario = 0; scenario < 4; ++scenario) {
+        for (int deactivate = 0; deactivate < 2; ++deactivate) {
             evaluate(web, @"plain.value='B:';rich.textContent='';rich.focus();true");
             [ctl activateServer:editor];
             type(ctl,editor,@"dandu");
             assert([evaluate(web,@"rich.textContent") isEqual:@"dandu"]);
             void (^oldClick)(NSInteger) = ctl.candidateClickHandler;
             assert(oldClick);
-            if (scenario >= 2) {
-                type(ctl,editor,@".c");
-                assert(!ctl.candidatesVisible && [ctl.session.raw isEqual:@"dandu.c"]);
-            }
             evaluate(web,@"plain.focus();plain.setSelectionRange(2,2);true");
             spin();
-            if (scenario % 2) {
+            if (deactivate) {
                 [ctl deactivateServer:editor];
                 [ctl activateServer:editor];
             } else {

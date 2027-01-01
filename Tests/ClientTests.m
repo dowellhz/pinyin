@@ -514,7 +514,6 @@ static void checkController(Engine *engine) {
         assert(modes.usesEnglishPunctuation);
         controllerType(ctl, doc, @"nihao!");
         assert([doc.text isEqual:@"你好!"] && !doc.marked.length && doc.insertCalls == 1);
-        modes.pagingKeys |= QPPageCommaPeriod;
         controllerType(ctl, doc, @"shi.");
         assert(ctl.session.selection == PageSize && doc.insertCalls == 1);
         void (^oldPageClick)(NSInteger) = ctl.candidateClickHandler;
@@ -559,8 +558,6 @@ static void checkController(Engine *engine) {
         [ctl activateServer:doc];
         NSMenu *menu = [[ctl menu] itemWithTitle:@"候选翻页"].submenu;
         assert([menu itemWithTitle:@"快捷翻页（默认）"].state == NSControlStateValueOn);
-        assert(!(modes.pagingKeys & QPPageCommaPeriod));
-        modes.pagingKeys |= QPPageCommaPeriod;
         controllerType(ctl, doc, @"shi");
         assert(ctl.session.items.count > PageSize + 1);
         NSString *tenth = ctl.session.items[PageSize + 1].text;
