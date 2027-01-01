@@ -261,8 +261,8 @@ static void checkPaging(NSString *path) {
     assert([s.commit isEqual:tenth]);
 
     type(s, @"shi,");
-    assert(!s.selection && !s.commit);
-    type(s, @".");
+    assert([s.commit hasSuffix:@"，"] && !s.raw.length);
+    type(s, @"shi.");
     assert(s.pageStart == PageSize && !s.expanded);
     type(s, @"]");
     assert(s.pageStart == 2 * PageSize);
@@ -310,6 +310,48 @@ static void checkPaging(NSString *path) {
     type(s, @"shi]");
     assert([s.commit hasSuffix:@"】"]);
     assert(![s key:0 characters:@"1" flags:0] && ![s key:0 characters:@"." flags:0]);
+
+    s.typingOptions = QPSmartASCII;
+    type(s, @"shi.");
+    assert([s.commit hasSuffix:@"。"] && !s.raw.length);
+    engine.limit = GridSize + 1;
+    for (NSNumber *width in @[@5,@7,@8]) {
+        s.candidateCount = width.integerValue;
+        type(s, @"shi.");
+        assert(s.pageStart == s.candidateCount);
+        type(s, @",");
+        assert(!s.pageStart && !s.commit);
+        type(s, @"a");
+        assert([s.preedit isEqual:@"shia"]);
+        [s clear];
+        type(s, @"shi..a");
+        assert([s.preedit isEqual:@"shia"]);
+        [s clear];
+        type(s, @"shi.");
+        [s turnPage:-1];
+        type(s, @"a");
+        assert([s.preedit isEqual:@"shia"]);
+        [s clear];
+    }
+    s.pagingKeys = QPPageOriginal;
+    type(s, @"ni.");
+    assert([s.commit hasSuffix:@"。"] && !s.raw.length);
+    s.pagingKeys = QPPageDefault;
+    s.englishPunctuation = YES;
+    type(s, @"shi,");
+    assert([s.commit hasSuffix:@","]);
+    s.typingOptions |= QPEditPinyin;
+    type(s, @"ni.hao");
+    assert(s.preeditSelection.location == s.preedit.length);
+    assert([s key:kVK_LeftArrow characters:@"" flags:0]);
+    assert([s.preedit isEqual:@"nihao"] && s.preeditSelection.location == 4);
+    [s clear];
+    type(s, @"mail.example.com/");
+    assert([s.preedit isEqual:@"mail.example.com/"]);
+    assert([s key:kVK_Delete characters:@"" flags:0]);
+    assert([s.items.firstObject.text isEqual:@"mail.example.com"]);
+    type(s, @" ");
+    assert([s.commit isEqual:@"mail.example.com"]);
 }
 
 @interface FakeBoard : NSObject

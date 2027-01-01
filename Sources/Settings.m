@@ -616,6 +616,8 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
     for (NSInteger i = 0; i < 4; ++i) {
         NSButton *b = check(_page,titles[i],34+342*(i%2),120-34*(i/2),(_modes.pagingKeys & (1<<i))!=0,self,@selector(paging:));
         b.tag = 1<<i;
+        if (b.tag == QPPageCommaPeriod)
+            b.toolTip = @"句号向后翻页。逗号在第一页确认候选并输入标点，在后续页向前翻页。";
         [controls addObject:b];
     }
     _displayButtons = controls;
@@ -625,6 +627,7 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
 - (void)paging:(NSButton *)sender {
     if (sender.state == NSControlStateValueOn) _modes.pagingKeys |= sender.tag;
     else _modes.pagingKeys &= ~sender.tag;
+    [self changePreview:nil];
 }
 - (void)resetPreview:(id)sender {
     (void)sender;
@@ -650,8 +653,12 @@ static NSPopUpButton *popup(NSView *page, NSArray *titles, NSInteger index, NSRe
         [_displayButtons[i] setFrameOrigin:origin];
     }
     _displayHint.frame = NSMakeRect(34,14,vertical ? 380 : 670,51);
-    _displayHint.stringValue = vertical ? @"竖排时开启上下键切行可按页翻，关闭则逐项移动。减号和等号始终可以翻页。"
-                                        : @"开启拼音光标后，可用数字选词，减号和等号翻页。";
+    if (vertical)
+        _displayHint.stringValue = @"竖排时开启上下键切行可按页翻，关闭则逐项移动。减号和等号始终可以翻页。";
+    else if (_modes.pagingKeys & QPPageCommaPeriod)
+        _displayHint.stringValue = @"有多页候选时，句号翻到下一页。逗号在第一页确认候选并输入标点，在其他页翻回上一页。";
+    else
+        _displayHint.stringValue = @"开启拼音光标后，可用数字选词，减号和等号翻页。";
     CGFloat scale = vertical ? MIN(1.0,270 / r.size.height) : 1;
     _preview.frame = NSMakeRect(vertical ? 495 : 34,vertical ? 284-r.size.height*scale : 222-r.size.height/2,
                                 r.size.width*scale,r.size.height*scale);

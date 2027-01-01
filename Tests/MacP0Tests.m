@@ -138,6 +138,61 @@ static void checkSwitching(Engine *engine) {
     printf("PASS Shift tip without caret IPC, first key %.2f ms, app switches and consecutive commits\n",elapsed);
 }
 
+static void checkPeriodPaging(Engine *engine) {
+    TestEditor *view = [[TestEditor alloc] initWithFrame:NSMakeRect(0,0,480,180)];
+    InputModes *modes = [[InputModes alloc] initWithDefaults:nil];
+    [modes enter:@"example.editor"];
+    LearnedWords *learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+    QingInputController *ctl = [[QingInputController alloc] initForTestingWithEngine:engine ranker:nil
+        learning:learning modes:modes client:(id<IMKTextInput>)view];
+    [ctl activateServer:view];
+    Session *s = ctl.session;
+    press(ctl,view,@"mail");
+    assert(key(ctl,view,kVK_ANSI_Period,@".",0));
+    assert(s.pageStart == 8 && [view.string isEqual:@"mail"] && ctl.candidatesVisible);
+    press(ctl,view,@"ab.com ");
+    assert([view.string isEqual:@"mail.ab.com"] && !view.hasMarkedText);
+    assert(![learning managedWordsMatching:@""].count);
+    press(ctl,view,@"nihao,");
+    assert([view.string hasSuffix:@"你好，"] && !view.hasMarkedText);
+    press(ctl,view,@"ni.");
+    assert(s.pageStart == 8);
+    NSString *word = s.items[9].text;
+    press(ctl,view,@"2");
+    assert([view.string hasSuffix:word] && !view.hasMarkedText);
+    press(ctl,view,@"ni.hao");
+    assert([s.items.firstObject.text isEqual:@"你好"]);
+    assert([s.items[1].text isEqual:@"ni.hao"] && ctl.candidatesVisible);
+    press(ctl,view,@" ");
+    assert([view.string hasSuffix:@"你好"] && !view.hasMarkedText);
+    press(ctl,view,@"ni.hao");
+    assert(key(ctl,view,kVK_Return,@"\r",0));
+    assert([view.string hasSuffix:@"ni.hao"] && !view.hasMarkedText);
+    for (NSString *input in @[@"wo.de", @"ke.ai", @"zhe.me"]) {
+        press(ctl,view,[input stringByReplacingOccurrencesOfString:@"." withString:@""]);
+        NSString *first = s.items.firstObject.text;
+        press(ctl,view,@"\e");
+        press(ctl,view,input);
+        assert([s.items.firstObject.text isEqual:first] && [s.items[1].text isEqual:input]);
+        press(ctl,view,@" ");
+        assert([view.string hasSuffix:first] && !view.hasMarkedText);
+    }
+    press(ctl,view,@"shi..a");
+    assert([s.preedit isEqual:@"shia"]);
+    press(ctl,view,@"\e" @"shi.,");
+    assert(!s.pageStart && [s.raw isEqual:@"shi"]);
+    press(ctl,view,@"\e" @"mail.q\x7f\x7f");
+    assert([s.raw isEqual:@"mail"] && [s.preedit isEqual:@"mail"] && s.items.count);
+    press(ctl,view,@"\e" @"mail.\e" @"nihao ");
+    assert([view.string hasSuffix:@"你好"] && !view.hasMarkedText);
+    modes.typingOptions &= ~QPSmartASCII;
+    press(ctl,view,@"ni.hao");
+    assert([s.preedit isEqual:@"nihao"] && [s.items.firstObject.text isEqual:@"你好"]);
+    press(ctl,view,@"\e");
+    [ctl deactivateServer:view];
+    puts("PASS comma on page one, period paging, Chinese selection and optional address candidate");
+}
+
 static void checkEditing(Engine *engine) {
     TestEditor *view = [[TestEditor alloc] initWithFrame:NSMakeRect(0,0,480,180)];
     InputModes *modes = [[InputModes alloc] initWithDefaults:nil];
@@ -268,6 +323,7 @@ int main(int argc, char **argv) {
         Engine *engine = [[Engine alloc] initWithPath:@(argv[1])];
         assert(engine);
         checkSwitching(engine);
+        checkPeriodPaging(engine);
         checkEditing(engine);
         checkPunctuation(engine);
         NSString *source = @"甲abc中e\u0301𠀀👨‍👩‍👧‍👦\n乙";

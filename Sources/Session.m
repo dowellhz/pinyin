@@ -142,6 +142,30 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
     }
     return result;
 }
+
+// The dot is a possible spelling of the raw input, not a change of input
+// mode. Keep all the normal candidates and their original consumption offsets.
+static NSArray<Candidate *> *withAddress(NSArray<Candidate *> *items, NSString *address, NSString *raw, Engine *engine) {
+    if (!address) return items;
+    static NSSet *suffixes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        suffixes = [NSSet setWithArray:[@"com cn org net edu gov io co ai me cc tv dev app tech xyz info biz vip top hk tw uk jp us de fr"
+                                        componentsSeparatedByString:@" "]];
+    });
+    // A suffix can itself be a syllable. A full reading keeps its first choice.
+    BOOL preferAddress = [suffixes containsObject:address.pathExtension.lowercaseString] &&
+                         [engine fullPathCost:raw.lowercaseString.UTF8String length:(int)raw.length] == INT_MAX;
+    NSMutableArray *list = items.mutableCopy;
+    for (Candidate *item in items) {
+        if ([item.text isEqual:address]) { [list removeObjectIdenticalTo:item]; break; }
+    }
+    QPDirectPhrase *literal = [QPDirectPhrase new];
+    literal.text = address;
+    literal.consumed = raw.length;
+    [list insertObject:literal atIndex:preferAddress || !list.count ? 0 : 1];
+    return list;
+}
 #endif
 
 @implementation Session {
@@ -154,6 +178,8 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
     unichar _pairKey;
     NSUInteger _insertion;
     NSUInteger _literalTriggerLength;
+    BOOL _periodPaged;
+    NSString *_address;
     NSArray<NSString *> *_doubleParts;
 #endif
     NSString *_chosenKey, *_chosenWord;
@@ -403,6 +429,7 @@ static NSArray<Candidate *> *withPhrases(NSArray<Candidate *> *items, NSArray<NS
     _rankState=nil;
     _context=nil;
 #if TARGET_OS_OSX
+    _periodPaged = NO;
     _spacingClass = 0;
 #endif
     _terminalClient=NULL;
@@ -776,6 +803,8 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 
 - (void)resetCompositionBuffers {
 #if TARGET_OS_OSX
+    _periodPaged = NO;
+    _address = nil;
     _literalTriggerLength = 0;
     _insertion = 0;
     _doubleParts = nil;
@@ -850,6 +879,8 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
     if (prefix.length || !raw.length || [raw hasPrefix:@";"] || !_ranker.enabled) _rankState=nil;
     _raw = raw;
 #if TARGET_OS_OSX
+    _periodPaged = NO;
+    _address = nil;
     _literalTriggerLength = 0;
     _insertion = raw.length;
     _doubleParts = nil;
@@ -1021,6 +1052,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
                 NSArray *display = QPCandidatesForDisplay(next,raw.length);
 #if TARGET_OS_OSX
                 display = withPhrases(withFullReading(display,fullReading,raw.length),phrases,raw.length);
+                display = withAddress(display,s->_address,raw,s->_engine);
 #endif
                 s->_refreshCandidates(^{ s->_items=display; });
             };
@@ -1137,7 +1169,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 
 - (NSRange)preeditSelection {
 #if TARGET_OS_OSX
-    if (!_parts && !_literalTriggerLength && ![_raw hasPrefix:@";"] && (_typingOptions & QPEditPinyin))
+    if (!_parts && !_address && !_literalTriggerLength && ![_raw hasPrefix:@";"] && (_typingOptions & QPEditPinyin))
         return NSMakeRange(_pairOpen.length + _insertion,0);
     if (_pairClose) return _revision ? NSMakeRange(_pairOpen.length + _editing, 1)
                                      : NSMakeRange(self.preedit.length - _pairClose.length, 0);
@@ -1170,6 +1202,9 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         }
         [lists addObject:characters];
     }
+#if TARGET_OS_OSX
+    _address = nil;
+#endif
     _parts = parts;
     _lists = lists;
     _picks = [NSMutableArray array];
@@ -1216,6 +1251,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 
 - (NSString *)preedit {
 #if TARGET_OS_OSX
+    if (_address) return _address;
     if (_pairClose) return [NSString stringWithFormat:@"%@%@%@", _pairOpen, self.innerPreedit, _pairClose];
 #endif
     return self.innerPreedit;
@@ -1289,6 +1325,9 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 }
 
 - (BOOL)chooseCandidate:(NSInteger)index {
+#if TARGET_OS_OSX
+    _periodPaged = NO;
+#endif
     [self cancelRanking];
     _commit = nil;
     _shortcut=[_raw hasPrefix:@";"];
@@ -1351,6 +1390,9 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 }
 
 - (BOOL)turnPage:(NSInteger)direction {
+#if TARGET_OS_OSX
+    _periodPaged = NO;
+#endif
     [self cancelRanking];
     _commit = nil;
     NSInteger size = self.pageCapacity;
@@ -1368,6 +1410,15 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 }
 
 #if TARGET_OS_OSX
+- (void)updateAddress:(NSString *)text {
+    // Only the candidate and marked text contain dots. Engine offsets always
+    // refer to the same letters as an ordinary Pinyin composition.
+    [self update:[text stringByReplacingOccurrencesOfString:@"." withString:@""]];
+    if (text.length == _raw.length) return;
+    _address = text;
+    _items = withAddress(_items,text,_raw,_engine);
+}
+
 // Keep the literal entirely in the marked range. No lookup, learning, or
 // access to the surrounding field. A leading grave accent is an explicit escape.
 - (BOOL)literalKey:(NSUInteger)key character:(unichar)c text:(NSString *)text {
@@ -1375,7 +1426,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         [self clear];
     } else if (key == kVK_Delete) {
         _raw = [_raw substringToIndex:_raw.length-1];
-        if (_raw.length < _literalTriggerLength) [self update:_raw];
+        if (_raw.length < _literalTriggerLength) [self updateAddress:_raw];
     } else if (key == kVK_Return || key == kVK_ANSI_KeypadEnter || c == ' ') {
         if (_commitPaused) return YES;
         _commit = [_raw hasPrefix:@"`"] && _raw.length > 1 ? [_raw substringFromIndex:1] : _raw;
@@ -1385,6 +1436,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         if (_raw.length >= 512) { if (_onLimitReached) _onLimitReached(); return YES; }
         if (!_literalTriggerLength) {
             [self breakPhrase];
+            if (_address) { _raw = _address; _address = nil; }
             _rankState = nil;
             _items = @[];
             _expanded = NO;
@@ -1399,6 +1451,10 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 #endif
 
 - (BOOL)handleKey:(NSUInteger)key characters:(NSString *)characters flags:(NSEventModifierFlags)flags {
+#if TARGET_OS_OSX
+    BOOL afterPeriod = _periodPaged;
+    _periodPaged = NO;
+#endif
     [self cancelRanking];
     _commit = nil;
     _shortcut=[_raw hasPrefix:@";"];
@@ -1427,6 +1483,35 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
             return _commitPaused || [self chooseCandidate:_items.count == 2 ? 1 : 0];
     }
     BOOL plain = !_parts && !_shortcut && !_pairClose && !_inlinePrefix.length && !_terminal;
+    BOOL smartDot = plain && (_typingOptions & QPSmartASCII) && (_pagingKeys & QPPageCommaPeriod) &&
+                    _spelling == QPFullPinyin && _insertion == _raw.length && !_commitPaused;
+    if (smartDot && afterPeriod && asciiLetter(c) && !(flags & NSEventModifierFlagDeviceIndependentFlagsMask)) {
+        NSString *head = _address ?: _raw;
+        [self updateAddress:[NSString stringWithFormat:@"%@.%@",head,characters]];
+        return YES;
+    }
+    if (_address) {
+        if (key == kVK_Delete) {
+            [self updateAddress:[_address substringToIndex:_address.length-1]];
+            return YES;
+        }
+        if (key == kVK_Return || key == kVK_ANSI_KeypadEnter) {
+            if (_commitPaused) return YES;
+            _shortcut = YES;
+            _commit = _address;
+            [self update:@""];
+            return YES;
+        }
+        if (asciiLetter(c) || (c == '.' && (NSInteger)_items.count <= _candidateCount && ![_address hasSuffix:@"."])) {
+            if (_raw.length >= MaxInput) return [self literalKey:key character:c text:characters];
+            [self updateAddress:[_address stringByAppendingString:characters]];
+            return YES;
+        }
+        if (c == ':' || (c == '/' && !_quickPick))
+            return [self literalKey:key character:c text:characters];
+        if ((_typingOptions & QPEditPinyin) && (key == kVK_LeftArrow || key == kVK_Home))
+            [self update:_raw];
+    }
     if (_literalTriggerLength || (plain && (_typingOptions & QPSmartASCII) && _insertion == _raw.length &&
         ((!_raw.length && c == 96) || (c == '@' && _raw.length) ||
          (c == '.' && [_raw.lowercaseString isEqual:@"www"]) ||
@@ -1514,9 +1599,20 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         BOOL shift = (flags & NSEventModifierFlagShift) != 0;
         if (key == kVK_Tab && (_pagingKeys & QPPageTab))
             return _commitPaused || [self turnPage:shift ? -1 : 1];
-        if (!shift && (((_pagingKeys & QPPageCommaPeriod) && (c == ',' || c == '.')) ||
-                       ((_pagingKeys & QPPageBrackets) && (c == '[' || c == ']'))))
-            return _commitPaused || [self turnPage:(c == ',' || c == '[') ? -1 : 1];
+        if (!shift && (_pagingKeys & QPPageCommaPeriod)) {
+            if (c == ',' && _commitPaused) return YES;
+            if (c == ',' && self.pageStart > 0) return [self turnPage:-1];
+            if (c == '.') {
+                if (_commitPaused) return YES;
+                BOOL first = smartDot && !_expanded && !self.pageStart && _raw.length < MaxInput &&
+                             ![_raw containsString:@"'"] && ![_address hasSuffix:@"."];
+                [self turnPage:1];
+                _periodPaged = first && self.pageStart > 0;
+                return YES;
+            }
+        }
+        if (!shift && (_pagingKeys & QPPageBrackets) && (c == '[' || c == ']'))
+            return _commitPaused || [self turnPage:c == '[' ? -1 : 1];
         directRows = !shift && (_pagingKeys & QPPageArrows);
     }
 #else

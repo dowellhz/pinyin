@@ -135,6 +135,18 @@ int main(int argc, char **argv) {
             NSString *suffix = [NSString stringWithFormat:@"输入%@你好",tail];
             assert([evaluate(web,script) hasSuffix:suffix] && !editor.hasMarkedText);
             assert([evaluate(web, @"starts===13 && ends===13") boolValue]);
+            type(ctl,editor,@"mail.");
+            assert(ctl.session.pageStart == ctl.session.candidateCount && ctl.candidatesVisible);
+            assert([evaluate(web,script) hasSuffix:@"mail"]);
+            type(ctl,editor,@"example.com ");
+            assert([evaluate(web,script) hasSuffix:@"mail.example.com"] && !editor.hasMarkedText);
+            type(ctl,editor,@"ni.hao");
+            assert(ctl.candidatesVisible && [ctl.session.items.firstObject.text isEqual:@"你好"]);
+            type(ctl,editor,@" nihao,");
+            assert([evaluate(web,script) hasSuffix:@"mail.example.com你好你好，"] && !editor.hasMarkedText);
+            assert([evaluate(web, @"starts===16 && ends===16") boolValue]);
+            type(ctl,editor,@"wo.de ");
+            assert([evaluate(web,script) hasSuffix:@"你好，我的"] && !editor.hasMarkedText);
             [ctl deactivateServer:editor];
         }
         [ctl setSimulatesServerClientTracking:YES];
@@ -156,16 +168,20 @@ int main(int argc, char **argv) {
 
         // The web process can finish composition before IMK delivers its
         // session-end callback. Never insert the old raw spelling in the new field.
-        for (int deactivate = 0; deactivate < 2; ++deactivate) {
+        for (int scenario = 0; scenario < 4; ++scenario) {
             evaluate(web, @"plain.value='B:';rich.textContent='';rich.focus();true");
             [ctl activateServer:editor];
             type(ctl,editor,@"dandu");
             assert([evaluate(web,@"rich.textContent") isEqual:@"dandu"]);
             void (^oldClick)(NSInteger) = ctl.candidateClickHandler;
             assert(oldClick);
+            if (scenario >= 2) {
+                type(ctl, editor, @".");
+                assert(ctl.session.pageStart > 0);
+            }
             evaluate(web,@"plain.focus();plain.setSelectionRange(2,2);true");
             spin();
-            if (deactivate) {
+            if (scenario % 2) {
                 [ctl deactivateServer:editor];
                 [ctl activateServer:editor];
             } else {
@@ -173,7 +189,9 @@ int main(int argc, char **argv) {
             }
             oldClick(0);
             assert([evaluate(web,@"plain.value") isEqual:@"B:"]);
-            type(ctl,editor,@"nihao ");
+            type(ctl,editor,@"nihao");
+            assert([ctl.session.preedit isEqual:@"nihao"]);
+            type(ctl,editor,@" ");
             assert([evaluate(web,@"plain.value") isEqual:@"B:你好"]);
             [ctl deactivateServer:editor];
         }
