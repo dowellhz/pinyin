@@ -49,4 +49,4 @@
 
 - 宿主 `QingPin.app` 负责引导和偏好设置。键盘扩展 `QingPinKeyboard.appex` 通过 [QPSharedConfig](Shared/QPSharedConfig.m) 读取配置。[扩展清单](Keyboard/Info.plist)关闭了 `RequestsOpenAccess`。
 - [键盘控制器](Keyboard/KeyboardViewController.m)负责预编辑、上屏和内存告警处理。[触控网格](Keyboard/QPKeyGridView.m)和[候选栏](Keyboard/QPCandidateBarView.m)处理交互。
-- 与 Mac 共用 [Sources](../Sources/) 中的引擎和一份 [ModernLMv2-8M 模型](../Training/MODEL.md)。验证共享代码改动时需分别运行两端测试。
+- 与 Mac 共用 [Sources](../Sources/) 中的引擎和一份 [Zizai-1（ModernLMv2-8M）模型](../Training/MODEL.md)。验证共享代码改动时需分别运行两端测试。

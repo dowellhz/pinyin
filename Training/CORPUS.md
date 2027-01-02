@@ -1,6 +1,19 @@
 # 字在训练语料与候选数据
 
-[历史候选集](#候选排序语料-v2) · [八层模型的训练数据](#八层模型的训练数据) · [来源与使用范围](#来源与使用范围) · [下一轮候选语料](#下一轮候选语料)
+[Zizai-1 百亿预训练语料构成](#zizai-1-百亿预训练语料构成) · [历史候选集](#候选排序语料-v2) · [早期八层实验分片](#八层模型的训练数据) · [来源与使用范围](#来源与使用范围) · [FineWeb2-HQ 与 FinePDFs-Edu 核验记录](#下一轮候选语料)
+
+## `Zizai-1` 百亿预训练语料构成
+
+当前随 `Mac 1.1.0` 发布的 **`Zizai-1`** 模型（`QPCAUS10`，完整清洗与配比流程见 **[ZIZAI_1_TRAINING.md](ZIZAI_1_TRAINING.md#二数据工程百亿零重复语料是怎么炼成的)**）完成了上游数据源合规清洗与全量分句级精确去重，严格剔除了早期实验记录中存在 GPL 传染性或商用限制的数据集（如 `BELLE` 与 `Fineweb-Edu-Chinese-V2.1`），仅采用具备明确宽松开源许可的五类公开中文语料（随包署名声明见 [../Resources/Smart/NOTICE](../Resources/Smart/NOTICE)）：
+
+| 语料域 | 目标采样占比 | 上游公开数据源与开源许可 | 在输入法模型中的作用 |
+|---|---:|---|---|
+| **规范书面与百科** | **45%** | [FinePDFs-Edu 中文子集](https://huggingface.co/datasets/HuggingFaceFW/finepdfs-edu)（ODC-By 1.0）+ [Wikimedia 中文维基 `zhwiki`](https://huggingface.co/datasets/wikimedia/wikipedia)（CC BY-SA 4.0） | 夯实 `的/地/得`、`在/再`、`做/作` 等规范正字法与长句跨分句结构 |
+| **高质量中文网页** | **35%** | [FineWeb2-HQ 中文子集](https://huggingface.co/datasets/epfml/FineWeb2-HQ) + [FineWeb-2 `cmn_Hani`](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2)（ODC-By 1.0） | 覆盖现代常用表达、专业术语与领域词汇搭配 |
+| **日常口语对话** | **15%** | [LCCC-base / LCCC-large](https://huggingface.co/datasets/silver/lccc)（MIT，见 [../Resources/Smart/LCCC-LICENSE](../Resources/Smart/LCCC-LICENSE)） | 赋予日常聊天口语语感，控制比例防止网络错别字反客为主 |
+| **独立完整词条** | **5%** | [字在公开词库 `Data/*.tsv`](../Data/NOTICE.md)（MIT 等开源许可） | 强化二至六字独立词组的词尾 `<eos>` 完结边界判断 |
+
+全部文本经繁简统一、PDF 乱码与页眉页脚剔除、64 位分句哈希全局去重，并与公开评测集（`dev.tsv`、`holdout.tsv`）及内部 `confirm` / `fresh` 留出集的原文和目标串做双向零交集隔离后，共构建 **330 个二进制分片（超过 `104.6 亿` 100% 零重复真实训练目标位置）**；后续四阶段双教师蒸馏另在 **1,148 万组**真实拼音候选池与后半句特权样本上完成。以下章节保留早期实验批次的数据构造细节与上游分片核验记录，供方法复现参考。
 
 ## 候选排序语料 v2
 
@@ -73,7 +86,9 @@
 
 ## 下一轮候选语料
 
-下表列出的两个中文分片处于**待筛选**状态，尚未参与上述模型的训练和评测。文件链接固定到所核验的上游版本。
+> **状态更新**：下方核验的 [FineWeb2-HQ](https://huggingface.co/datasets/epfml/FineWeb2-HQ) 与 [FinePDFs-Edu](https://huggingface.co/datasets/HuggingFaceFW/finepdfs-edu) 中文数据集已通过上述合规审查、页眉页脚清洗、全局分句去重与评测集隔离，正式纳入 **`Zizai-1`（`Mac 1.1.0`）** 的百亿零重复预训练语料池，并在 [../Resources/Smart/NOTICE](../Resources/Smart/NOTICE) 完成 ODC-By 1.0 署名登记。以下保留最初单分片抽检时的原始 SHA-256 核验记录。
+
+下表记录最初抽检的两个上游 Parquet 中文分片，文件链接固定到所核验的上游版本。
 
 | 文件 | 字节数 | 非空文档 | 汉字数 |
 |---|---:|---:|---:|
@@ -90,4 +105,4 @@ afe0b41789b743872b11531f697a5dac3711655304197285061f4634b23eedd3  finepdfs-edu/d
 
 [FineWeb2-HQ](https://huggingface.co/datasets/epfml/FineWeb2-HQ) 从 FineWeb-2 中筛选高分文档，与旧网页语料尤其容易重合。[FinePDFs-Edu](https://huggingface.co/datasets/HuggingFaceFW/finepdfs-edu) 可补充较长的书面材料，需要过滤页眉、页脚、目录和抽取错误。两份数据卡均列出 [ODC-By 1.0](https://opendatacommons.org/licenses/by/1-0/)，后者还列出 [Common Crawl 使用条款](https://commoncrawl.org/terms-of-use)。应保留来源与署名，另核查原文权限。
 
-入训前依次检查来源与隐私信息、简体化和断句质量、旧语料与新语料的精确及近似重复、固定评测的原文与目标键串交集。最后报告保留数与删除原因。**4.44 亿是原始汉字量，实际可用训练量尚未确定。**
+入训前依次检查来源与隐私信息、简体化和断句质量、旧语料与新语料的精确及近似重复、固定评测的原文与目标键串交集，最后统计保留分片数与过滤比例（`Zizai-1` 全量清洗后的 330 个分片统计见 **[ZIZAI_1_TRAINING.md](ZIZAI_1_TRAINING.md#二数据工程百亿零重复语料是怎么炼成的)**）。

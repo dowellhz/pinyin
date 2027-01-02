@@ -28,12 +28,12 @@
 
 | 文件路径 | 规格 / 格式 | 作用 |
 |---|---|---|
-| [../Resources/Smart/lm.qpc](../Resources/Smart/lm.qpc) | `8,080,736` B（`QPCAUS10`） | `ModernLMv2-8M` Full-INT8 原生量化权重（macOS 与 iOS 共享） |
-| [../Resources/Smart/model.json](../Resources/Smart/model.json) | JSON 元数据 | 模型格式、上下文窗口（32 字）与词表/权重/读音索引 SHA-256 摘要 |
+| [../Resources/Smart/lm.qpc](../Resources/Smart/lm.qpc) | `8,080,736` B（`QPCAUS10`） | `Zizai-1`（`ModernLMv2-8M`）Full-INT8 原生量化权重（macOS 与 iOS 共享） |
+| [../Resources/Smart/model.json](../Resources/Smart/model.json) | JSON 元数据 | 模型代号（`Zizai-1`）、格式、上下文窗口（32 字）与词表/权重/读音索引 SHA-256 摘要 |
 | [../Resources/Smart/variants.qpv](../Resources/Smart/variants.qpv) | `120,657` B（`QPRDG001`） | 绑定当前模型与词表摘要的零参数合法音节与汉字读音索引 |
 | [../Resources/name-scores.json](../Resources/name-scores.json) | JSON 分数表 | 由同一份 `lm.qpc` INT8 模型计算的无上文姓名校准分数 |
 | [../Tools/smart.py](../Tools/smart.py) | Python 3 标准库脚本 | 固化上述资源 SHA-256 清单与文件集合强校验 |
-| [../Training/weights/qingpin-8m.safetensors](../Training/weights/qingpin-8m.safetensors) | `31,665,848` B（FP32） | 对应的 83 个可续训 FP32 张量（`7,914,574` 参数）及 [../Training/weights/training.json](../Training/weights/training.json) |
+| [../Training/weights/qingpin-8m.safetensors](../Training/weights/qingpin-8m.safetensors) | `31,665,840` B（FP32） | 对应的 83 个可续训 FP32 张量（`7,914,574` 参数）及 [../Training/weights/training.json](../Training/weights/training.json) |
 
 ---
 

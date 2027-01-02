@@ -4,7 +4,7 @@
 
 字在是一款适用于 Mac、iPhone 和 iPad 的简体拼音输入法。查词、整句选词、纠错和个人词频学习都在设备上完成。日常使用不需要联网，也不需要自己训练模型。
 
-**[下载 Mac 1.1.0（53）](https://github.com/dowellhz/pinyin/releases/download/v1.1.0/QingPin-Installer-1.1.0-53-universal.zip)** · [Mac 使用指南](docs/MAC_GUIDE.md) · [更新与已知限制](docs/MAC_NEXT.md) · [iPhone 和 iPad 启用方法](iOS/README.md#启用键盘) · [文档目录](docs/README.md) · [版本记录](https://github.com/dowellhz/pinyin/releases)
+**[下载 Mac 1.1.0（53）](https://github.com/dowellhz/pinyin/releases/download/v1.1.0-b53/QingPin-Installer-1.1.0-53-universal.zip)** · [Mac 使用指南](docs/MAC_GUIDE.md) · [更新与已知限制](docs/MAC_NEXT.md) · [iPhone 和 iPad 启用方法](iOS/README.md#启用键盘) · [文档目录](docs/README.md) · [版本记录](https://github.com/dowellhz/pinyin/releases)
 
 ![字在输入法候选栏预览（整句全拼、简混拼与分号快捷输入）](docs/preview.png)
 
@@ -14,7 +14,7 @@
 
 **Mac 独立版**支持 Apple 芯片和 Intel Mac，最低 macOS 13.0。智能选词和模型纠错需要 macOS 13.4 或更高版本。
 
-1. [下载 QingPin-Installer-1.1.0-53-universal.zip](https://github.com/dowellhz/pinyin/releases/download/v1.1.0/QingPin-Installer-1.1.0-53-universal.zip) 并解压（已通过 Apple Developer ID 签名与公证）。
+1. [下载 QingPin-Installer-1.1.0-53-universal.zip](https://github.com/dowellhz/pinyin/releases/download/v1.1.0-b53/QingPin-Installer-1.1.0-53-universal.zip) 并解压（已通过 Apple Developer ID 签名与公证）。
 2. 双击 **ZiZaiInstaller.app**（访达可能显示「安装字在」），点击「安装」（已有旧版时自动提示「更新」并保留全部个人词库与学习记录）。
 3. 在系统菜单栏输入法列表中选择「字在输入法」，输入 `nhsj` 按空格即可上屏「你好世界」。
 
