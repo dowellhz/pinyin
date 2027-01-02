@@ -1,21 +1,115 @@
 #include <TargetConditionals.h>
+#include <stdlib.h>
+#include <string.h>
 #import "Learning.h"
 #import "QPCharUtils.h"
 #import <sqlite3.h>
 
+typedef struct {
+    sqlite3_int64 stamp;
+    int pref;
+    int uses;
+    int src;
+} QPPhraseRank;
+
+@interface QPPhraseMeta : NSObject {
+@public
+    QPPhraseRank rank;
+}
+@end
+
+@implementation QPPhraseMeta
+@end
+
+static inline BOOL phraseRankOutranks(QPPhraseRank a, const char *codeA, QPPhraseRank b, const char *codeB) {
+    if (a.pref != b.pref) return a.pref > b.pref;
+    if (a.uses != b.uses) return a.uses > b.uses;
+    if (a.stamp != b.stamp) return a.stamp > b.stamp;
+    if (a.src != b.src) return a.src > b.src;
+    return strcmp(codeA, codeB) < 0;
+}
+
+static inline BOOL phraseRankDecreased(QPPhraseRank now, QPPhraseRank prev) {
+    if (now.pref != prev.pref) return now.pref < prev.pref;
+    if (now.uses != prev.uses) return now.uses < prev.uses;
+    if (now.stamp != prev.stamp) return now.stamp < prev.stamp;
+    return now.src < prev.src;
+}
+
+static inline BOOL pureLowercaseUTF8(const unsigned char *s, int len) {
+    if (len < 2 || len > MaxInput) return NO;
+    for (int i = 0; i < len; ++i) {
+        if ((unsigned)(s[i] - 'a') > 25u) return NO;
+    }
+    return YES;
+}
+
+// QPIsHanChar covers U+4E00..U+9FFF (always 3 UTF-8 bytes per character).
+static inline BOOL validPhraseWordUTF8(const unsigned char *s, int len) {
+    if (len < 6 || len > 18 || (len % 3) != 0) return NO;
+    for (int i = 0; i < len; i += 3) {
+        unsigned char b0 = s[i], b1 = s[i + 1], b2 = s[i + 2];
+        if ((b0 & 0xF0) != 0xE0 || (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return NO;
+        uint32_t cp = ((uint32_t)(b0 & 0x0F) << 12) | ((uint32_t)(b1 & 0x3F) << 6) | (uint32_t)(b2 & 0x3F);
+        if (cp < 0x4e00 || cp > 0x9fff) return NO;
+    }
+    return YES;
+}
+
+static inline uint32_t fnv1aStep(uint32_t h, const unsigned char *s, int len) {
+    for (int i = 0; i < len; ++i) {
+        h ^= (uint32_t)s[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+typedef struct {
+    QPPhraseRank rank;
+    uint32_t hash;
+    uint8_t cLen;
+    uint8_t wLen;
+    char code[MaxInput + 1];
+    char word[19];
+} QPPhraseBuildItem;
+
+typedef struct {
+    sqlite3_int64 stamp;
+    uint32_t hash;
+    int state;
+    uint8_t matched;
+    uint8_t cLen;
+    uint8_t wLen;
+    char code[MaxInput + 1];
+    char word[19];
+} QPPrefBuildRow;
+
+static int comparePhraseBuildItems(const void *lhs, const void *rhs) {
+    const QPPhraseBuildItem *a = (const QPPhraseBuildItem *)lhs;
+    const QPPhraseBuildItem *b = (const QPPhraseBuildItem *)rhs;
+    if (phraseRankOutranks(a->rank, a->code, b->rank, b->code)) return -1;
+    if (phraseRankOutranks(b->rank, b->code, a->rank, a->code)) return 1;
+    return 0;
+}
+
 @implementation LearnedWords {
     sqlite3 *_db;
-    sqlite3_stmt *_read, *_write, *_associate, *_predict, *_frequent, *_phrasesTop, *_phraseOne, *_prefStmts[5];
+    sqlite3_stmt *_read, *_write, *_associate, *_predict, *_frequent;
+    sqlite3_stmt *_phrasesPrefs, *_phrasesWords, *_phrasesPinnedWords, *_phraseOne;
+    sqlite3_stmt *_pruneCutoffStmt, *_pruneWordsStmt, *_prefStmts[5];
     NSMutableSet<NSString *> *_knownCodes;
     NSMutableSet<NSString *> *_batchCodes;
     NSMutableSet<NSString *> *_batchPhraseCodes;
     NSMutableDictionary<NSString *, NSArray *> *_phraseMap;
+    NSMutableDictionary<NSString *, QPPhraseMeta *> *_phraseMeta;
     NSDictionary<NSString *, NSArray *> *_cachedPhrases;
     BOOL _phrasesCacheValid;
+    BOOL _phraseOverflow;
     NSUInteger _transactions;
     NSUInteger _batchDepth;
     BOOL _batchFailed;
     BOOL _batchPruned;
+    sqlite3_int64 _batchMaxPruneCutoff;
 }
 
 + (instancetype)localStore {
@@ -76,39 +170,36 @@
         "HAVING SUM(uses)>1 ORDER BY SUM(uses) DESC, MAX(rowid) DESC LIMIT 24",
         -1, &_frequent, NULL) != SQLITE_OK) return nil;
     if (sqlite3_prepare_v2(_db,
-        "WITH cands AS ("
-        " SELECT w.code AS code, w.word AS word, w.uses AS uses, COALESCE(p.state, 0) AS pref, w.rowid AS stamp"
-        " FROM words w LEFT JOIN preferences p ON w.code = p.code AND w.word = p.word"
-        " WHERE length(w.code) BETWEEN 2 AND 63 AND w.code NOT GLOB '*[^a-z]*'"
-        "   AND length(w.word) BETWEEN 2 AND 6"
-        "   AND ((w.uses >= 2 AND COALESCE(p.state, 0) >= 0) OR COALESCE(p.state, 0) = 1)"
-        " UNION ALL"
-        " SELECT p.code AS code, p.word AS word, 4 AS uses, p.state AS pref, p.rowid AS stamp"
-        " FROM preferences p"
-        " WHERE length(p.code) BETWEEN 2 AND 63 AND p.code NOT GLOB '*[^a-z]*'"
-        "   AND length(p.word) BETWEEN 2 AND 6 AND p.state = 1"
-        "   AND NOT EXISTS (SELECT 1 FROM words w WHERE w.code = p.code AND w.word = p.word)"
-        "), best AS ("
-        " SELECT code, word, uses, pref, stamp,"
-        "        ROW_NUMBER() OVER (PARTITION BY code ORDER BY pref DESC, uses DESC, stamp DESC) AS rn"
-        " FROM cands"
-        ") SELECT code, word, uses, pref FROM best"
-        " WHERE rn = 1 ORDER BY pref DESC, uses DESC, stamp DESC LIMIT 256",
-        -1, &_phrasesTop, NULL) != SQLITE_OK) return nil;
+        "SELECT code, word, state, rowid FROM preferences",
+        -1, &_phrasesPrefs, NULL) != SQLITE_OK) return nil;
+    if (sqlite3_prepare_v2(_db,
+        "SELECT code, word, uses, rowid FROM words WHERE uses >= 2",
+        -1, &_phrasesWords, NULL) != SQLITE_OK) return nil;
+    if (sqlite3_prepare_v2(_db,
+        "SELECT p.code, p.word, w.uses, w.rowid FROM preferences p"
+        " INNER JOIN words w ON w.code = p.code AND w.word = p.word"
+        " WHERE p.state = 1 AND COALESCE(w.uses, 0) < 2",
+        -1, &_phrasesPinnedWords, NULL) != SQLITE_OK) return nil;
     if (sqlite3_prepare_v2(_db,
         "WITH cands AS ("
-        " SELECT w.word AS word, w.uses AS uses, COALESCE(p.state, 0) AS pref, w.rowid AS stamp"
+        " SELECT w.word AS word, w.uses AS uses, COALESCE(p.state, 0) AS pref, w.rowid AS stamp, 1 AS src"
         " FROM words w LEFT JOIN preferences p ON w.code = p.code AND w.word = p.word"
         " WHERE w.code = ?1 AND length(w.word) BETWEEN 2 AND 6"
         "   AND ((w.uses >= 2 AND COALESCE(p.state, 0) >= 0) OR COALESCE(p.state, 0) = 1)"
         " UNION ALL"
-        " SELECT p.word AS word, 4 AS uses, p.state AS pref, p.rowid AS stamp"
+        " SELECT p.word AS word, 4 AS uses, p.state AS pref, p.rowid AS stamp, 0 AS src"
         " FROM preferences p"
         " WHERE p.code = ?1 AND length(p.word) BETWEEN 2 AND 6 AND p.state = 1"
         "   AND NOT EXISTS (SELECT 1 FROM words w WHERE w.code = p.code AND w.word = p.word)"
-        ") SELECT word, uses, pref FROM cands"
-        " ORDER BY pref DESC, uses DESC, stamp DESC LIMIT 1",
+        ") SELECT word, uses, pref, stamp, src FROM cands"
+        " ORDER BY pref DESC, uses DESC, stamp DESC, src DESC LIMIT 1",
         -1, &_phraseOne, NULL) != SQLITE_OK) return nil;
+    if (sqlite3_prepare_v2(_db,
+        "SELECT rowid FROM words ORDER BY rowid DESC LIMIT 1 OFFSET 4000",
+        -1, &_pruneCutoffStmt, NULL) != SQLITE_OK) return nil;
+    if (sqlite3_prepare_v2(_db,
+        "DELETE FROM words WHERE rowid <= ?1",
+        -1, &_pruneWordsStmt, NULL) != SQLITE_OK) return nil;
     const char *prefSQL[5] = {
         "DELETE FROM preferences WHERE code=?1 AND (word=?2 OR (?3=1 AND state=1))",
         "INSERT INTO preferences SELECT ?1,?2,?3 WHERE ?3 IN (-1,1)",
@@ -123,6 +214,7 @@
     _batchCodes = [NSMutableSet set];
     _batchPhraseCodes = [NSMutableSet set];
     _phraseMap = [NSMutableDictionary dictionary];
+    _phraseMeta = [NSMutableDictionary dictionary];
     [self reloadKnownCodes];
     return self;
 }
@@ -145,8 +237,12 @@
     sqlite3_finalize(_associate);
     sqlite3_finalize(_predict);
     sqlite3_finalize(_frequent);
-    sqlite3_finalize(_phrasesTop);
+    sqlite3_finalize(_phrasesPrefs);
+    sqlite3_finalize(_phrasesWords);
+    sqlite3_finalize(_phrasesPinnedWords);
     sqlite3_finalize(_phraseOne);
+    sqlite3_finalize(_pruneCutoffStmt);
+    sqlite3_finalize(_pruneWordsStmt);
     for (int i = 0; i < 5; ++i) sqlite3_finalize(_prefStmts[i]);
     if (_db) sqlite3_close(_db);
 }
@@ -156,8 +252,10 @@
         ++_generation;
         ++_epoch;
         [_phraseMap removeAllObjects];
+        [_phraseMeta removeAllObjects];
         _cachedPhrases = nil;
         _phrasesCacheValid = NO;
+        _phraseOverflow = NO;
     }
     _paused = value;
 }
@@ -200,37 +298,85 @@ static inline int phraseEntryCost(int uses, int pref) {
     return (pref == WordPin) ? 140 : MAX(200, 440 - MIN(uses, 10) * 24);
 }
 
+- (BOOL)pruneInvalidatesPhraseCache:(sqlite3_int64)cutoffRowid {
+    if (!_phrasesCacheValid || cutoffRowid <= 0) return NO;
+    for (NSString *k in _phraseMeta) {
+        QPPhraseMeta *m = _phraseMeta[k];
+        if (m->rank.src == 1 && m->rank.stamp <= cutoffRowid) return YES;
+    }
+    return NO;
+}
+
 - (void)applyIncrementalPhraseUpdates:(NSSet<NSString *> *)codes {
-    if (!_phrasesCacheValid) return;
-    if (!codes.count) return;
+    if (!_phrasesCacheValid || !codes.count) return;
     BOOL mutated = NO;
     for (NSString *code in codes) {
         bindText(_phraseOne, 1, code);
         NSArray *updated = nil;
+        QPPhraseRank newRank = {0, 0, 0, 0};
         if (sqlite3_step(_phraseOne) == SQLITE_ROW) {
             const unsigned char *wRaw = sqlite3_column_text(_phraseOne, 0);
-            if (wRaw) {
+            int wLen = sqlite3_column_bytes(_phraseOne, 0);
+            if (wRaw && validPhraseWordUTF8(wRaw, wLen)) {
                 NSString *word = [NSString stringWithUTF8String:(const char *)wRaw];
-                if (shortWord(word) && word.length >= 2) {
-                    int uses = sqlite3_column_int(_phraseOne, 1);
-                    int pref = sqlite3_column_int(_phraseOne, 2);
-                    updated = @[word, @(phraseEntryCost(uses, pref))];
+                if (word) {
+                    newRank.uses = sqlite3_column_int(_phraseOne, 1);
+                    newRank.pref = sqlite3_column_int(_phraseOne, 2);
+                    newRank.stamp = sqlite3_column_int64(_phraseOne, 3);
+                    newRank.src = sqlite3_column_int(_phraseOne, 4);
+                    updated = @[word, @(phraseEntryCost(newRank.uses, newRank.pref))];
                 }
             }
         }
         sqlite3_reset(_phraseOne);
+        QPPhraseMeta *oldMeta = _phraseMeta[code];
         if (updated) {
-            if (!_phraseMap[code] && _phraseMap.count >= 256) {
-                // Evicting the 256th entry requires a full priority order check.
+            if (oldMeta) {
+                if (_phraseOverflow && phraseRankDecreased(newRank, oldMeta->rank)) {
+                    _phrasesCacheValid = NO;
+                    return;
+                }
+                oldMeta->rank = newRank;
+                if (![_phraseMap[code] isEqualToArray:updated]) {
+                    _phraseMap[code] = updated;
+                    mutated = YES;
+                }
+            } else if (_phraseMap.count < 256) {
+                QPPhraseMeta *meta = [QPPhraseMeta new];
+                meta->rank = newRank;
+                _phraseMeta[code] = meta;
+                _phraseMap[code] = updated;
+                mutated = YES;
+            } else {
+                // Evict the lowest-ranked of the 256 active entries in place without scanning SQLite.
+                _phraseOverflow = YES;
+                NSString *worstCode = nil;
+                QPPhraseMeta *worstMeta = nil;
+                for (NSString *k in _phraseMeta) {
+                    QPPhraseMeta *m = _phraseMeta[k];
+                    if (!worstMeta ||
+                        phraseRankOutranks(worstMeta->rank, worstCode.UTF8String, m->rank, k.UTF8String)) {
+                        worstCode = k;
+                        worstMeta = m;
+                    }
+                }
+                if (worstMeta && phraseRankOutranks(newRank, code.UTF8String, worstMeta->rank, worstCode.UTF8String)) {
+                    [_phraseMap removeObjectForKey:worstCode];
+                    [_phraseMeta removeObjectForKey:worstCode];
+                    QPPhraseMeta *meta = [QPPhraseMeta new];
+                    meta->rank = newRank;
+                    _phraseMeta[code] = meta;
+                    _phraseMap[code] = updated;
+                    mutated = YES;
+                }
+            }
+        } else if (oldMeta) {
+            if (_phraseOverflow) {
                 _phrasesCacheValid = NO;
                 return;
             }
-            if (![_phraseMap[code] isEqualToArray:updated]) {
-                _phraseMap[code] = updated;
-                mutated = YES;
-            }
-        } else if (_phraseMap[code]) {
             [_phraseMap removeObjectForKey:code];
+            [_phraseMeta removeObjectForKey:code];
             mutated = YES;
         }
     }
@@ -251,6 +397,7 @@ static inline int phraseEntryCost(int uses, int pref) {
     _batchDepth = 1;
     _batchFailed = NO;
     _batchPruned = NO;
+    _batchMaxPruneCutoff = 0;
     [_batchCodes removeAllObjects];
     [_batchPhraseCodes removeAllObjects];
     block();
@@ -263,7 +410,11 @@ static inline int phraseEntryCost(int uses, int pref) {
     }
     if (_batchPruned) {
         [self reloadKnownCodes];
-        _phrasesCacheValid = NO;
+        if ([self pruneInvalidatesPhraseCache:_batchMaxPruneCutoff]) {
+            _phrasesCacheValid = NO;
+        } else {
+            [self applyIncrementalPhraseUpdates:_batchPhraseCodes];
+        }
     } else {
         [_knownCodes unionSet:_batchCodes];
         [self applyIncrementalPhraseUpdates:_batchPhraseCodes];
@@ -301,21 +452,30 @@ static inline int phraseEntryCost(int uses, int pref) {
         sqlite3_reset(_associate);
     }
     BOOL prunedWords = NO;
+    sqlite3_int64 pruneCutoff = 0;
     // Replacing a word gives it a new rowid. Drop oldest entries in small
     // batches, without storing timestamps or a per-keystroke event log.
     if ((++_transactions % 64) == 0) {
-        int beforeWords = sqlite3_total_changes(_db);
-        ok = ok && sqlite3_exec(_db,
-           "DELETE FROM words WHERE rowid <= (SELECT rowid FROM words ORDER BY rowid DESC LIMIT 1 OFFSET 4000)",
-           NULL,NULL,NULL) == SQLITE_OK;
-        prunedWords = ok && (sqlite3_total_changes(_db) > beforeWords);
+        if (ok && sqlite3_step(_pruneCutoffStmt) == SQLITE_ROW) {
+            pruneCutoff = sqlite3_column_int64(_pruneCutoffStmt, 0);
+        }
+        sqlite3_reset(_pruneCutoffStmt);
+        if (ok && pruneCutoff > 0) {
+            sqlite3_bind_int64(_pruneWordsStmt, 1, pruneCutoff);
+            ok = sqlite3_step(_pruneWordsStmt) == SQLITE_DONE;
+            sqlite3_reset(_pruneWordsStmt);
+            prunedWords = ok;
+        }
         ok = ok && sqlite3_exec(_db,
            "DELETE FROM links WHERE rowid <= (SELECT rowid FROM links ORDER BY rowid DESC LIMIT 1 OFFSET 4096)",
            NULL,NULL,NULL) == SQLITE_OK;
     }
     if (inBatch) {
         if (!ok) { _batchFailed = YES; return; }
-        if (prunedWords) _batchPruned = YES;
+        if (prunedWords) {
+            _batchPruned = YES;
+            if (pruneCutoff > _batchMaxPruneCutoff) _batchMaxPruneCutoff = pruneCutoff;
+        }
         for (NSString *code in entries) {
             NSString *word = entries[code];
             if (valid(code, word)) {
@@ -331,21 +491,22 @@ static inline int phraseEntryCost(int uses, int pref) {
     }
     if (prunedWords) {
         [self reloadKnownCodes];
-        _phrasesCacheValid = NO;
-    } else {
-        NSMutableSet<NSString *> *touchedPhrases = nil;
-        for (NSString *code in entries) {
-            NSString *word = entries[code];
-            if (valid(code, word)) {
-                [_knownCodes addObject:code];
-                if (_phrasesCacheValid && word.length >= 2 && pureLowercasePinyinCode(code)) {
-                    if (!touchedPhrases) touchedPhrases = [NSMutableSet setWithCapacity:entries.count];
-                    [touchedPhrases addObject:code];
-                }
+        if ([self pruneInvalidatesPhraseCache:pruneCutoff]) {
+            _phrasesCacheValid = NO;
+        }
+    }
+    NSMutableSet<NSString *> *touchedPhrases = nil;
+    for (NSString *code in entries) {
+        NSString *word = entries[code];
+        if (valid(code, word)) {
+            if (!prunedWords) [_knownCodes addObject:code];
+            if (_phrasesCacheValid && word.length >= 2 && pureLowercasePinyinCode(code)) {
+                if (!touchedPhrases) touchedPhrases = [NSMutableSet setWithCapacity:entries.count];
+                [touchedPhrases addObject:code];
             }
         }
-        if (touchedPhrases) [self applyIncrementalPhraseUpdates:touchedPhrases];
     }
+    if (touchedPhrases) [self applyIncrementalPhraseUpdates:touchedPhrases];
 }
 
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input {
@@ -439,23 +600,234 @@ static inline int phraseEntryCost(int uses, int pref) {
     return list;
 }
 
+static void upsertPhraseBuildItem(QPPhraseBuildItem **itemsPtr, uint32_t *countPtr, uint32_t *capPtr,
+                                  int32_t **bucketsPtr, uint32_t *tabCapPtr,
+                                  const unsigned char *cRaw, int cLen,
+                                  const unsigned char *wRaw, int wLen, QPPhraseRank rank) {
+    uint32_t h = fnv1aStep(2166136261u, cRaw, cLen);
+    int32_t *buckets = *bucketsPtr;
+    uint32_t tabCap = *tabCapPtr;
+    QPPhraseBuildItem *items = *itemsPtr;
+    uint32_t mask = tabCap - 1;
+    uint32_t slot = h & mask;
+    while (buckets[slot] >= 0) {
+        QPPhraseBuildItem *it = &items[buckets[slot]];
+        if (it->hash == h && it->cLen == (uint8_t)cLen && memcmp(it->code, cRaw, (size_t)cLen) == 0) {
+            if (phraseRankOutranks(rank, it->code, it->rank, it->code)) {
+                it->rank = rank;
+                it->wLen = (uint8_t)wLen;
+                memcpy(it->word, wRaw, (size_t)wLen);
+                it->word[wLen] = '\0';
+            }
+            return;
+        }
+        slot = (slot + 1) & mask;
+    }
+    uint32_t idx = *countPtr;
+    if (idx == *capPtr) {
+        uint32_t nextCap = (*capPtr) * 2;
+        QPPhraseBuildItem *grown = (QPPhraseBuildItem *)realloc(items, (size_t)nextCap * sizeof(QPPhraseBuildItem));
+        if (!grown) return;
+        items = *itemsPtr = grown;
+        *capPtr = nextCap;
+    }
+    if ((idx + 1) * 2 >= tabCap) {
+        uint32_t nextTab = tabCap * 2;
+        int32_t *newBuckets = (int32_t *)malloc((size_t)nextTab * sizeof(int32_t));
+        if (!newBuckets) return;
+        memset(newBuckets, 0xFF, (size_t)nextTab * sizeof(int32_t));
+        uint32_t nextMask = nextTab - 1;
+        for (uint32_t i = 0; i < idx; ++i) {
+            uint32_t s = items[i].hash & nextMask;
+            while (newBuckets[s] >= 0) s = (s + 1) & nextMask;
+            newBuckets[s] = (int32_t)i;
+        }
+        free(buckets);
+        buckets = *bucketsPtr = newBuckets;
+        tabCap = *tabCapPtr = nextTab;
+        mask = nextMask;
+        slot = h & mask;
+        while (buckets[slot] >= 0) slot = (slot + 1) & mask;
+    }
+    QPPhraseBuildItem *dst = &items[idx];
+    dst->rank = rank;
+    dst->hash = h;
+    dst->cLen = (uint8_t)cLen;
+    dst->wLen = (uint8_t)wLen;
+    memcpy(dst->code, cRaw, (size_t)cLen);
+    dst->code[cLen] = '\0';
+    memcpy(dst->word, wRaw, (size_t)wLen);
+    dst->word[wLen] = '\0';
+    buckets[slot] = (int32_t)idx;
+    *countPtr = idx + 1;
+}
+
 - (NSDictionary<NSString *, NSArray *> *)activePhraseEntries {
-    if (_paused || !_db || !_knownCodes.count || !_phrasesTop) return nil;
+    if (_paused || !_db || !_knownCodes.count || !_phrasesWords || !_phrasesPrefs) return nil;
     if (_phrasesCacheValid) return _cachedPhrases;
     [_phraseMap removeAllObjects];
-    while (sqlite3_step(_phrasesTop) == SQLITE_ROW) {
-        const unsigned char *cRaw = sqlite3_column_text(_phrasesTop, 0);
-        const unsigned char *wRaw = sqlite3_column_text(_phrasesTop, 1);
-        if (!cRaw || !wRaw) continue;
-        NSString *code = [NSString stringWithUTF8String:(const char *)cRaw];
-        NSString *word = [NSString stringWithUTF8String:(const char *)wRaw];
-        if (!pureLowercasePinyinCode(code) || !shortWord(word) || word.length < 2) continue;
-        if (_phraseMap[code]) continue;
-        int uses = sqlite3_column_int(_phrasesTop, 2);
-        int pref = sqlite3_column_int(_phrasesTop, 3);
-        _phraseMap[code] = @[word, @(phraseEntryCost(uses, pref))];
+    [_phraseMeta removeAllObjects];
+    _phraseOverflow = NO;
+
+    QPPrefBuildRow *prefs = NULL;
+    int32_t *prefBuckets = NULL;
+    uint32_t prefCount = 0, prefCap = 0, prefTabCap = 0;
+    BOOL hasPinPref = NO;
+    while (sqlite3_step(_phrasesPrefs) == SQLITE_ROW) {
+        const unsigned char *cRaw = sqlite3_column_text(_phrasesPrefs, 0);
+        int cLen = sqlite3_column_bytes(_phrasesPrefs, 0);
+        const unsigned char *wRaw = sqlite3_column_text(_phrasesPrefs, 1);
+        int wLen = sqlite3_column_bytes(_phrasesPrefs, 1);
+        int state = sqlite3_column_int(_phrasesPrefs, 2);
+        if (!cRaw || !wRaw || (state != WordPin && state >= 0)) continue;
+        if (!pureLowercaseUTF8(cRaw, cLen) || !validPhraseWordUTF8(wRaw, wLen)) continue;
+        if (prefCount == prefCap) {
+            uint32_t nextCap = prefCap ? prefCap * 2 : 16;
+            QPPrefBuildRow *grown = (QPPrefBuildRow *)realloc(prefs, (size_t)nextCap * sizeof(QPPrefBuildRow));
+            if (!grown) break;
+            prefs = grown;
+            prefCap = nextCap;
+        }
+        uint32_t h = fnv1aStep(fnv1aStep(2166136261u, cRaw, cLen) ^ 0xFFu, wRaw, wLen);
+        QPPrefBuildRow *pr = &prefs[prefCount++];
+        pr->stamp = sqlite3_column_int64(_phrasesPrefs, 3);
+        pr->hash = h;
+        pr->state = state;
+        pr->matched = 0;
+        pr->cLen = (uint8_t)cLen;
+        pr->wLen = (uint8_t)wLen;
+        memcpy(pr->code, cRaw, (size_t)cLen);
+        pr->code[cLen] = '\0';
+        memcpy(pr->word, wRaw, (size_t)wLen);
+        pr->word[wLen] = '\0';
+        if (state == WordPin) hasPinPref = YES;
     }
-    sqlite3_reset(_phrasesTop);
+    sqlite3_reset(_phrasesPrefs);
+
+    if (prefCount > 0) {
+        prefTabCap = 16;
+        while (prefTabCap < prefCount * 2) prefTabCap *= 2;
+        prefBuckets = (int32_t *)malloc((size_t)prefTabCap * sizeof(int32_t));
+        if (prefBuckets) {
+            memset(prefBuckets, 0xFF, (size_t)prefTabCap * sizeof(int32_t));
+            uint32_t pMask = prefTabCap - 1;
+            for (uint32_t i = 0; i < prefCount; ++i) {
+                uint32_t s = prefs[i].hash & pMask;
+                while (prefBuckets[s] >= 0) s = (s + 1) & pMask;
+                prefBuckets[s] = (int32_t)i;
+            }
+        }
+    }
+
+    uint32_t itemCap = 512, itemCount = 0, tabCap = 1024;
+    QPPhraseBuildItem *items = (QPPhraseBuildItem *)malloc((size_t)itemCap * sizeof(QPPhraseBuildItem));
+    int32_t *buckets = (int32_t *)malloc((size_t)tabCap * sizeof(int32_t));
+    if (!items || !buckets) {
+        free(items);
+        free(buckets);
+        free(prefs);
+        free(prefBuckets);
+        return nil;
+    }
+    memset(buckets, 0xFF, (size_t)tabCap * sizeof(int32_t));
+
+    while (sqlite3_step(_phrasesWords) == SQLITE_ROW) {
+        const unsigned char *cRaw = sqlite3_column_text(_phrasesWords, 0);
+        int cLen = sqlite3_column_bytes(_phrasesWords, 0);
+        if (!cRaw || !pureLowercaseUTF8(cRaw, cLen)) continue;
+        const unsigned char *wRaw = sqlite3_column_text(_phrasesWords, 1);
+        int wLen = sqlite3_column_bytes(_phrasesWords, 1);
+        if (!wRaw || !validPhraseWordUTF8(wRaw, wLen)) continue;
+        int pref = 0;
+        if (prefBuckets) {
+            uint32_t h = fnv1aStep(fnv1aStep(2166136261u, cRaw, cLen) ^ 0xFFu, wRaw, wLen);
+            uint32_t pMask = prefTabCap - 1;
+            uint32_t s = h & pMask;
+            while (prefBuckets[s] >= 0) {
+                QPPrefBuildRow *pr = &prefs[prefBuckets[s]];
+                if (pr->hash == h && pr->cLen == (uint8_t)cLen && pr->wLen == (uint8_t)wLen &&
+                    memcmp(pr->code, cRaw, (size_t)cLen) == 0 && memcmp(pr->word, wRaw, (size_t)wLen) == 0) {
+                    pr->matched = 1;
+                    pref = pr->state;
+                    break;
+                }
+                s = (s + 1) & pMask;
+            }
+            if (pref < 0) continue;
+        }
+        QPPhraseRank rank = {
+            sqlite3_column_int64(_phrasesWords, 3),
+            pref,
+            sqlite3_column_int(_phrasesWords, 2),
+            1
+        };
+        upsertPhraseBuildItem(&items, &itemCount, &itemCap, &buckets, &tabCap, cRaw, cLen, wRaw, wLen, rank);
+    }
+    sqlite3_reset(_phrasesWords);
+
+    if (hasPinPref && _phrasesPinnedWords) {
+        while (sqlite3_step(_phrasesPinnedWords) == SQLITE_ROW) {
+            const unsigned char *cRaw = sqlite3_column_text(_phrasesPinnedWords, 0);
+            int cLen = sqlite3_column_bytes(_phrasesPinnedWords, 0);
+            const unsigned char *wRaw = sqlite3_column_text(_phrasesPinnedWords, 1);
+            int wLen = sqlite3_column_bytes(_phrasesPinnedWords, 1);
+            if (!cRaw || !wRaw || !pureLowercaseUTF8(cRaw, cLen) || !validPhraseWordUTF8(wRaw, wLen)) continue;
+            if (prefBuckets) {
+                uint32_t h = fnv1aStep(fnv1aStep(2166136261u, cRaw, cLen) ^ 0xFFu, wRaw, wLen);
+                uint32_t pMask = prefTabCap - 1;
+                uint32_t s = h & pMask;
+                while (prefBuckets[s] >= 0) {
+                    QPPrefBuildRow *pr = &prefs[prefBuckets[s]];
+                    if (pr->hash == h && pr->cLen == (uint8_t)cLen && pr->wLen == (uint8_t)wLen &&
+                        memcmp(pr->code, cRaw, (size_t)cLen) == 0 && memcmp(pr->word, wRaw, (size_t)wLen) == 0) {
+                        pr->matched = 1;
+                        break;
+                    }
+                    s = (s + 1) & pMask;
+                }
+            }
+            QPPhraseRank rank = {
+                sqlite3_column_int64(_phrasesPinnedWords, 3),
+                WordPin,
+                sqlite3_column_int(_phrasesPinnedWords, 2),
+                1
+            };
+            upsertPhraseBuildItem(&items, &itemCount, &itemCap, &buckets, &tabCap, cRaw, cLen, wRaw, wLen, rank);
+        }
+        sqlite3_reset(_phrasesPinnedWords);
+
+        for (uint32_t i = 0; i < prefCount; ++i) {
+            QPPrefBuildRow *pr = &prefs[i];
+            if (pr->state == WordPin && !pr->matched) {
+                QPPhraseRank rank = {pr->stamp, WordPin, 4, 0};
+                upsertPhraseBuildItem(&items, &itemCount, &itemCap, &buckets, &tabCap,
+                                      (const unsigned char *)pr->code, pr->cLen,
+                                      (const unsigned char *)pr->word, pr->wLen, rank);
+            }
+        }
+    }
+
+    if (itemCount > 256) {
+        _phraseOverflow = YES;
+        qsort(items, itemCount, sizeof(QPPhraseBuildItem), comparePhraseBuildItems);
+    }
+    uint32_t take = itemCount > 256 ? 256 : itemCount;
+    for (uint32_t i = 0; i < take; ++i) {
+        QPPhraseBuildItem *it = &items[i];
+        NSString *code = [NSString stringWithUTF8String:it->code];
+        NSString *word = [NSString stringWithUTF8String:it->word];
+        if (!code || !word) continue;
+        QPPhraseMeta *meta = [QPPhraseMeta new];
+        meta->rank = it->rank;
+        _phraseMeta[code] = meta;
+        _phraseMap[code] = @[word, @(phraseEntryCost(it->rank.uses, it->rank.pref))];
+    }
+
+    free(items);
+    free(buckets);
+    free(prefs);
+    free(prefBuckets);
+
     _cachedPhrases = _phraseMap.count ? [_phraseMap copy] : nil;
     _phrasesCacheValid = YES;
     return _cachedPhrases;
@@ -489,10 +861,8 @@ static inline int phraseEntryCost(int uses, int pref) {
     if (ok && sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK) {
         if (action == WordPin || action == WordLower) [_knownCodes addObject:code];
         else [self reloadKnownCodes];
-        if (_phrasesCacheValid && pureLowercasePinyinCode(code) && _phraseMap.count < 256) {
+        if (_phrasesCacheValid && pureLowercasePinyinCode(code)) {
             [self applyIncrementalPhraseUpdates:[NSSet setWithObject:code]];
-        } else {
-            _phrasesCacheValid = NO;
         }
         ++_generation;
         return YES;
@@ -531,8 +901,10 @@ static inline int phraseEntryCost(int uses, int pref) {
     }
     [_knownCodes removeAllObjects];
     [_phraseMap removeAllObjects];
+    [_phraseMeta removeAllObjects];
     _cachedPhrases = nil;
     _phrasesCacheValid = YES;
+    _phraseOverflow = NO;
     sqlite3_wal_checkpoint_v2(_db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
     ++_generation;
     ++_epoch;

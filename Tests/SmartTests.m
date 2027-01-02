@@ -711,6 +711,50 @@ int main(int argc, char **argv) {
                 assert(medMs < 2.0);
                 printf("First-key after record (%4d entries): median %.3f ms, p95 %.3f ms\n", targetN, medMs, p95Ms);
                 if (targetN == 3900) {
+                    // Full 256-entry phrase cache + 3,900 records: when a new word reaches uses=2 and enters the cache,
+                    // the 3rd keystroke (which reads activePhraseEntries) must stay instant without rebuilding SQLite.
+                    BOOL savedWait = smart.waitForScores;
+                    smart.waitForScores = NO;
+                    double k3Direct[51], k3Variant[51];
+                    for (int t = 0; t < 51; ++t) {
+                        NSString *evictCode = [NSString stringWithFormat:@"xinci%c%c", 'a' + (t / 26), 'a' + (t % 26)];
+                        [benchStore record:@{evictCode: @"新词"}];
+                        [benchStore record:@{evictCode: @"新词"}];
+                        assert([s key:0 characters:@"w" flags:0]);
+                        assert([s key:0 characters:@"a" flags:0]);
+                        double td0 = NSProcessInfo.processInfo.systemUptime;
+                        assert([s key:0 characters:@"n" flags:0]);
+                        k3Direct[t] = (NSProcessInfo.processInfo.systemUptime - td0) * 1000.0;
+                        [s clear];
+
+                        NSString *evictCode2 = [NSString stringWithFormat:@"xincj%c%c", 'a' + (t / 26), 'a' + (t % 26)];
+                        [benchStore record:@{evictCode2: @"新词"}];
+                        [benchStore record:@{evictCode2: @"新词"}];
+                        assert([s key:0 characters:@"w" flags:0]);
+                        assert([s key:0 characters:@"o" flags:0]);
+                        double tv0 = NSProcessInfo.processInfo.systemUptime;
+                        assert([s key:0 characters:@"j" flags:0]);
+                        k3Variant[t] = (NSProcessInfo.processInfo.systemUptime - tv0) * 1000.0;
+                        [s clear];
+                    }
+                    dispatch_sync([smart valueForKey:@"queue"], ^{});
+                    smart.waitForScores = savedWait;
+                    for (int a = 0; a < 51; ++a) {
+                        for (int b = a + 1; b < 51; ++b) {
+                            if (k3Direct[b] < k3Direct[a]) {
+                                double tmp = k3Direct[a]; k3Direct[a] = k3Direct[b]; k3Direct[b] = tmp;
+                            }
+                            if (k3Variant[b] < k3Variant[a]) {
+                                double tmp = k3Variant[a]; k3Variant[a] = k3Variant[b]; k3Variant[b] = tmp;
+                            }
+                        }
+                    }
+                    assert(k3Direct[25] < 1.0);
+                    assert(k3Variant[25] < 6.0);
+                    printf("Third-key after full-cache eviction (3900 entries): syllable median %.3f ms (p95 %.3f ms), "
+                           "mixed-variant median %.3f ms (p95 %.3f ms)\n",
+                           k3Direct[25], k3Direct[48], k3Variant[25], k3Variant[48]);
+
                     for (int r = 0; r < 2; ++r) [benchStore record:@{@"linshan": @"琳珊"}];
                     doc.cursor = 0;
                     type(s, doc, @"wojiaolinshan");

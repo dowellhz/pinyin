@@ -85,7 +85,7 @@
 
 | 项目 | 修复方案 | 验收实测与自动化测试 |
 |---|---|---|
-| **P1 首键同步重建短语列表** | [Learning.m](../Sources/Learning.m) 预编译短语查询并在写入/批量导入/偏好变更时 `O(1)` 增量维护 `_phraseMap`，[Session.m](../Sources/Session.m) 仅在 `raw.length >= 3` 且模型未处冷却期时读取短语快照 | 3,900 条学习记录写入后按首键 `a`：中位数 **`0.010 ms`**、P95 **`0.014 ms`**（原 `2.266 ms` / `2.871 ms`）；纳入 [SmartTests.m](../Tests/SmartTests.m) |
+| **P1 首键同步重建短语列表** | [Learning.m](../Sources/Learning.m) 增量维护 Top-256 短语优先级缓存（满 256 项新词入库原地淘汰最低项，冷启动全量构建采用零窗口排序的 C11 哈希聚合），[Session.m](../Sources/Session.m) 仅在 `raw.length >= 3` 且模型就绪未处冷却期时读取快照 | 3,900 条记录写入后按首键 `a` 中位数 **`0.010 ms`**（P95 `0.014 ms`）；满缓存新词入库后第 3 键读取快照耗时 `< 0.03 ms`（含混拼变体搜索的第 3 键中位数从 `~10.8 ms` 降至 **`~0.68 ms`**，冷启动全量构建 `~1.3 ms`）；纳入 [LearningTests.m](../Tests/LearningTests.m) 与 [SmartTests.m](../Tests/SmartTests.m) |
 | **P1 iOS 重建键盘绕过冷却期** | [SmartRanker.mm](../Sources/SmartRanker.mm) 统一维护进程级 `enterMemoryCooldown:` 与 `inMemoryCooldown`，[KeyboardViewController.m](../iOS/Keyboard/KeyboardViewController.m) 重建控制器与同步偏好时共享同一冷却截止时间，到期后按需恢复 | iOS 模拟器实测告警后重建新控制器仍保持卸载并用基础词库正常上屏，冷却到期后自动恢复；纳入 [SmartTests.m](../Tests/SmartTests.m) 与 [verify_ios.mm](../iOS/Tests/verify_ios.mm) |
 | **P2 九宫格挤占全拼短语名额** | `_phrasesTop` 在 `LIMIT 256` 前过滤非全拼编码并用 `ROW_NUMBER() OVER (PARTITION BY code ...)` 取每编码最高优先级词条 | 260 条高频九宫格记录与全拼混用后，全拼短语快照仍保留「星海」，九宫格选词不受影响；纳入 [LearningTests.m](../Tests/LearningTests.m) |
 | **P2 单条删除残留下一词联想** | `WordForget`（[Learning.m](../Sources/Learning.m)）在删除词条与入边搭配的同时清理 `prev=?2` 出边搭配，保留后词独立学习记录 | 删除「星海」后 `predictedWordsAfterWord:@"星海"` 立即返回空，独立词「计划」与其他搭配保留；纳入 [LearningTests.m](../Tests/LearningTests.m) |

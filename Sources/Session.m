@@ -995,10 +995,11 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         }
         _rankState.disableCorrections=_engine.disableCorrections;
         if ([_rankState respondsToSelector:@selector(setLearnedPhrases:)]) {
+            BOOL rankerActive = (_ranker && _ranker.enabled && !_ranker.inMemoryCooldown);
 #if TARGET_OS_IOS
-            BOOL passLearned = (_learning && !_learning.paused && !_t9Mode && raw.length >= 3);
+            BOOL passLearned = (rankerActive && _learning && !_learning.paused && !_t9Mode && raw.length >= 3);
 #else
-            BOOL passLearned = (_learning && !_learning.paused && raw.length >= 3);
+            BOOL passLearned = (rankerActive && _learning && !_learning.paused && raw.length >= 3);
 #endif
             _rankState.learnedPhrases = passLearned ? [_learning activePhraseEntries] : nil;
         }

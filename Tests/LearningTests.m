@@ -345,15 +345,70 @@ int main(int argc, char **argv) {
         }
         assert(sqlite3_exec(rawDB, "COMMIT;", NULL, NULL, NULL) == SQLITE_OK);
         sqlite3_close(rawDB);
-        // Force full SQLite _phrasesTop rebuild via pause toggle and verify full-pinyin phrase survives 520 non-full entries.
+        // Force full rebuild via pause toggle and verify full-pinyin phrase survives 520 non-full entries.
         s.learning.paused = YES;
         s.learning.paused = NO;
         NSDictionary<NSString *, NSArray *> *phrases = [s.learning activePhraseEntries];
         assert([phrases[@"xinghai"][0] isEqual:@"星海"]);
         assert(phrases.count == 1);
 
+        // 10. Full 256-entry phrase cache eviction, pin/unpin/demote/forget, and >4,000-row 64-tx pruning:
+        // incremental Top-256 cache must match full cold rebuild bit-for-bit at every transition.
+        assert([s.learning erase]);
+        static NSString *const kTestSyls[20] = {
+            @"ba", @"bo", @"da", @"de", @"fa", @"fu", @"ga", @"ge", @"ha", @"he",
+            @"ji", @"ju", @"ka", @"ke", @"la", @"le", @"ma", @"mi", @"na", @"ni"
+        };
+        autoVerifyIncrementalMatchesRebuild: {
+            void (^verifyExactRebuild)(LearnedWords *) = ^(LearnedWords *lw) {
+                NSDictionary<NSString *, NSArray *> *inc = [[lw activePhraseEntries] copy];
+                lw.paused = YES;
+                lw.paused = NO;
+                NSDictionary<NSString *, NSArray *> *cold = [lw activePhraseEntries];
+                assert(inc.count == cold.count);
+                assert([inc isEqualToDictionary:cold]);
+            };
+            (void)&&autoVerifyIncrementalMatchesRebuild;
+            [s.learning performBatch:^{
+                for (int idx = 0; idx < 300; ++idx) {
+                    NSString *code = [NSString stringWithFormat:@"%@%@%@",
+                                      kTestSyls[idx % 20], kTestSyls[(idx / 20) % 20], kTestSyls[(idx / 400) % 20]];
+                    unichar wch[2] = {(unichar)(0x4e10 + (idx % 1800)), (unichar)(0x5600 + ((idx / 7) % 1800))};
+                    NSString *w = [NSString stringWithCharacters:wch length:2];
+                    [s.learning record:@{code: w}];
+                    [s.learning record:@{code: w}];
+                }
+            }];
+            NSDictionary<NSString *, NSArray *> *fullSnap = [s.learning activePhraseEntries];
+            assert(fullSnap.count == 256);
+            // New word reaching uses=2 evicts the oldest of the 256 entries in place without invalidating cache.
+            [s.learning record:@{@"linshan": @"琳珊"}];
+            [s.learning record:@{@"linshan": @"琳珊"}];
+            assert([[s.learning activePhraseEntries][@"linshan"][0] isEqual:@"琳珊"]);
+            verifyExactRebuild(s.learning);
+
+            // Boost existing Top-256 word to uses=3, pin a preferences-only word, Pin an existing uses=1 word,
+            // then unpin, demote, and forget entries while cache has overflowed (>256 eligible phrases).
+            [s.learning record:@{@"linshan": @"琳珊"}];
+            verifyExactRebuild(s.learning);
+            assert([s.learning setPreference:WordPin code:@"yunjisuan" word:@"云计算"]);
+            assert([[s.learning activePhraseEntries][@"yunjisuan"][0] isEqual:@"云计算"]);
+            assert([[s.learning activePhraseEntries][@"yunjisuan"][1] intValue] == 140);
+            verifyExactRebuild(s.learning);
+            [s.learning record:@{@"danpin": @"单频"}];
+            assert([s.learning setPreference:WordPin code:@"danpin" word:@"单频"]);
+            verifyExactRebuild(s.learning);
+            assert([s.learning setPreference:WordDefault code:@"yunjisuan" word:@"云计算"]);
+            verifyExactRebuild(s.learning);
+            assert([s.learning setPreference:WordLower code:@"linshan" word:@"琳珊"]);
+            assert([s.learning activePhraseEntries][@"linshan"] == nil);
+            verifyExactRebuild(s.learning);
+            assert([s.learning setPreference:WordForget code:@"danpin" word:@"单频"]);
+            verifyExactRebuild(s.learning);
+        }
+
         s.learning = nil;
         assert([NSFileManager.defaultManager removeItemAtPath:file error:nil]);
-        puts("Frequency, phrase joins, forget-links, T9 isolation, pause, erase and cursor boundaries OK");
+        puts("Frequency, phrase joins, forget-links, T9 isolation, Top-256 incremental eviction, pause, erase and cursor boundaries OK");
     }
 }
