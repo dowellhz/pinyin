@@ -49,7 +49,7 @@ def load_reference(folder, bank):
 
 
 def fingerprint():
-    files = [*Path("Data").glob("*.tsv"), *Path("Sources").glob("*.h"),
+    files = [*Path("Data").glob("*.tsv"), *Path("Sources").glob("*.h"), *Path("Sources").glob("*.inc"),
              Path("Resources/short.qps"), Path("Resources/pairs.qpl"), Path("Resources/name-scores.json"),
              *Path("Sources").glob("*.hpp"), *Path("Resources/Smart").glob("*"),
              *map(Path, SOURCES), Path("Sources/SmartRanker.mm"), Path("Tools/lexicon.py"),

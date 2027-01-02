@@ -1,4 +1,5 @@
 #import "Session.h"
+#import "QPCharUtils.h"
 #if TARGET_OS_OSX
 #import <Carbon/Carbon.h>
 #else
@@ -59,13 +60,8 @@ static dispatch_source_t createOneShotMainTimer(NSTimeInterval timeout, dispatch
     return timer;
 }
 
-static BOOL isPureChineseString(NSString *text) {
-    if (!text.length) return NO;
-    for (NSUInteger i = 0; i < text.length; ++i) {
-        unichar c = [text characterAtIndex:i];
-        if (c < 0x4e00 || c > 0x9fff) return NO;
-    }
-    return YES;
+static inline BOOL isPureChineseString(NSString *text) {
+    return QPStringIsHan(text, 0);
 }
 
 #if TARGET_OS_OSX

@@ -208,19 +208,10 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
         return 0.f;
     };
     qp_native::Model &net = *model.network;
-    // Hybrid Single-Model Dispatch:
-    // - For uncontextualized <=8-char phrases, every candidate already matches exact Pinyin syllables;
-    //   running the SAME model in Pure-Hanzi <bos>+Hanzi mode uses its 93.8% edge8f-distilled representations
-    //   in ONE single pass with zero Pinyin prefix nodes and zero <eos> second pass (~3x faster!).
-    // - For contextualized continuations (context.length > 0) or medium-long 7..11-char clauses,
-    //   run full Joint <bos>+context+key+<sep>+Hanzi+<eos> cross-attention;
-    // - For uncontextualized 3..6-char phrases and >=12-char long sentences (staying within pos 0..24),
-    //   run single-pass Pure-Hanzi <bos>+Hanzi (~3x faster and leverages 93.7% edge8f representations!).
-    const bool useJointKey = net.joint && (context.length > 0 || n >= 7);
-    const double v1Beta = !net.joint ? qp_native::v1EosBeta() : 0.0;
-    const bool useFastEosLeaves = useJointKey || v1Beta > 0.0;
+    const double v1Beta = qp_native::v1EosBeta();
+    const bool useFastEosLeaves = v1Beta > 0.0;
     CandidateTree tree;
-    if (!tree.packJoint(words, context, net.contextLimit, useJointKey ? key : nil, net.ids, false))
+    if (!tree.pack(words, context, net.contextLimit, net.ids, false))
         return nil;
     const size_t leafReserve = size_t(words.count) + 8;
     const size_t nodeLimit = (CandidateTree::maxNodes > leafReserve)
@@ -354,8 +345,8 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
     }
 
     if (useFastEosLeaves) {
-        const float eosW = useJointKey ? 1.0f : float(v1Beta);
-        const double outDenom = useJointKey ? double(n) : (double(n) + v1Beta);
+        const float eosW = float(v1Beta);
+        const double outDenom = double(n) + v1Beta;
         std::array<qp_native::Halves, qp_native::maxLayers> localKV;
         const size_t totalNodes = tree.nodes.size();
         const size_t maxWithLeaves = totalNodes + original + 6;
@@ -492,8 +483,7 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
                               : (baseEos - 1.0f);
             float tot = charSums[i] + eosW * eosSc;
             if (!std::isfinite(tot)) return @[];
-            const double iDenom = useJointKey ? double(wiLen) : (double(wiLen) + v1Beta);
-            const double avgSc = double(tot) / iDenom;
+            const double avgSc = double(tot) / (double(wiLen) + v1Beta);
             highest = std::max(highest, float(avgSc * outDenom));
             [outScores addObject:@(avgSc)];
         }
@@ -516,7 +506,7 @@ static NSArray<NSNumber *> *extend(Engine *engine, LocalRank *model, NSString *c
             unichar text[24];
             [batch[chosen] getCharacters:text range:NSMakeRange(0, n - 1)];
             text[n - 1] = ending;
-            float margin = (n == 2 && !first.sentencePrefixLength) ? 3.f : (useJointKey && !context.length && n >= 4 ? 1.85f : 1.5f);
+            float margin = (n == 2 && !first.sentencePrefixLength) ? 3.f : 1.5f;
             for (int j = 0; j < n; ++j) {
                 if ((protectedWords & (1ULL << j)) && text[j] != [first.text characterAtIndex:j])
                     margin = std::max(margin, 6.f);

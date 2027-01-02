@@ -1,5 +1,6 @@
 #include <TargetConditionals.h>
 #import "Learning.h"
+#import "QPCharUtils.h"
 #import <sqlite3.h>
 
 @implementation LearnedWords {
@@ -119,13 +120,8 @@
     _paused = value;
 }
 
-static BOOL shortWord(NSString *word) {
-    if (!word.length || word.length > 6) return NO;
-    for (NSUInteger i=0; i<word.length; ++i) {
-        unichar c = [word characterAtIndex:i];
-        if (c < 0x4e00 || c > 0x9fff) return NO;
-    }
-    return YES;
+static inline BOOL shortWord(NSString *word) {
+    return QPStringIsHan(word, 6);
 }
 
 static BOOL valid(NSString *code, NSString *word) {

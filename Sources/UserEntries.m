@@ -1,6 +1,7 @@
 #import "UserEntries.h"
 #import "Engine.h"
 #import "InputModes.h"
+#import "QPCharUtils.h"
 
 static id invalidEntry(NSError **error, NSString *message) {
     if (error) *error = [NSError errorWithDomain:@"ZiZai.Entries" code:1
@@ -8,13 +9,8 @@ static id invalidEntry(NSError **error, NSString *message) {
     return nil;
 }
 
-static BOOL isHanWord(NSString *word) {
-    if (!word.length || word.length > MaxInput) return NO;
-    for (NSUInteger i = 0; i < word.length; ++i) {
-        unichar c = [word characterAtIndex:i];
-        if (c < 0x4e00 || c > 0x9fff) return NO;
-    }
-    return YES;
+static inline BOOL isHanWord(NSString *word) {
+    return QPStringIsHan(word, MaxInput);
 }
 
 static NSString *plainPinyin(NSString *input) {

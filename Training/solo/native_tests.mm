@@ -58,8 +58,8 @@ static void decodeTest() {
     for (NSString *s in texts) [scores addObject:[s isEqual:@"电灯"] ? @2 : @0];
     return scores;
 }
-- (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)texts context:(NSString *)context key:(NSString *)key includeEos:(BOOL)includeEos {
-    (void)key; (void)includeEos;
+- (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)texts context:(NSString *)context includeEos:(BOOL)includeEos {
+    (void)includeEos;
     return [self scores:texts context:context];
 }
 @end

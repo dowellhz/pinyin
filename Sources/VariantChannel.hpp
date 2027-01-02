@@ -130,18 +130,6 @@ struct Readings {
             tokens[s].push_back(token);
             tokens["*" + s.substr(0, 1)].push_back(token);
             if (digraph(s)) tokens["*" + s.substr(0, 2)].push_back(token);
-            // Index secondary polyphone readings ONLY into exact full-syllable tokens[as] (e.g. yhang->银行, yyue->音乐),
-            // never into single-letter wildcard tokens["*x"] (preventing archaic readings like 不=fou or 说=yue from polluting initials!).
-            if (net.joint && token < 2200 && n > 1) {
-                const uint32_t baseIdx = start.back();
-                for (int i = 0; i < n; i++) {
-                    auto altId = ids[baseIdx + i];
-                    if (altId == first || !altId || altId > count) continue;
-                    const auto &as = syllables[altId];
-                    if (as.size() < 2) continue;
-                    tokens[as].push_back(token);
-                }
-            }
         }
         start.push_back(uint32_t(ids.size()));
         for (auto &kv : tokens) {

@@ -3,26 +3,20 @@
 #include <algorithm>
 #include <vector>
 
-// Context (and optional raw pinyin keys + <sep> for v2 joint models) followed by
-// unique word prefixes. Parent indices are always smaller than child indices.
+// Context followed by unique word prefixes. Parent indices are always smaller than child indices.
 struct CandidateTree {
     using Index = int64_t;
     using Id = Index;
     using Vec = std::vector<Index>;
     static constexpr size_t maxNodes = 544;
-    static constexpr Id tokEos = 3, tokSep = 12288, tokKeyA = 12289, tokApos = 12315;
+    static constexpr Id tokEos = 3;
 
     Vec nodes{2}, parents{-1}, positions{0}, choices, steps, lengths;
     Id batch = 0, width = 0, prefixNodes = 1;
     bool eosScored = false;
 
     bool pack(NSArray<NSString *> *words, NSString *ctx, NSUInteger cap,
-              const std::array<Id, 65536> &ids) {
-        return packJoint(words, ctx, cap, nil, ids, false);
-    }
-
-    bool packJoint(NSArray<NSString *> *words, NSString *ctx, NSUInteger cap,
-                   NSString *key, const std::array<Id, 65536> &ids, bool includeEos) {
+              const std::array<Id, 65536> &ids, bool includeEos = false) {
         nodes = {2};
         parents = {-1};
         positions = {0};
@@ -42,21 +36,6 @@ struct CandidateTree {
             parents.push_back(Id(nodes.size()) - 1);
             positions.push_back(Id(nodes.size()));
             nodes.push_back(ids[[ctx characterAtIndex:j]]);
-        }
-        if (key.length > 0) {
-            for (NSUInteger j = 0; j < key.length; j++) {
-                unichar ch = [key characterAtIndex:j];
-                Id tok = 0;
-                if (ch >= 'a' && ch <= 'z') tok = tokKeyA + Id(ch - 'a');
-                else if (ch == '\'') tok = tokApos;
-                else continue;
-                parents.push_back(Id(nodes.size()) - 1);
-                positions.push_back(Id(nodes.size()));
-                nodes.push_back(tok);
-            }
-            parents.push_back(Id(nodes.size()) - 1);
-            positions.push_back(Id(nodes.size()));
-            nodes.push_back(tokSep);
         }
 
         Id start = Id(nodes.size());

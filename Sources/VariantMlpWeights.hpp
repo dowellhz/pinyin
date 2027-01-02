@@ -80,11 +80,13 @@ inline constexpr bool kEnabled = true;
 
 inline float evalResidual(const float *feat) {
     if (!kEnabled) return 0.0f;
+#if defined(QINGPIN_TESTING) || defined(QP_T9_DUMP_FEATS)
     static const bool disabled = []() {
         const char *s = getenv("QP_NO_VARIANT_MLP");
         return s && s[0] == '1';
     }();
     if (disabled) return 0.0f;
+#endif
     float out = kB2;
     for (int h = 0; h < kHidDim; ++h) {
         float z = kB1[h];

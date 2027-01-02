@@ -14,28 +14,29 @@
 #include <vector>
 #include <unordered_map>
 
-// Standalone Apple Silicon runtime supporting both v1 character LMs
-// (QPCAUS01/QPCAUS04) and v2 joint Pinyin+Hanzi LMs (QPCAUS02/QPCAUS05).
+// Standalone Apple Accelerate runtime for QingPin character language models
+// (ModernLM QPCAUS10/09/06 and standalone v1 QPCAUS01/04).
 namespace qp_native {
 using Half = _Float16;
 using Floats = std::vector<float>;
 using Halves = std::vector<Half>;
 using Tree = CandidateTree;
-constexpr size_t baseVocab = 12288, jointVocab = 12352, beamVocab = 6016;
-constexpr size_t basePositions = 32, modernPositions = 64, jointPositions = 128;
+constexpr size_t baseVocab = 12288;
+constexpr size_t basePositions = 32, modernPositions = 64;
 constexpr size_t context = 20, modernContext = 32, layers = 6, modernLayers = 8, maxLayers = 12;
 constexpr size_t head = 64, modernHead = 32, group = 64;
-constexpr double eosLengthAlpha = 0.15;
 
 inline double v1EosBeta() {
 #ifdef QP_V1_NO_EOS
     return 0.0;
-#else
+#elif defined(QINGPIN_TESTING) || defined(QP_T9_DUMP_FEATS)
     static const double val = []() {
         const char *s = getenv("QP_EOS_BETA");
         return s ? std::clamp(std::atof(s), 0.0, 2.0) : 0.30;
     }();
     return val;
+#else
+    return 0.30;
 #endif
 }
 
@@ -96,21 +97,19 @@ static constexpr size_t bnnsPad = 4096;
 
 struct Buffer {
     Floats state, state0, attention, fa, fb, fw;
-    Halves a, b, v0, qkv, out, up, down, beamIn, beamOut;
+    Halves a, b, v0, qkv, out, up, down;
     std::vector<uint8_t> work;
     bool forceFp32MatMul = false;
     void reserve(size_t count, size_t d, size_t h) {
         const size_t width = std::max({h, 2 * h, 3 * d});
         const size_t active = count * width;
-#if TARGET_OS_OSX
-        // Beam steps alternate small and large batches. Keep workspace at its
-        // high-water mark, while zeroing the BNNS guard at each active end.
+        // Beam steps alternate small and large batches. Reuse high-water workspace
+        // across steps within a request, while zeroing the BNNS guard at each active end.
         if (state.size() >= count * d && b.size() >= active + bnnsPad) {
             std::memset(a.data() + active, 0, bnnsPad * sizeof(Half));
             std::memset(b.data() + active, 0, bnnsPad * sizeof(Half));
             return;
         }
-#endif
         state.resize(count * d);
         state0.resize(count * d);
         attention.resize(count * d);
@@ -121,6 +120,17 @@ struct Buffer {
         b.resize(active + bnnsPad);
         std::memset(a.data() + active, 0, bnnsPad * sizeof(Half));
         std::memset(b.data() + active, 0, bnnsPad * sizeof(Half));
+    }
+    void trimForExtension() {
+        // Keep moderate interactive workspace (~128 nodes) hot on iOS while releasing
+        // outlier multi-hundred-node spikes immediately after the request finishes.
+        if (a.capacity() > 220 * 1024) {
+            Floats().swap(fa);
+            Floats().swap(fb);
+            Halves().swap(a);
+            Halves().swap(b);
+            std::vector<uint8_t>().swap(work);
+        }
     }
     void *scratch(ssize_t bytes) {
         if (bytes < 0 || bytes > 64 * 1024 * 1024) throw std::runtime_error("Unsupported matrix layout");
@@ -638,7 +648,7 @@ struct RowCache {
         if (n > Tree::maxNodes || n - offset == 1 || (preparedRoot && !offset)) return compute(tree, offset);
         if (ids.size() == limit && !offset) clear();
         // Parent IDs are local to this index. Both remaining fields fit in 16 bits.
-        static_assert(jointVocab <= UINT16_MAX && Tree::maxNodes <= UINT16_MAX);
+        static_assert(baseVocab <= UINT16_MAX && Tree::maxNodes <= UINT16_MAX);
         std::array<size_t, Tree::maxNodes> rows, order;
         auto key = [&](size_t i) {
             const auto parent = tree.parents[i];
@@ -771,7 +781,6 @@ struct Layer {
     Norm attnNorm, ffNorm, qNorm, kNorm;
     Projection qkv, out, up, down;
     Floats v0Mix, headGate;
-    Floats fQkv, fOut, fUp, fDown;
     Halves hQkv, hOut, hUp, hDown;
     void read(Reader &src, size_t d, size_t f) {
         attnNorm.read(src, d);
@@ -803,22 +812,6 @@ struct Layer {
         up.readNoBias(src, d, 2 * f);
         down.readNoBias(src, f, d);
     }
-    static void unpackToFloat(const Projection &p, Floats &dst) {
-        Halves tmp(p.input * p.output);
-        p.unpack(tmp.data());
-        dst.resize(tmp.size());
-        for (size_t i = 0; i < tmp.size(); ++i) dst[i] = float(tmp[i]);
-    }
-    void cacheWeights() {
-        unpackToFloat(qkv, fQkv);
-        unpackToFloat(out, fOut);
-        unpackToFloat(up, fUp);
-        unpackToFloat(down, fDown);
-        qkv.releaseQuantized();
-        out.releaseQuantized();
-        up.releaseQuantized();
-        down.releaseQuantized();
-    }
     void cacheHalfWeights() {
         hQkv.assign(qkv.input * qkv.output + bnnsPad, Half(0.f));
         qkv.unpack(hQkv.data());
@@ -832,109 +825,6 @@ struct Layer {
         hDown.assign(down.input * down.output + bnnsPad, Half(0.f));
         down.unpack(hDown.data());
         down.releaseQuantized();
-    }
-    void attendFloat(const Tree &tree, Buffer &buf, size_t offset, Halves *savedKV, size_t keep) const {
-#pragma clang fp reassociate(on)
-        using VecF16 = Half __attribute__((ext_vector_type(16)));
-        using VecF32 = float __attribute__((ext_vector_type(16)));
-        const size_t n = tree.nodes.size(), m = n - offset, d = out.input;
-        attnNorm.apply(m, buf.state.data(), buf.fa.data());
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
-                    int(m), int(3 * d), int(d), 1.0f,
-                    buf.fa.data(), int(d), fQkv.data(), int(3 * d),
-                    0.0f, buf.fb.data() + 3 * d * offset, int(3 * d));
-#pragma clang diagnostic pop
-        if (savedKV) {
-            const size_t kept = std::min(keep, n);
-            savedKV->reserve(2 * d * std::max(Prefix::limit, keep));
-            if (savedKV->size() < 2 * d * kept) savedKV->resize(2 * d * kept);
-            for (size_t i = 0; i < kept; i++) {
-                float *kv = buf.fb.data() + (3 * i + 1) * d;
-                Half *saved = savedKV->data() + 2 * i * d;
-                if (i < offset) {
-                    for (size_t j = 0; j < 2 * d; j += 16) {
-                        VecF16 hv;
-                        std::memcpy(&hv, saved + j, sizeof(hv));
-                        VecF32 fv = __builtin_convertvector(hv, VecF32);
-                        std::memcpy(kv + j, &fv, sizeof(fv));
-                    }
-                } else {
-                    for (size_t j = 0; j < 2 * d; j += 16) {
-                        VecF32 fv;
-                        std::memcpy(&fv, kv + j, sizeof(fv));
-                        VecF16 hv = __builtin_convertvector(fv, VecF16);
-                        std::memcpy(saved + j, &hv, sizeof(hv));
-                    }
-                }
-            }
-        }
-        for (size_t i = offset; i < n; i++) {
-            size_t ancestor[192], k = 0;
-            for (int64_t j = i; j >= 0 && k < 192; j = tree.parents[j]) ancestor[k++] = size_t(j);
-            for (size_t h = 0; h < d; h += head) {
-                const float *query = buf.fb.data() + i * 3 * d + h;
-                VecF32 q0, q1, q2, q3, qb0, qb1, qb2, qb3;
-                std::memcpy(&q0, query, sizeof(q0));
-                std::memcpy(&q1, query + 16, sizeof(q1));
-                std::memcpy(&q2, query + 32, sizeof(q2));
-                std::memcpy(&q3, query + 48, sizeof(q3));
-                std::memcpy(&qb0, qkv.bias.data() + h, sizeof(qb0));
-                std::memcpy(&qb1, qkv.bias.data() + h + 16, sizeof(qb1));
-                std::memcpy(&qb2, qkv.bias.data() + h + 32, sizeof(qb2));
-                std::memcpy(&qb3, qkv.bias.data() + h + 48, sizeof(qb3));
-                q0 += qb0; q1 += qb1; q2 += qb2; q3 += qb3;
-
-                float logits[192];
-                float maximum = -INFINITY;
-                for (size_t p = 0; p < k; p++) {
-                    const float *key = buf.fb.data() + ancestor[p] * 3 * d + d + h;
-                    VecF32 k0, k1, k2, k3;
-                    std::memcpy(&k0, key, sizeof(k0));
-                    std::memcpy(&k1, key + 16, sizeof(k1));
-                    std::memcpy(&k2, key + 32, sizeof(k2));
-                    std::memcpy(&k3, key + 48, sizeof(k3));
-                    VecF32 prod = q0 * k0 + q1 * k1 + q2 * k2 + q3 * k3;
-                    auto s8 = prod.lo + prod.hi;
-                    auto s4 = s8.lo + s8.hi;
-                    auto s2 = s4.lo + s4.hi;
-                    logits[p] = (s2.x + s2.y) * .125f;
-                    maximum = std::max(maximum, logits[p]);
-                }
-                float total = 0.f;
-                for (size_t p = 0; p < k; p++) {
-                    logits[p] = std::exp(logits[p] - maximum);
-                    total += logits[p];
-                }
-                const float invTotal = 1.f / total;
-                VecF32 w0{}, w1{}, w2{}, w3{};
-                for (size_t p = 0; p < k; p++) {
-                    const float *v = buf.fb.data() + ancestor[p] * 3 * d + 2 * d + h;
-                    const float prob = logits[p] * invTotal;
-                    VecF32 v0, v1, v2, v3;
-                    std::memcpy(&v0, v, sizeof(v0));
-                    std::memcpy(&v1, v + 16, sizeof(v1));
-                    std::memcpy(&v2, v + 32, sizeof(v2));
-                    std::memcpy(&v3, v + 48, sizeof(v3));
-                    w0 += prob * v0;
-                    w1 += prob * v1;
-                    w2 += prob * v2;
-                    w3 += prob * v3;
-                }
-                VecF32 vb0, vb1, vb2, vb3;
-                std::memcpy(&vb0, qkv.bias.data() + 2 * d + h, sizeof(vb0));
-                std::memcpy(&vb1, qkv.bias.data() + 2 * d + h + 16, sizeof(vb1));
-                std::memcpy(&vb2, qkv.bias.data() + 2 * d + h + 32, sizeof(vb2));
-                std::memcpy(&vb3, qkv.bias.data() + 2 * d + h + 48, sizeof(vb3));
-                w0 += vb0; w1 += vb1; w2 += vb2; w3 += vb3;
-                float *outPtr = buf.fa.data() + (i - offset) * d + h;
-                std::memcpy(outPtr, &w0, sizeof(w0));
-                std::memcpy(outPtr + 16, &w1, sizeof(w1));
-                std::memcpy(outPtr + 32, &w2, sizeof(w2));
-                std::memcpy(outPtr + 48, &w3, sizeof(w3));
-            }
-        }
     }
     void attend(const Tree &tree, Buffer &buf, Half *qkvWeights, size_t offset, Halves *savedKV, size_t keep) {
 #pragma clang fp reassociate(on)
@@ -1034,73 +924,6 @@ struct Layer {
     void apply(const Tree &tree, Buffer &buf, const Halves &gelu, Decode &job, const Layer *next,
                size_t offset, Halves *savedKV, size_t keep) {
         const size_t n = tree.nodes.size() - offset;
-        if (!fQkv.empty()) {
-            using VecF32 = float __attribute__((ext_vector_type(16)));
-            const size_t d = out.output, f = up.output;
-            attendFloat(tree, buf, offset, savedKV, keep);
-            for (size_t i = 0; i < n; ++i) {
-                float *st = buf.state.data() + i * d;
-                for (size_t j = 0; j < d; j += 16) {
-                    VecF32 sv, bv;
-                    std::memcpy(&sv, st + j, sizeof(sv));
-                    std::memcpy(&bv, out.bias.data() + j, sizeof(bv));
-                    sv += bv;
-                    std::memcpy(st + j, &sv, sizeof(sv));
-                }
-            }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
-                        int(n), int(d), int(d), 1.0f,
-                        buf.fa.data(), int(d), fOut.data(), int(d),
-                        1.0f, buf.state.data(), int(d));
-            ffNorm.apply(n, buf.state.data(), buf.fa.data());
-            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
-                        int(n), int(f), int(d), 1.0f,
-                        buf.fa.data(), int(d), fUp.data(), int(f),
-                        0.0f, buf.fb.data(), int(f));
-#pragma clang diagnostic pop
-            const VecF32 c1 = VecF32(0.7978845608f), c2 = VecF32(0.044715f);
-            const VecF32 halfV = VecF32(0.5f), oneV = VecF32(1.0f);
-            const VecF32 loClamp = VecF32(-4.97f), hiClamp = VecF32(4.97f);
-            const VecF32 n0 = VecF32(135135.f), n1 = VecF32(17325.f), n2 = VecF32(378.f);
-            const VecF32 d0 = VecF32(135135.f), d1 = VecF32(62370.f), d2 = VecF32(3150.f), d3 = VecF32(28.f);
-            for (size_t i = 0; i < n; ++i) {
-                const float *xb = buf.fb.data() + i * f;
-                float *xa = buf.fa.data() + i * f;
-                for (size_t j = 0; j < f; j += 16) {
-                    VecF32 xv, bv;
-                    std::memcpy(&xv, xb + j, sizeof(xv));
-                    std::memcpy(&bv, up.bias.data() + j, sizeof(bv));
-                    xv += bv;
-                    VecF32 z = c1 * (xv + c2 * xv * xv * xv);
-                    z = __builtin_elementwise_max(loClamp, __builtin_elementwise_min(hiClamp, z));
-                    VecF32 z2 = z * z;
-                    VecF32 num = z * (n0 + z2 * (n1 + z2 * (n2 + z2)));
-                    VecF32 den = d0 + z2 * (d1 + z2 * (d2 + d3 * z2));
-                    VecF32 yv = halfV * xv * (oneV + num / den);
-                    std::memcpy(xa + j, &yv, sizeof(yv));
-                }
-            }
-            for (size_t i = 0; i < n; ++i) {
-                float *st = buf.state.data() + i * d;
-                for (size_t j = 0; j < d; j += 16) {
-                    VecF32 sv, bv;
-                    std::memcpy(&sv, st + j, sizeof(sv));
-                    std::memcpy(&bv, down.bias.data() + j, sizeof(bv));
-                    sv += bv;
-                    std::memcpy(st + j, &sv, sizeof(sv));
-                }
-            }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
-                        int(n), int(d), int(f), 1.0f,
-                        buf.fa.data(), int(f), fDown.data(), int(d),
-                        1.0f, buf.state.data(), int(d));
-#pragma clang diagnostic pop
-            return;
-        }
         if (!hQkv.empty()) {
             attend(tree, buf, hQkv.data(), offset, savedKV, keep);
             out.residual(n, buf.a.data(), hOut.data(), buf);
@@ -1358,18 +1181,16 @@ struct Layer {
 
 struct Model {
     std::array<int64_t, 65536> ids;
-    std::array<unichar, baseVocab> idToChar{};
     size_t d = 0, f = 0, vocabSize = baseVocab, posSize = basePositions;
     size_t numLayers = layers, contextLimit = context, kvStride = 0;
     std::vector<int8_t> tokens;
     Packed4 packed;
-    bool four = false, mix4 = false, int8v2 = false, joint = false, modern = false;
+    bool four = false, mix4 = false, int8v2 = false, modern = false;
     Floats scales, pos, bias, embSkip, silu;
     RopeTable rope{};
-    float maxHanziBias = 0.f;
     Norm finalNorm;
     std::array<Layer, maxLayers> blocks;
-    Halves gelu, hanziHalf, embHalf;
+    Halves gelu;
     Buffer temp;
     Prefix *prefix = nullptr;
     Decode::Clock::time_point resume{};
@@ -1388,20 +1209,15 @@ struct Model {
 
         const bool v1_8 = !std::memcmp(name, "QPCAUS01", 8);
         const bool v1_4 = !std::memcmp(name, "QPCAUS04", 8);
-        const bool v2_8 = !std::memcmp(name, "QPCAUS02", 8);
-        const bool v2_4 = !std::memcmp(name, "QPCAUS05", 8);
         const bool v6_8 = !std::memcmp(name, "QPCAUS06", 8);
-        const bool v7_8 = !std::memcmp(name, "QPCAUS07", 8);
-        const bool v8_4 = !std::memcmp(name, "QPCAUS08", 8);
         const bool v9_4 = !std::memcmp(name, "QPCAUS09", 8);
         const bool v10_8 = !std::memcmp(name, "QPCAUS10", 8);
-        if (!(v1_8 || v1_4 || v2_8 || v2_4 || v6_8 || v7_8 || v8_4 || v9_4 || v10_8))
+        if (!(v1_8 || v1_4 || v6_8 || v9_4 || v10_8))
             throw std::runtime_error("Unknown QingPin weight magic");
-        src.four = four = (v1_4 || v2_4 || v8_4);
+        src.four = four = v1_4;
         mix4 = v9_4;
         int8v2 = v10_8;
-        joint = (v2_8 || v2_4);
-        modern = (v6_8 || v7_8 || v8_4 || v9_4 || v10_8);
+        modern = (v6_8 || v9_4 || v10_8);
 
         if (modern) {
             numLayers = config[2];
@@ -1412,80 +1228,16 @@ struct Model {
                 if (d != 256 || f != 560 || numLayers != modernLayers ||
                     posSize != modernPositions || vocabSize != baseVocab || config[5] != modernContext)
                     throw std::runtime_error("Invalid QPCAUS06 modern 8M dimensions");
-                scales = src.numbers(vocabSize);
-                tokens.resize(vocabSize * d);
-                src.get(tokens.data(), tokens.size());
-            } else if (v9_4 || v10_8) {
+            } else {
                 const size_t align = v9_4 ? group : 16;
                 if (d != 256 || f < 256 || f > 2048 || (f % align) != 0 ||
                     numLayers < 4 || numLayers > maxLayers ||
                     posSize != modernPositions || vocabSize != baseVocab || config[5] != modernContext)
                     throw std::runtime_error("Invalid QPCAUS09/10 modern dimensions");
-                scales = src.numbers(vocabSize);
-                tokens.resize(vocabSize * d);
-                src.get(tokens.data(), tokens.size());
-            } else {
-                uint32_t embRank32 = 0;
-                src.get(&embRank32, sizeof(embRank32));
-                const size_t embRank = size_t(embRank32);
-                const bool fullRankInt4 = (v8_4 && embRank == 0);
-                if (!((d == 256 || d == 384) && f >= 256 && f <= 2048 && (f & 15) == 0) ||
-                    numLayers < 4 || numLayers > maxLayers || (!fullRankInt4 && (embRank < 32 || embRank > d)) ||
-                    posSize != modernPositions || vocabSize != baseVocab || config[5] != modernContext)
-                    throw std::runtime_error("Invalid QPCAUS07/08 modern dimensions");
-                if (v8_4 && ((d % group) != 0 || (f % group) != 0))
-                    throw std::runtime_error("Invalid QPCAUS08 INT4 group dimensions");
-                if (fullRankInt4) {
-                    packed = src.read4(vocabSize * d);
-                    embHalf.resize(vocabSize * d);
-                    for (size_t idx = 0; idx < vocabSize * d; ++idx)
-                        embHalf[idx] = Half(packed.value(idx));
-                    packed = {};
-                } else {
-                    if (@available(macOS 15.0, iOS 18.0, *)) {
-                        BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
-                    }
-                    Floats uScales = src.numbers(vocabSize);
-                    for (float s : uScales)
-                        if (!(s > 0.f && s < 512.f)) throw std::runtime_error("Invalid emb_u scale");
-                    std::vector<int8_t> uCodes(vocabSize * embRank);
-                    src.get(uCodes.data(), uCodes.size());
-                    Floats embV = src.numbers(embRank * d);
-                    embHalf.resize(vocabSize * d);
-                    constexpr size_t kTile = 512;
-                    Floats uTile(kTile * embRank);
-                    Floats eTile(kTile * d);
-                    using VecF32 = float __attribute__((ext_vector_type(16)));
-                    using VecF16 = Half __attribute__((ext_vector_type(16)));
-                    for (size_t base = 0; base < vocabSize; base += kTile) {
-                        const size_t rows = std::min(kTile, vocabSize - base);
-                        for (size_t r0 = 0; r0 < rows; ++r0) {
-                            const size_t tok = base + r0;
-                            const float sc = uScales[tok];
-                            const int8_t *ur = uCodes.data() + tok * embRank;
-                            float *uf = uTile.data() + r0 * embRank;
-                            for (size_t r = 0; r < embRank; ++r) uf[r] = float(ur[r]) * sc;
-                        }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
-                                    int(rows), int(d), int(embRank), 1.0f,
-                                    uTile.data(), int(embRank), embV.data(), int(d),
-                                    0.0f, eTile.data(), int(d));
-#pragma clang diagnostic pop
-                        const size_t elems = rows * d;
-                        Half *dst = embHalf.data() + base * d;
-                        size_t idx = 0;
-                        for (; idx + 16 <= elems; idx += 16) {
-                            VecF32 fv;
-                            std::memcpy(&fv, eTile.data() + idx, sizeof(fv));
-                            VecF16 hv = __builtin_convertvector(fv, VecF16);
-                            std::memcpy(dst + idx, &hv, sizeof(hv));
-                        }
-                        for (; idx < elems; ++idx) dst[idx] = Half(eTile[idx]);
-                    }
-                }
             }
+            scales = src.numbers(vocabSize);
+            tokens.resize(vocabSize * d);
+            src.get(tokens.data(), tokens.size());
             bias = src.numbers(vocabSize);
             if (v9_4 || v10_8) {
                 embSkip = src.numbers(d);
@@ -1493,7 +1245,7 @@ struct Model {
             }
             for (size_t l = 0; l < numLayers; ++l) blocks[l].readModern(src, d, f, v9_4 || v10_8);
             finalNorm.readRms(src, d);
-            if (src.left) throw std::runtime_error("Unexpected trailing bytes in QPCAUS06/07/08/09/10");
+            if (src.left) throw std::runtime_error("Unexpected trailing bytes in QPCAUS06/09/10");
             for (size_t l = 0; l < numLayers; ++l) blocks[l].cacheHalfWeights();
             for (size_t j = 0; j < 16; ++j) {
                 const float invFreq = 1.0f / std::pow(10000.0f, float(j) / 32.0f);
@@ -1508,12 +1260,9 @@ struct Model {
         numLayers = layers;
         contextLimit = context;
         kvStride = 2 * d;
-        if (!((d == 256 && f == 1024) || (d == 384 && f == 1664)) || config[2] != layers || config[5] != context)
-            throw std::runtime_error("Unsupported QingPin dimensions");
-        if (!joint && (posSize != basePositions || vocabSize != baseVocab))
+        if (!((d == 256 && f == 1024) || (d == 384 && f == 1664)) || config[2] != layers || config[5] != context ||
+            posSize != basePositions || vocabSize != baseVocab)
             throw std::runtime_error("Invalid v1 QingPin format");
-        if (joint && (posSize != jointPositions || vocabSize != jointVocab))
-            throw std::runtime_error("Invalid v2 Joint QingPin format");
 
         if (four) {
             packed = src.read4(vocabSize * d);
@@ -1527,7 +1276,7 @@ struct Model {
         for (size_t l = 0; l < numLayers; ++l) blocks[l].read(src, d, f);
         finalNorm.read(src, d);
         if (src.left) throw std::runtime_error("Unexpected trailing bytes");
-        if (!joint && !four && d == 256) {
+        if (!four && d == 256) {
             for (size_t l = 0; l < numLayers; ++l) blocks[l].cacheHalfWeights();
         } else {
             temp.qkv.assign(3 * d * d + bnnsPad, Half(0.f));
@@ -1543,66 +1292,12 @@ struct Model {
             float v = x;
             gelu[i] = std::isfinite(v) ? .5f * v * (1.f + std::erf(v * .7071067812f)) : v;
         }
-        if (joint) {
-            // Critical: prevent Accelerate BLAS from spawning GCD worker threads on small n=1..64 matmuls!
-            if (@available(macOS 15.0, iOS 18.0, *)) {
-                BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
-            }
-            for (size_t l = 0; l < numLayers; ++l) blocks[l].cacheWeights();
-            maxHanziBias = -1e30f;
-            for (size_t tok = 4; tok < beamVocab; ++tok)
-                maxHanziBias = std::max(maxHanziBias, bias[tok]);
-            // Pre-unpack row-major [vocabSize, d] FP16 embeddings for O(1) NEON tokenScore & lookup,
-            // and pre-transpose [beamVocab, d] -> [d, beamVocab] FP16 for fast beam BNNSMatMul.
-            embHalf.resize(vocabSize * d);
-            hanziHalf.assign(d * beamVocab + bnnsPad, Half(0.f));
-            if (four) {
-                for (size_t tok = 0; tok < vocabSize; ++tok) {
-                    for (size_t k = 0; k < d; ++k) {
-                        Half val = Half(packed.value(tok * d + k));
-                        embHalf[tok * d + k] = val;
-                        if (tok < beamVocab) hanziHalf[k * beamVocab + tok] = val;
-                    }
-                }
-                packed = {};
-            } else {
-                for (size_t tok = 0; tok < vocabSize; ++tok) {
-                    const float sc = scales[tok];
-                    const int8_t *row = tokens.data() + tok * d;
-                    for (size_t k = 0; k < d; ++k) {
-                        Half val = Half(float(row[k]) * sc);
-                        embHalf[tok * d + k] = val;
-                        if (tok < beamVocab) hanziHalf[k * beamVocab + tok] = val;
-                    }
-                }
-                std::vector<int8_t>().swap(tokens);
-                Floats().swap(scales);
-            }
-        }
     }
 
     float tokenScore(size_t node, size_t token) const {
 #pragma clang fp reassociate(on)
         const float *h = temp.attention.data() + node * d;
         float logit = 0.f;
-        if (!embHalf.empty()) {
-            using VecF16 = Half __attribute__((ext_vector_type(16)));
-            using VecF32 = float __attribute__((ext_vector_type(16)));
-            const Half *e = embHalf.data() + token * d;
-            VecF32 acc{};
-            for (size_t k = 0; k < d; k += 16) {
-                VecF32 hv;
-                VecF16 eh;
-                std::memcpy(&hv, h + k, sizeof(hv));
-                std::memcpy(&eh, e + k, sizeof(eh));
-                acc += hv * __builtin_convertvector(eh, VecF32);
-            }
-            auto s8 = acc.lo + acc.hi;
-            auto s4 = s8.lo + s8.hi;
-            auto s2 = s4.lo + s4.hi;
-            logit = s2.x + s2.y;
-            return logit + bias[token] - 12.f;
-        }
         if (four) {
             for (size_t k = 0; k < d; k++) logit += h[k] * packed.value(token * d + k);
         } else if ((d & 15) == 0) {
@@ -1629,32 +1324,19 @@ struct Model {
         return logit + bias[token] - 12.f;
     }
 
-    // Batch top-6016 vocabulary [rows, d] x [d, beamVocab] FP16 matmul for beam generation.
-    void projectVocab(size_t startNode, size_t rows) {
-        const size_t inElems = rows * d;
-        const size_t outElems = rows * beamVocab;
-        temp.beamIn.resize(inElems + bnnsPad);
-        temp.beamOut.resize(outElems + bnnsPad);
-        std::memset(temp.beamIn.data() + inElems, 0, bnnsPad * sizeof(Half));
-        std::memset(temp.beamOut.data() + outElems, 0, bnnsPad * sizeof(Half));
-        const float *src = temp.attention.data() + startNode * d;
-        for (size_t i = 0; i < rows * d; ++i) temp.beamIn[i] = Half(src[i]);
-        Projection::multiplyHalf(rows, d, beamVocab, temp.beamIn.data(), hanziHalf.data(), temp.beamOut.data(), temp);
-    }
-
-    NSArray *scores(NSArray<NSString *> *words, NSString *ctx, NSString *key = nil, bool includeEos = false) {
+    NSArray *scores(NSArray<NSString *> *words, NSString *ctx, bool includeEos = false) {
         Tree tree;
-        const bool useEos = joint ? includeEos : (includeEos && v1EosBeta() > 0.0);
-        if (!tree.packJoint(words, ctx, contextLimit, joint ? key : nil, ids, useEos)) return @[];
+        const bool useEos = includeEos && v1EosBeta() > 0.0;
+        if (!tree.pack(words, ctx, contextLimit, ids, useEos)) return @[];
         return scores(tree);
     }
 
     bool scoresWithParts(NSArray<NSString *> *words, NSString *ctx, bool includeEos,
                          Floats &outComb, Floats &outCharAvg, Floats &outEos) {
         Tree tree;
-        const double v1Beta = (!joint && includeEos) ? v1EosBeta() : 0.0;
-        const bool useEos = (!joint && v1Beta > 0.0);
-        if (!tree.packJoint(words, ctx, contextLimit, nil, ids, useEos)) return false;
+        const double v1Beta = includeEos ? v1EosBeta() : 0.0;
+        const bool useEos = v1Beta > 0.0;
+        if (!tree.pack(words, ctx, contextLimit, ids, useEos)) return false;
         const size_t n = tree.nodes.size();
         if (prefix && prefix->abandoned.load(std::memory_order_relaxed)) return false;
         const size_t offset = prefix ? prefix->shared(tree) : 0;
@@ -1739,19 +1421,6 @@ struct Model {
         for (size_t i = offset; i < n; i++) {
             auto tok = tree.nodes[i];
             if (modern) {
-                if (!embHalf.empty()) {
-                    using VecF16 = Half __attribute__((ext_vector_type(16)));
-                    using VecF32 = float __attribute__((ext_vector_type(16)));
-                    const Half *srcRow = embHalf.data() + tok * d;
-                    float *dstRow = temp.state.data() + (i - offset) * d;
-                    for (size_t j = 0; j < d; j += 16) {
-                        VecF16 eh;
-                        std::memcpy(&eh, srcRow + j, sizeof(eh));
-                        VecF32 fv = __builtin_convertvector(eh, VecF32);
-                        std::memcpy(dstRow + j, &fv, sizeof(fv));
-                    }
-                    continue;
-                }
                 using Signed16 = int8_t __attribute__((ext_vector_type(16)));
                 using VecF32 = float __attribute__((ext_vector_type(16)));
                 const VecF32 vscale = VecF32(scales[tok]);
@@ -1766,11 +1435,7 @@ struct Model {
                 continue;
             }
             auto position = std::min(size_t(tree.positions[i]), posSize - 1);
-            if (!embHalf.empty()) {
-                const Half *e = embHalf.data() + tok * d;
-                for (size_t j = 0; j < d; j++)
-                    temp.state[(i - offset) * d + j] = float(e[j]) + pos[position * d + j];
-            } else if (four) {
+            if (four) {
                 for (size_t j = 0; j < d; j++)
                     temp.state[(i - offset) * d + j] = packed.value(tok * d + j) + pos[position * d + j];
             } else {
@@ -1782,7 +1447,7 @@ struct Model {
         if (!embSkip.empty()) {
             std::copy_n(temp.state.data(), (n - offset) * d, temp.state0.data());
         }
-        const bool cached = !blocks.front().fQkv.empty() || !blocks.front().hQkv.empty();
+        const bool cached = !blocks.front().hQkv.empty();
         Decode job(resume);
         if (cached) job.pending = nullptr;
         else blocks.front().qkv.unpack(temp.qkv.data());
@@ -1821,9 +1486,9 @@ struct Model {
     NSArray *scoreTokens(const Tree &tree) const {
 #pragma clang fp reassociate(on)
         NSMutableArray *result = [NSMutableArray arrayWithCapacity:tree.batch];
-        const double v1Beta = (!joint && tree.eosScored) ? v1EosBeta() : 0.0;
+        const double v1Beta = tree.eosScored ? v1EosBeta() : 0.0;
         for (int64_t i = 0; i < tree.batch; i++) {
-            if (!joint && tree.eosScored && tree.lengths[i] >= 2) {
+            if (tree.eosScored && tree.lengths[i] >= 2) {
                 const int64_t charLen = tree.lengths[i] - 1;
                 float charSum = 0.f;
                 for (int64_t j = 0; j < charLen; j++) {
@@ -1842,10 +1507,7 @@ struct Model {
                 sum += tokenScore(tree.steps[cell], tree.choices[cell]);
             }
             if (!std::isfinite(sum)) return @[];
-            double denom = tree.eosScored
-                               ? std::pow(double(tree.lengths[i]), eosLengthAlpha)
-                               : double(tree.lengths[i]);
-            [result addObject:@(double(sum) / denom)];
+            [result addObject:@(double(sum) / double(tree.lengths[i]))];
         }
         return result;
     }
@@ -1855,7 +1517,7 @@ struct Model {
 @interface QPNativeRank : NSObject
 - (instancetype)initWithFolder:(NSString *)folder;
 - (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx;
-- (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx key:(NSString *)key includeEos:(BOOL)includeEos;
+- (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx includeEos:(BOOL)includeEos;
 - (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx tree:(const CandidateTree *)tree;
 @property(nonatomic, readonly) qp_native::Model *network;
 @property(nonatomic, readonly) NSData *pairs;
@@ -1878,7 +1540,6 @@ struct Model {
     NSDictionary *meta = json(data(@"model.json"));
     NSData *vocab = data(@"vocab.json"), *weights = data(@"lm.qpc");
     const BOOL isV1 = [meta[@"format"] isEqual:@"qingpin-native-v1"] && [meta[@"version"] isEqual:@1];
-    const BOOL isV2 = [meta[@"format"] isEqual:@"qingpin-joint-v2"] && [meta[@"version"] isEqual:@2];
 #if TARGET_OS_IOS
     // iOS app/extension bundles are kernel-verified immutable APFS signed containers;
     // skip 9 MB full-file SHA-256 scans on every extension cold-start while validating structure & size.
@@ -1889,14 +1550,14 @@ struct Model {
     const BOOL hashesValid = [meta[@"graph"] isEqual:qp_native::checksum(weights)] &&
                              [meta[@"vocabulary"] isEqual:qp_native::checksum(vocab)];
 #endif
-    if ((!isV1 && !isV2) || !([meta[@"context_chars"] isEqual:@20] || [meta[@"context_chars"] isEqual:@32]) ||
+    if (!isV1 || !([meta[@"context_chars"] isEqual:@20] || [meta[@"context_chars"] isEqual:@32]) ||
         weights.length > 24 * 1024 * 1024 || vocab.length > 512 * 1024 || !hashesValid) return nil;
     NSArray *tokens = json(vocab)[@"tokens"];
     try {
         _runner = std::make_unique<qp_native::Model>(weights);
         if (![meta[@"context_chars"] isEqual:@(_runner->contextLimit)]) return nil;
         if (![tokens isKindOfClass:NSArray.class] || tokens.count != _runner->vocabSize ||
-            ![tokens[2] isEqual:@"<bos>"] || (_runner->joint != (bool)isV2)) return nil;
+            ![tokens[2] isEqual:@"<bos>"]) return nil;
         if (![meta[@"size"] isEqual:(_runner->d == 256 ? @"8m" : @"16m")]) return nil;
         NSString *expectedQuant = _runner->mix4 ? @"int8-emb-int4-block64-fp16-matmul"
                                                 : (_runner->int8v2 ? @"int8-v2-weights-fp16-matmul"
@@ -1909,7 +1570,6 @@ struct Model {
             unichar code = [c characterAtIndex:0];
             if (code < 0x4e00 || code > 0x9fff || _runner->ids[code] != 1) return nil;
             _runner->ids[code] = i;
-            _runner->idToChar[i] = code;
         }
     } catch (const std::exception &) { return nil; }
 
@@ -1929,11 +1589,11 @@ struct Model {
 }
 - (qp_native::Model *)network { return _runner.get(); }
 - (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx {
-    return [self scores:words context:ctx key:nil includeEos:NO];
+    return [self scores:words context:ctx includeEos:NO];
 }
-- (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx key:(NSString *)key includeEos:(BOOL)includeEos {
+- (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx includeEos:(BOOL)includeEos {
     if (!_runner) return @[];
-    try { return _runner->scores(words, ctx, key, includeEos); }
+    try { return _runner->scores(words, ctx, includeEos); }
     catch (const std::exception &) { return @[]; }
 }
 - (NSArray<NSNumber *> *)scores:(NSArray<NSString *> *)words context:(NSString *)ctx tree:(const CandidateTree *)tree {

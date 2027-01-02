@@ -34,11 +34,13 @@ inline constexpr bool kEnabled = true;
 
 inline float evalResidual(const float *feat) {
     if (!kEnabled) return 0.0f;
+#if defined(QINGPIN_TESTING) || defined(QP_T9_DUMP_FEATS)
     static const bool disabled = []() {
         const char *s = getenv("QP_NO_T9_MLP");
         return s && s[0] == '1';
     }();
     if (disabled) return 0.0f;
+#endif
     if (feat[22] > 0.5f && feat[10] < 0.5f && (feat[15] > 0.5f || feat[17] > 0.5f))
         return 0.0f;
     float out = kB2;
