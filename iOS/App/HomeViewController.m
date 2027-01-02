@@ -1449,7 +1449,7 @@ static UIImage *QPRenderThemePreviewImage(NSString *identifier, BOOL dark) {
     footLeft.translatesAutoresizingMaskIntoConstraints = NO;
     [_container addSubview:footLeft];
 
-    NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.4.0";
+    NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.1.0";
     UILabel *footVer = [[UILabel alloc] initWithFrame:CGRectZero];
     footVer.text = ver;
     footVer.font = [UIFont monospacedDigitSystemFontOfSize:round(13.8 * s * 2.0) * 0.5 weight:UIFontWeightRegular];

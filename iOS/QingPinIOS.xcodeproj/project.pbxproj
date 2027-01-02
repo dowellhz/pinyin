@@ -324,8 +324,8 @@
 				CODE_SIGN_ENTITLEMENTS = Shared/ZiZai.entitlements;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = 1.4.0;
-				CURRENT_PROJECT_VERSION = 36;
+				MARKETING_VERSION = 1.1.0;
+				CURRENT_PROJECT_VERSION = 53;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ZIZAI_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -338,8 +338,8 @@
 				CODE_SIGN_ENTITLEMENTS = Shared/ZiZai.entitlements;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = 1.4.0;
-				CURRENT_PROJECT_VERSION = 36;
+				MARKETING_VERSION = 1.1.0;
+				CURRENT_PROJECT_VERSION = 53;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ZIZAI_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -352,8 +352,8 @@
 				CODE_SIGN_ENTITLEMENTS = Shared/ZiZai.entitlements;
 				INFOPLIST_FILE = Keyboard/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
-				MARKETING_VERSION = 1.4.0;
-				CURRENT_PROJECT_VERSION = 36;
+				MARKETING_VERSION = 1.1.0;
+				CURRENT_PROJECT_VERSION = 53;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ZIZAI_BUNDLE_ID).keyboard";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -367,8 +367,8 @@
 				CODE_SIGN_ENTITLEMENTS = Shared/ZiZai.entitlements;
 				INFOPLIST_FILE = Keyboard/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
-				MARKETING_VERSION = 1.4.0;
-				CURRENT_PROJECT_VERSION = 36;
+				MARKETING_VERSION = 1.1.0;
+				CURRENT_PROJECT_VERSION = 53;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ZIZAI_BUNDLE_ID).keyboard";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -380,8 +380,8 @@
 			buildSettings = {
 				INFOPLIST_FILE = Tests/UITests-Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
-				MARKETING_VERSION = 1.4.0;
-				CURRENT_PROJECT_VERSION = 36;
+				MARKETING_VERSION = 1.1.0;
+				CURRENT_PROJECT_VERSION = 53;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ZIZAI_BUNDLE_ID).uitests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_TARGET_NAME = QingPin;
@@ -393,8 +393,8 @@
 			buildSettings = {
 				INFOPLIST_FILE = Tests/UITests-Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
-				MARKETING_VERSION = 1.4.0;
-				CURRENT_PROJECT_VERSION = 36;
+				MARKETING_VERSION = 1.1.0;
+				CURRENT_PROJECT_VERSION = 53;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ZIZAI_BUNDLE_ID).uitests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_TARGET_NAME = QingPin;

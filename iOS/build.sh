@@ -50,6 +50,8 @@ test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/NOTICE.md"
 test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/THUOCL-LICENSE"
 test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/Smart/lm.qpc"
 test -s "$dev_app/PlugIns/QingPinKeyboard.appex/QingPinData/Smart/LCCC-LICENSE"
+expected_ver=$(plutil -extract CFBundleShortVersionString raw "$root/Resources/Info.plist")
+expected_build=$(plutil -extract CFBundleVersion raw "$root/Resources/Info.plist")
 for host in "$sim_app" "$dev_app"; do
     keyboard="$host/PlugIns/QingPinKeyboard.appex"
     identifier=$(plutil -extract CFBundleIdentifier raw "$host/Info.plist")
@@ -57,6 +59,8 @@ for host in "$sim_app" "$dev_app"; do
     test "$(plutil -extract CFBundleIdentifier raw "$keyboard/Info.plist")" = "$identifier.keyboard"
     for bundle in "$host" "$keyboard"; do
         test "$(plutil -extract QPHostIdentifier raw "$bundle/Info.plist")" = "$identifier"
+        test "$(plutil -extract CFBundleShortVersionString raw "$bundle/Info.plist")" = "$expected_ver"
+        test "$(plutil -extract CFBundleVersion raw "$bundle/Info.plist")" = "$expected_build"
         plutil -lint "$bundle/PrivacyInfo.xcprivacy"
     done
 done

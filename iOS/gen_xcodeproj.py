@@ -2,6 +2,7 @@
 """Generate iOS/QingPinIOS.xcodeproj using only the Python 3 standard library."""
 
 import hashlib
+import plistlib
 from pathlib import Path
 
 
@@ -10,6 +11,9 @@ def oid(label: str) -> str:
 
 
 def generate(ios_dir: Path) -> None:
+    mac_plist = plistlib.loads((ios_dir.parent / "Resources" / "Info.plist").read_bytes())
+    marketing_ver = str(mac_plist["CFBundleShortVersionString"])
+    build_ver = str(mac_plist["CFBundleVersion"])
     proj_dir = ios_dir / "QingPinIOS.xcodeproj"
     scheme_dir = proj_dir / "xcshareddata" / "xcschemes"
     scheme_dir.mkdir(parents=True, exist_ok=True)
@@ -489,8 +493,8 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t\tCODE_SIGN_ENTITLEMENTS = Shared/ZiZai.entitlements;\n"
         "\t\t\t\tINFOPLIST_FILE = App/Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\");\n"
-        "\t\t\t\tMARKETING_VERSION = 1.4.0;\n"
-        "\t\t\t\tCURRENT_PROJECT_VERSION = 36;\n"
+        f"\t\t\t\tMARKETING_VERSION = {marketing_ver};\n"
+        f"\t\t\t\tCURRENT_PROJECT_VERSION = {build_ver};\n"
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = \"$(ZIZAI_BUNDLE_ID)\";\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
     )
@@ -500,8 +504,8 @@ def generate(ios_dir: Path) -> None:
         "\t\t\t\tCODE_SIGN_ENTITLEMENTS = Shared/ZiZai.entitlements;\n"
         "\t\t\t\tINFOPLIST_FILE = Keyboard/Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\", \"@executable_path/../../Frameworks\");\n"
-        "\t\t\t\tMARKETING_VERSION = 1.4.0;\n"
-        "\t\t\t\tCURRENT_PROJECT_VERSION = 36;\n"
+        f"\t\t\t\tMARKETING_VERSION = {marketing_ver};\n"
+        f"\t\t\t\tCURRENT_PROJECT_VERSION = {build_ver};\n"
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = \"$(ZIZAI_BUNDLE_ID).keyboard\";\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
         "\t\t\t\tSKIP_INSTALL = YES;\n"
@@ -510,8 +514,8 @@ def generate(ios_dir: Path) -> None:
     ui_extra = (
         "\t\t\t\tINFOPLIST_FILE = Tests/UITests-Info.plist;\n"
         "\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\", \"@loader_path/Frameworks\");\n"
-        "\t\t\t\tMARKETING_VERSION = 1.4.0;\n"
-        "\t\t\t\tCURRENT_PROJECT_VERSION = 36;\n"
+        f"\t\t\t\tMARKETING_VERSION = {marketing_ver};\n"
+        f"\t\t\t\tCURRENT_PROJECT_VERSION = {build_ver};\n"
         "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = \"$(ZIZAI_BUNDLE_ID).uitests\";\n"
         "\t\t\t\tPRODUCT_NAME = \"$(TARGET_NAME)\";\n"
         "\t\t\t\tTEST_TARGET_NAME = QingPin;\n"
