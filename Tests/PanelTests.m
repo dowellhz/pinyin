@@ -27,7 +27,7 @@ int main(int argc, char **argv) {
             }
         }
         Panel *panel = NSScreen.mainScreen ? [Panel new] : nil;
-        for (NSString *text in @[@"nihao", @"shi", @"zhongguoren", @"pinyinshurufa", @"jintiantianqihenhao"]) {
+        for (NSString *text in @[@"nihao", @"shi", @"moban", @"tiaozhengfazhi", @"zhongguoren", @"pinyinshurufa", @"jintiantianqihenhao"]) {
             [s clear];
             for (NSUInteger i = 0; i < text.length; ++i) @autoreleasepool {
                 [s key:0 characters:[text substringWithRange:NSMakeRange(i,1)] flags:0];

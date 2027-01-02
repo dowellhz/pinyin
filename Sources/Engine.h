@@ -39,6 +39,7 @@ typedef struct {
 #endif
 // Fast full-pinyin Viterbi path cost without allocating candidates. Returns INT_MAX if unparseable.
 - (int)fullPathCost:(const char *)key length:(int)length;
+- (NSString *)exactChinese:(NSString *)input;
 // Populate exact 2-char whole-word lexical costs (combining words.bin & short.qps on the 100*ln scale) and return best fullPathCost.
 - (int)twoCharDirectCosts:(NSString *)input into:(NSMutableDictionary<NSString *, NSNumber *> *)outCosts;
 - (void)twoCharShortExactScores:(NSString *)input into:(NSMutableDictionary<NSString *, NSNumber *> *)outScores;
@@ -60,6 +61,7 @@ typedef struct {
                                            contextLast:(unichar)ctxLast
                                                  pairs:(NSData *)pairsData;
 - (NSString *)placeForInput:(NSString *)input;
+- (NSString *)annotatedTextForWord:(NSString *)targetWord input:(NSString *)input;
 - (NSString *)continuationForInput:(NSString *)input context:(NSString *)context;
 - (NSArray<NSString *> *)pureInitialPhrasesForInput:(NSString *)input limit:(NSUInteger)limit;
 #if TARGET_OS_OSX

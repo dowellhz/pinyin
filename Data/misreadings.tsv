@@ -1,0 +1,155 @@
+# 常见异读词、多音字俗读与形近易混读音表（MIT 许可）
+# 依据国家语委《普通话异读词审音表》公开规范、mozillazg/pinyin-data（MIT）单字多音表及项目手工整理编纂。
+# 第四列为候选栏展示用的正音提示（如「模mú板」），仅在用户输入该易错读音时提示，选词上屏仍输出纯中文原词。
+
+# 一、「模」字高频异读（mú / mó）
+模板	mo ban	210000	模mú板
+模版	mo ban	68000	模mú版
+模样	mo yang	180000	模mú样
+模具	mo ju	160000	模mú具
+一模一样	yi mo yi yang	150000	一模mú一样
+装模作样	zhuang mo zuo yang	65000	装模mú作样
+人模狗样	ren mo gou yang	36000	人模mú狗样
+
+# 二、常见多音字口语俗读与审音异读
+角色	jiao se	320000	角jué色
+主角	zhu jiao	115000	主角jué
+配角	pei jiao	75000	配角jué
+丑角	chou jiao	32000	丑角jué
+名角	ming jiao	18000	名角jué
+曝光	pu guang	280000	曝bào光
+曝晒	bao shai	42000	曝pù晒
+一曝十寒	yi bao shi han	38000	一曝pù十寒
+给予	gei yu	320000	给jǐ予
+给以	ji yi	18000	给gěi以
+供给	gong gei	260000	供给jǐ
+自给自足	zi gei zi zu	75000	自给jǐ自足
+补给	bu gei	28000	补给jǐ
+配给	pei gei	42000	配给jǐ
+说服	shui fu	48000	说shuō服
+说客	shui ke	32000	说shuō客
+游说	you shuo	24000	游说shuì
+标识	biao shi	158000	标识zhì
+卡壳	ka ke	62000	卡qiǎ壳
+关卡	guan ka	135000	关卡qiǎ
+地壳	di ke	58000	地壳qiào
+甲壳	jia ke	26000	甲壳qiào
+剥削	bao xue	36000	剥bō削
+抹布	mo bu	52000	抹mā布
+勒索	lei suo	62000	勒lè索
+校对	xiao dui	36000	校jiào对
+拓片	tuo pian	36000	拓tà片
+龟裂	gui lie	45000	龟jūn裂
+薄荷	bao he	45000	薄bò荷
+着陆	zhao lu	28000	着zhuó陆
+迫击炮	po ji pao	52000	迫pǎi击炮
+咖喱	ka li	32000	咖gā喱
+荨麻疹	xun ma zhen	58000	荨qián麻疹
+
+# 三、地名异读与常见俗读
+六安	liu an	65000	六lù安
+蚌埠	bang bu	68000	蚌bèng埠
+蚌埠	beng fu	42000	蚌埠bù
+厦门	sha men	180000	厦xià门
+秘鲁	mi lu	42000	秘bì鲁
+番禺	fan yu	38000	番pān禺
+单县	dan xian	42000	单shàn县
+铅山	qian shan	38000	铅yán山
+亳州	hao zhou	42000	亳bó州
+涪陵	pei ling	42000	涪fú陵
+东莞	dong wan	85000	东莞guǎn
+会稽	hui ji	18000	会kuài稽
+大栅栏	da zha lan	45000	大栅shí栏
+蔚县	wei xian	12000	蔚yù县
+珲春	hui chun	38000	珲hún春
+
+# 四、技术、办公与日常形近声旁误读
+阈值	fa zhi	38000	阈yù值
+发酵	fa xiao	32000	发酵jiào
+酵母	xiao mu	55000	酵jiào母
+酵素	xiao su	65000	酵jiào素
+确凿	que zuo	68000	确凿záo
+呆板	ai ban	62000	呆dāi板
+括弧	gua hu	45000	括kuò弧
+粗糙	cu zao	92000	粗糙cāo
+机械	ji jie	35000	机械xiè
+纤维	qian wei	38000	纤xiān维
+塑料	suo liao	195000	塑sù料
+剖析	pao xi	115000	剖pōu析
+埋怨	mai yuan	72000	埋mán怨
+噱头	jue tou	68000	噱xué头
+按捺	an nai	52000	按捺nà
+媲美	bi mei	48000	媲pì美
+债券	zhai juan	150000	债券quàn
+证券	zheng juan	240000	证券quàn
+入场券	ru chang juan	52000	入场券quàn
+优惠券	you hui juan	92000	优惠券quàn
+奖券	jiang juan	38000	奖券quàn
+造诣	zao zhi	26000	造诣yì
+联袂	lian jue	48000	联袂mèi
+针砭	zhen zhan	38000	针砭biān
+针砭时弊	zhen zhan shi bi	48000	针砭biān时弊
+粗犷	cu kuang	52000	粗犷guǎng
+斡旋	gan xuan	42000	斡wò旋
+谄媚	xian mei	22000	谄chǎn媚
+桎梏	zhi ku	22000	桎梏gù
+包庇	bao pi	22000	包庇bì
+哺育	fu yu	25000	哺bǔ育
+歼灭	qian mie	55000	歼jiān灭
+侥幸	rao xing	24000	侥jiǎo幸
+隽永	jun yong	18000	隽juàn永
+恪守	ge shou	22000	恪kè守
+傀儡	gui lei	26000	傀kuǐ儡
+烙印	luo yin	52000	烙lào印
+倾轧	qing zha	38000	倾轧yà
+龋齿	yu chi	22000	龋qǔ齿
+妊娠	ren chen	62000	妊娠shēn
+赡养	zhan yang	28000	赡shàn养
+熟稔	shu nian	18000	熟稔rěn
+恫吓	tong xia	22000	恫dòng吓hè
+挟持	xia chi	55000	挟xié持
+酗酒	xiong jiu	52000	酗xù酒
+殷红	yin hong	38000	殷yān红
+熨帖	yun tie	38000	熨yù帖
+咋舌	zha she	45000	咋zé舌
+炽热	zhi re	28000	炽chì热
+拙劣	chuo lie	52000	拙zhuō劣
+谆谆	chun chun	18000	谆zhūn谆zhūn
+濒临	pin lin	65000	濒bīn临
+哽咽	geng yan	52000	哽咽yè
+诟病	hou bing	52000	诟gòu病
+皈依	ban yi	45000	皈guī依
+混淆	hun yao	72000	混淆xiáo
+稽查	qi cha	55000	稽jī查
+汲取	xi qu	24000	汲jí取
+伎俩	ji lia	52000	伎俩liǎng
+缄默	xian mo	45000	缄jiān默
+狙击	zu ji	25000	狙jū击
+咀嚼	zui jiao	26000	咀jǔ嚼jué
+租赁	zu ren	28000	租赁lìn
+贿赂	hui luo	26000	贿赂lù
+脉脉	mai mai	18000	脉mò脉mò
+蹒跚	man shan	48000	蹒pán跚
+木讷	mu na	45000	木讷nè
+昵称	ni chen	72000	昵称chēng
+
+# 五、高频成语易错读音
+一蹴而就	yi jiu er jiu	72000	一蹴cù而就
+瞠目结舌	tang mu jie she	62000	瞠chēng目结舌
+刚愎自用	gang fu zi yong	55000	刚愎bì自用
+草菅人命	cao guan ren ming	55000	草菅jiān人命
+脍炙人口	kuai ji ren kou	68000	脍炙zhì人口
+莘莘学子	xin xin xue zi	62000	莘shēn莘shēn学子
+饮鸩止渴	yin jiu zhi ke	55000	饮鸩zhèn止渴
+风驰电掣	feng chi dian zhi	58000	风驰电掣chè
+呱呱坠地	gua gua zhui di	52000	呱gū呱gū坠地
+大腹便便	da fu bian bian	48000	大腹便pián便pián
+虚与委蛇	xu yu wei she	45000	虚与委wēi蛇yí
+否极泰来	fou ji tai lai	52000	否pǐ极泰来
+心广体胖	xin guang ti pang	45000	心广体胖pán
+参差不齐	can cha bu qi	68000	参cēn差cī不齐
+自怨自艾	zi yuan zi ai	48000	自怨自艾yì
+暴殄天物	bao zhen tian wu	55000	暴殄tiǎn天物
+良莠不齐	liang xiu bu qi	52000	良莠yǒu不齐
+相形见绌	xiang xing jian zhuo	55000	相形见绌chù
+咄咄逼人	chuo chuo bi ren	58000	咄duō咄duō逼人

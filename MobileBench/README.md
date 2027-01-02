@@ -1,6 +1,6 @@
 # 指间 · 中文手机输入法评测 v1
 
-[评测方法怎么选](../docs/README.md#怎样读评测数字) · [公开题库引擎复测](../Training/MODEL.md#在-mac-上复跑公开题) · [离线候选回归](REGRESSION.md)
+[评测方法怎么选](../docs/README.md#怎样读评测数字) · [公开题库引擎复测](../Training/MODEL.md#在-mac-上复跑公开题) · [离线候选回归](REGRESSION.md) · [流式闭环流畅度评测（FlowBench）](../docs/FLOW_BENCHMARK.md)
 
 [指间 v2 千题评测](suite/README.md)支持分轮测试、八维评分、同音双题和离线对比报告。下文保留 v1 的 80 题基准。
 

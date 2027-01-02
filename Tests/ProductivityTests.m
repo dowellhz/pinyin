@@ -543,6 +543,30 @@ int main(int argc, const char **argv) {
         [s clear];
         type(s,@"wozaiyongClaude ");
         assert([s.commit isEqual:@"我在用Claude"]);
+
+        // Misreading pronunciation hints: show inline tone annotation only on misread spelling, commit pure Hanzi.
+        [s clear];
+        type(s,@"moban");
+        assert([s.items.firstObject.text isEqual:@"模板"]);
+        assert([[s displayTextForCandidate:s.items.firstObject] isEqual:@"模mú板"]);
+        type(s,@" ");
+        assert([s.commit isEqual:@"模板"]);
+        type(s,@"mo'ban");
+        assert([s.items.firstObject.text isEqual:@"模板"]);
+        assert([[s displayTextForCandidate:s.items.firstObject] isEqual:@"模mú板"]);
+        type(s,@" ");
+        assert([s.commit isEqual:@"模板"]);
+        type(s,@"muban");
+        assert([s.items.firstObject.text isEqual:@"模板"]);
+        assert([[s displayTextForCandidate:s.items.firstObject] isEqual:@"模板"]);
+        type(s,@" ");
+        assert([s.commit isEqual:@"模板"]);
+        type(s,@"daimamoban");
+        assert([s.items.firstObject.text isEqual:@"代码模板"]);
+        assert([[s displayTextForCandidate:s.items.firstObject] isEqual:@"代码模mú板"]);
+        type(s,@" ");
+        assert([s.commit isEqual:@"代码模板"]);
+
         [NSFileManager.defaultManager removeItemAtURL:file error:nil];
         puts("English, mixed input, typos, shortcuts, clipboard, names, eight-column navigation, Shift and app modes OK");
     }

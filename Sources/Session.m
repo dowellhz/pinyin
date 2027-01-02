@@ -284,6 +284,9 @@ static NSArray<Candidate *> *withAddress(NSArray<Candidate *> *items, NSString *
 - (BOOL)isBoundToClient:(id)client {
     return _clientActive && client && _boundClient == (__bridge const void *)client;
 }
+- (BOOL)isBoundToClientPtr:(const void *)ptr {
+    return _clientActive && ptr != NULL && _boundClient == ptr;
+}
 - (BOOL)matchesBoundClient:(id)client {
     return client && (!_boundClient || _boundClient == (__bridge const void *)client);
 }
@@ -1052,6 +1055,7 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
                 display = withPhrases(withFullReading(display,fullReading,raw.length),phrases,raw.length);
                 display = withAddress(display,s->_address,raw,s->_engine);
 #endif
+                [s annotateCandidates:display raw:raw lookupKey:lookupKey];
                 s->_refreshCandidates(^{ s->_items=display; });
             };
         }
@@ -1082,6 +1086,38 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 #if TARGET_OS_OSX
     _items = withPhrases(withFullReading(_items,fullReading,raw.length),phrases,raw.length);
 #endif
+    [self annotateCandidates:_items raw:raw lookupKey:lookupKey];
+}
+
+- (void)annotateCandidates:(NSArray<Candidate *> *)items raw:(NSString *)raw lookupKey:(NSString *)lookupKey {
+    if (!raw.length || _predicting || [raw hasPrefix:@";"]) return;
+    NSUInteger limit = MIN(items.count, (NSUInteger)24);
+    for (NSUInteger i = 0; i < limit; ++i) {
+        Candidate *c = items[i];
+        if (c.rawLetters || c.customWord || !c.consumed || c.consumed > raw.length) {
+            c.annotatedText = nil;
+            continue;
+        }
+        NSString *candKey = nil;
+#if TARGET_OS_IOS
+        if (_t9Mode) {
+            candKey = c.pinyin.length ? c.pinyin : [_engine t9PinyinForWord:c.text raw:[raw substringToIndex:c.consumed]];
+        } else {
+            candKey = [raw substringToIndex:c.consumed];
+        }
+#else
+        if (_doubleParts) {
+            if (c.consumed == raw.length) {
+                candKey = lookupKey;
+            } else if ((c.consumed % 2) == 0 && (c.consumed / 2) <= _doubleParts.count) {
+                candKey = [[_doubleParts subarrayWithRange:NSMakeRange(0, c.consumed / 2)] componentsJoinedByString:@""];
+            }
+        } else {
+            candKey = [raw substringToIndex:c.consumed];
+        }
+#endif
+        c.annotatedText = candKey.length ? [_engine annotatedTextForWord:c.text input:candKey] : nil;
+    }
 }
 
 #if TARGET_OS_OSX
@@ -1297,6 +1333,12 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 
 - (NSString *)displayTextForCandidate:(Candidate *)item {
     if (([_raw hasPrefix:@";"] && !_parts) || [item isKindOfClass:QPDirectPhrase.class]) return item.text;
+    if (item.annotatedText.length) {
+        if (!_terminal && (_typingOptions & QPTraditional)) {
+            return [item.annotatedText stringByApplyingTransform:@"Simplified-Traditional" reverse:NO] ?: item.annotatedText;
+        }
+        return item.annotatedText;
+    }
     return [self outputText:item.text];
 }
 

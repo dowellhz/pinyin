@@ -107,6 +107,7 @@ enum { MaxInlinePrefix = 128 };
 @property(nonatomic) BOOL markedClientRangeSupported;
 - (void)activateForClient:(id)client;
 - (BOOL)isBoundToClient:(id)client;
+- (BOOL)isBoundToClientPtr:(const void *)ptr;
 - (BOOL)matchesBoundClient:(id)client;
 - (BOOL)isRetiredClient:(id)client;
 - (void)recordMarkOwner:(id)client;

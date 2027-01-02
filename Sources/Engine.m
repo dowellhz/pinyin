@@ -1091,6 +1091,59 @@ static BOOL preferLiteral(const ShortIndex *db, int score, int penalty, const Ro
     return places.start<places.end ? word([self row:places.start]) : nil;
 }
 
+static NSString *lookupMisreadNote(Engine *engine, const char *key, int n, NSString *targetWord) {
+    if (n <= 0 || n > 62 || !targetWord.length) return nil;
+    Matches m = [engine tagged:key length:n marker:'!' limit:8];
+    for (uint32_t i = m.start; i < m.end; ++i) {
+        NSString *entry = word([engine row:i]);
+        NSRange tab = [entry rangeOfString:@"\t"];
+        if (tab.location == targetWord.length && [entry hasPrefix:targetWord]) {
+            return [entry substringFromIndex:tab.location + 1];
+        }
+    }
+    return nil;
+}
+
+- (NSString *)annotatedTextForWord:(NSString *)targetWord input:(NSString *)input {
+    if (!targetWord.length || targetWord.length > 16 || !input.length) return nil;
+    char key[MaxInput+1] = {0};
+    int n = 0;
+    for (NSUInteger i = 0; i < input.length; ++i) {
+        unichar ch = [input characterAtIndex:i];
+        if (ch >= 'A' && ch <= 'Z') ch = (unichar)(ch - 'A' + 'a');
+        if (ch >= 'a' && ch <= 'z') {
+            if (n >= MaxInput) return nil;
+            key[n++] = (char)ch;
+        } else if (ch != '\'' && ch != ' ') {
+            return nil;
+        }
+    }
+    if (n < 2) return nil;
+    NSString *direct = lookupMisreadNote(self, key, n, targetWord);
+    if (direct) return direct;
+    if (targetWord.length < 3) return nil;
+    Path path = {0};
+    [self decode:&path key:key length:n breaks:0];
+    if (!path.best[n]) return nil;
+    NSMutableString *spliced = nil;
+    NSUInteger charEnd = targetWord.length;
+    for (int end = n; end > 0; end = path.prev[end]) {
+        int start = path.prev[end];
+        NSString *seg = word(path.best[end]);
+        if (!seg.length || seg.length > charEnd) return nil;
+        NSRange segRange = NSMakeRange(charEnd - seg.length, seg.length);
+        if ([[targetWord substringWithRange:segRange] isEqualToString:seg]) {
+            NSString *note = lookupMisreadNote(self, key + start, end - start, seg);
+            if (note.length) {
+                if (!spliced) spliced = [targetWord mutableCopy];
+                [spliced replaceCharactersInRange:segRange withString:note];
+            }
+        }
+        charEnd = segRange.location;
+    }
+    return charEnd == 0 ? spliced : nil;
+}
+
 #if TARGET_OS_OSX
 // Read the two indexes directly. A normal lookup also returns partial words,
 // spelling corrections and mixed spellings unrelated to this segment.

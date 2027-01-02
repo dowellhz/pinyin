@@ -1,4 +1,5 @@
 #import "QPCandidateBarView.h"
+#import "QPCharUtils.h"
 
 @interface QPCandidateSliceView : UIView
 @property(nonatomic, strong, nullable) UIImage *sliceImage;
@@ -385,7 +386,8 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
                             _themePickerOpen ? 1 : 0];
     NSUInteger sigLimit = MIN(next.count, 64u);
     for (NSUInteger i = 0; i < sigLimit; ++i) {
-        [sig appendFormat:@"%@:%lu\x1F", next[i].text ?: @"", (unsigned long)next[i].consumed];
+        NSString *shown = next[i].annotatedText.length ? next[i].annotatedText : (next[i].text ?: @"");
+        [sig appendFormat:@"%@:%lu\x1F", shown, (unsigned long)next[i].consumed];
     }
     CGFloat curW = CGRectGetWidth(self.bounds);
     CGFloat curCardH = MAX(28.0, CGRectGetHeight(self.bounds) - 16.0);
@@ -411,6 +413,8 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
     for (NSUInteger i = startIndex; i < _candidateButtonPool.count; ++i) {
         UIButton *b = _candidateButtonPool[i];
         if (!b.hidden) b.hidden = YES;
+        [b setAttributedTitle:nil forState:UIControlStateNormal];
+        [b setAttributedTitle:nil forState:UIControlStateHighlighted];
         [b setTitle:@"" forState:UIControlStateNormal];
         b.accessibilityIdentifier = nil;
     }
@@ -523,16 +527,23 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
 
         UIFont *primaryFont = [_theme fontOfSize:18.0 weight:UIFontWeightMedium];
         UIFont *secondaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
+        UIFont *noteFont = [_theme fontOfSize:13.5 weight:UIFontWeightRegular];
         NSDictionary *primaryAttrs = @{NSFontAttributeName: primaryFont};
         NSDictionary *secondaryAttrs = @{NSFontAttributeName: secondaryFont};
         UIColor *candidateColor = _theme.candidatePrimaryTextColor;
         UIColor *highlightColor = _theme.candidateSecondaryTextColor;
         CGFloat x = _theme.isTextured ? 8.0 : 4.0;
         for (NSUInteger i = 0; i < limit; ++i) {
-            NSString *text = _candidates[i].text ?: @"";
+            NSString *text = _candidates[i].annotatedText.length ? _candidates[i].annotatedText : (_candidates[i].text ?: @"");
             BOOL primary = (i == 0 && !_predicting);
             UIFont *font = primary ? primaryFont : secondaryFont;
-            CGSize textSize = [text sizeWithAttributes:(primary ? primaryAttrs : secondaryAttrs)];
+            NSAttributedString *styledNormal = QPStyledCandidateLabel(
+                text,
+                @{NSFontAttributeName: font, NSForegroundColorAttributeName: candidateColor},
+                @{NSFontAttributeName: noteFont, NSForegroundColorAttributeName: highlightColor,
+                  NSBaselineOffsetAttributeName: @(0.5)});
+            CGSize textSize = styledNormal ? styledNormal.size
+                                           : [text sizeWithAttributes:(primary ? primaryAttrs : secondaryAttrs)];
             CGFloat itemW = MAX(40.0, ceil(textSize.width) + 22.0);
             if (hasFold) {
                 itemW = MIN(itemW, foldMinX - 8.0);
@@ -542,9 +553,22 @@ static void QPConfigurePlainScrollView(UIScrollView *sv) {
 
             UIButton *btn = _candidateButtonPool[i];
             btn.frame = CGRectMake(x, 0, itemW, cardH);
-            [btn setTitle:text forState:UIControlStateNormal];
-            [btn setTitleColor:candidateColor forState:UIControlStateNormal];
-            [btn setTitleColor:highlightColor forState:UIControlStateHighlighted];
+            if (styledNormal) {
+                NSAttributedString *styledHi = QPStyledCandidateLabel(
+                    text,
+                    @{NSFontAttributeName: font, NSForegroundColorAttributeName: highlightColor},
+                    @{NSFontAttributeName: noteFont, NSForegroundColorAttributeName: highlightColor,
+                      NSBaselineOffsetAttributeName: @(0.5)});
+                [btn setTitle:nil forState:UIControlStateNormal];
+                [btn setAttributedTitle:styledNormal forState:UIControlStateNormal];
+                [btn setAttributedTitle:styledHi forState:UIControlStateHighlighted];
+            } else {
+                [btn setAttributedTitle:nil forState:UIControlStateNormal];
+                [btn setAttributedTitle:nil forState:UIControlStateHighlighted];
+                [btn setTitle:text forState:UIControlStateNormal];
+                [btn setTitleColor:candidateColor forState:UIControlStateNormal];
+                [btn setTitleColor:highlightColor forState:UIControlStateHighlighted];
+            }
             btn.titleLabel.font = font;
             btn.tag = (NSInteger)i;
             btn.accessibilityIdentifier = [NSString stringWithFormat:@"cand_%lu", (unsigned long)i];

@@ -203,7 +203,10 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     const bool leadingAbbrevMixed = stitchedPureMixed &&
                                     !isVowelCh(key[0]) && !isVowelCh(key[1]) &&
                                     !(key[1] == 'h' && (key[0] == 'z' || key[0] == 'c' || key[0] == 's') && isVowelCh(key[2]));
-    if (parseable && full && !first.rawLetters && first.text.length <= 4 && index.matches(first.text, key, true))
+    if (parseable && full && !first.rawLetters && first.text.length <= 4 &&
+        (index.matches(first.text, key, true) ||
+         (!first.sentencePrefixLength && !first.corrected && !first.composedInitials && !hasRepeat &&
+          literalFullCost <= int(first.text.length) * 310)))
         return base;
     if (parseable && !allowEdits) return base;
 
@@ -318,7 +321,39 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
             if (!pr.twoEdit) { hasAny1EditProposal = true; break; }
         }
         const int bestPropLex = proposals.empty() ? 0 : proposals.front().lexCost;
-        for (size_t idx = 0; idx < proposals.size() && options.size() < 22; ++idx) {
+        // On long unparseable sentences (25..54 letters) with a clean physical/phonetic 1-edit full-pinyin repair
+        // (excluding non-QWERTY-adjacent deletions like `shme -> she` which are mixed-pinyin abbreviations),
+        // prune slow multi-path mixed-pinyin beam expansion so synchronous ranking finishes in ~2..3 ms.
+        const bool trailingSingleInitial = !parseable && n >= 4 &&
+            (((leftMask >> (n - 1)) & 1ULL) && index.validInitial[key[n - 1] - 'a']);
+        const bool trailingDigraphInitial = !parseable && n >= 5 &&
+            (((leftMask >> (n - 2)) & 1ULL) && key[n - 1] == 'h' &&
+             (key[n - 2] == 'z' || key[n - 2] == 'c' || key[n - 2] == 's'));
+        bool topIsPhysical1Edit = false;
+        if (!parseable && n >= 25 && !proposals.empty() && !proposals.front().twoEdit) {
+            const auto &p0 = proposals.front();
+            if (p0.kind == EditKind::phonetic || p0.kind == EditKind::repeat ||
+                p0.kind == EditKind::swap || p0.kind == EditKind::adjacent) {
+                topIsPhysical1Edit = (bestPropLex <= int(n) * 126);
+            } else if (p0.kind == EditKind::omit) {
+                topIsPhysical1Edit = (bestPropLex <= int(n) * 114);
+            } else if (p0.kind == EditKind::insert && p0.spelling.size() + 1 == n) {
+                size_t diffIdx = 0;
+                while (diffIdx < p0.spelling.size() && key[diffIdx] == p0.spelling[diffIdx]) ++diffIdx;
+                const bool adjDel = (diffIdx > 0 && isAdjacentKey(key[diffIdx], key[diffIdx - 1])) ||
+                                    (diffIdx + 1 < n && isAdjacentKey(key[diffIdx], key[diffIdx + 1]));
+                topIsPhysical1Edit = adjDel && (bestPropLex <= int(n) * 124);
+            }
+        }
+        const bool fastLong1Edit = topIsPhysical1Edit && !trailingSingleInitial && !trailingDigraphInitial;
+        if (fastLong1Edit) {
+            paths.clear();
+        }
+        const size_t propCap = fastLong1Edit
+                                   ? std::min<size_t>(proposals.size(),
+                                                      (proposals.size() > 2 && bestPropLex + 180 <= proposals[1].lexCost) ? 2u : 3u)
+                                   : proposals.size();
+        for (size_t idx = 0; idx < propCap && options.size() < 22; ++idx) {
             if (cancelled()) return base;
             const auto &prop = proposals[idx];
             const bool isPhon = (prop.kind == EditKind::phonetic);
@@ -331,18 +366,24 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                                       : 0.0;
             const double ev = repairEvidence(prop.kind, parseable) - lexLag + 0.55 * double(prop.qwertyBonus) -
                               (prop.twoEdit ? 0.35 : 0.0);
-            const NSUInteger perProp = parseable ? 3 : (idx < 2 ? 5 : 3);
+            const NSUInteger perProp = parseable ? 3 : (fastLong1Edit ? (idx == 0 ? 4 : 1) : (idx < 2 ? 5 : 3));
             const NSUInteger maxCandLen = 16;
             NSString *query = @(prop.spelling.c_str());
-            NSArray<Candidate *> *looked = [literal lookup:query];
-            NSMutableOrderedSet<NSString *> *propWords =
-                [NSMutableOrderedSet orderedSetWithArray:QPCompleteCandidates(literal, query, looked, perProp)];
-            if (maxCandLen > 12 && propWords.count < perProp) {
-                for (Candidate *c in looked) {
-                    if (c.consumed == query.length && !c.personalName && c.text.length > 12 &&
-                        c.text.length <= maxCandLen && han(c.text))
-                        [propWords addObject:c.text];
-                    if (propWords.count >= perProp) break;
+            NSMutableOrderedSet<NSString *> *propWords = nil;
+            if (fastLong1Edit && idx > 0) {
+                propWords = [NSMutableOrderedSet orderedSetWithCapacity:1];
+                NSString *exact = [literal exactChinese:query];
+                if (exact.length >= 2 && exact.length <= maxCandLen && han(exact)) [propWords addObject:exact];
+            } else {
+                NSArray<Candidate *> *looked = [literal lookup:query];
+                propWords = [NSMutableOrderedSet orderedSetWithArray:QPCompleteCandidates(literal, query, looked, perProp)];
+                if (maxCandLen > 12 && propWords.count < perProp) {
+                    for (Candidate *c in looked) {
+                        if (c.consumed == query.length && !c.personalName && c.text.length > 12 &&
+                            c.text.length <= maxCandLen && han(c.text))
+                            [propWords addObject:c.text];
+                        if (propWords.count >= perProp) break;
+                    }
                 }
             }
             NSUInteger j = 0;
@@ -383,8 +424,9 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                     }
                 }
             }
-            const bool skipCleanLongBigram = parseable && !hasRepeat && original && original.length >= 5 &&
-                                             parseOrigCost <= int(original.length) * 270;
+            const bool skipCleanLongBigram = (parseable && !hasRepeat && original && original.length >= 5 &&
+                                              parseOrigCost <= int(original.length) * 270) ||
+                                             (fastLong1Edit && idx > 0);
             if (!skipCleanLongBigram && idx < 2 && localModel && localModel.pairs && options.size() < 26) {
                 uint64_t repCompMask = 0;
                 NSArray<NSString *> *sounds = [literal syllables:query compoundWords:&repCompMask];
@@ -439,17 +481,30 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                                     break;
                                 }
                             }
-                        }
-                        int bAdded = 0;
-                        qp_readings::prefixes(repTrans, parts, m, ctxLast,
-                                              [&](const unichar *chars) {
-                            if (bAdded >= 2) return;
-                            NSString *bs = [NSString stringWithCharacters:chars length:m];
-                            if (acceptable(bs) && index.matches(bs, prop.spelling, false)) {
-                                pushOpt(bs, Source::edit, ev - .25 - .55 * std::log1p(double(bAdded)), isPhon, 4, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
-                                ++bAdded;
+                            // Context-free Viterbi often merges a clause-final modal question particle `ma` (`吗`)
+                            // into a lexical noun compound (`大妈`, `好马`, `代码`). Let the 8M LM with <eos> arbitrate.
+                            if (m >= 6 && [sounds[m - 1] isEqualToString:@"ma"] && baseChars[m - 1] != u'吗') {
+                                unichar qChars[16];
+                                std::memcpy(qChars, baseChars, size_t(m) * sizeof(unichar));
+                                qChars[m - 1] = u'吗';
+                                NSString *qs = [NSString stringWithCharacters:qChars length:m];
+                                if (![propWords containsObject:qs] && acceptable(qs) && index.matches(qs, prop.spelling, false)) {
+                                    pushOpt(qs, Source::edit, ev - .18, isPhon, 4, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
+                                }
                             }
-                        });
+                        }
+                        if (!fastLong1Edit) {
+                            int bAdded = 0;
+                            qp_readings::prefixes(repTrans, parts, m, ctxLast,
+                                                  [&](const unichar *chars) {
+                                if (bAdded >= 2) return;
+                                NSString *bs = [NSString stringWithCharacters:chars length:m];
+                                if (acceptable(bs) && index.matches(bs, prop.spelling, false)) {
+                                    pushOpt(bs, Source::edit, ev - .25 - .55 * std::log1p(double(bAdded)), isPhon, 4, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
+                                    ++bAdded;
+                                }
+                            });
+                        }
                     }
                 }
             }
@@ -689,14 +744,24 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         }
     }
 
-    const bool skipBeam = hasStrongEditKind && preBeamSource == Source::edit &&
-                          ((bestEditScore >= -4.8 && preBeamTop >= 3.0) || (bestEditScore >= -5.65 && preBeamTop >= 4.5));
+    // On 22+ letter mid-sentence typing after an earlier interior typo (unfinished consonant initial at the tail
+    // `unparseMinR + 2 >= n` PLUS an earlier interior break `unparseMaxL + 3 < unparseMinR`), skip the neural
+    // mixed-pinyin beam so intermediate consonant keystrokes never backlog the worker queue.
+    const size_t unparseMaxL = !parseable && leftMask ? (63 - size_t(__builtin_clzll(leftMask))) : n;
+    const size_t unparseMinR = !parseable && rightMask ? size_t(__builtin_ctzll(rightMask)) : 0;
+    const bool midTypingAfterInteriorTypo = !parseable && n >= 22 && !hasAny1EditProposal &&
+                                            topPathSylRatio >= 0.80f &&
+                                            unparseMinR + 2 >= n && unparseMaxL + 3 < unparseMinR;
+    const bool skipBeam = midTypingAfterInteriorTypo ||
+                          (hasStrongEditKind && preBeamSource == Source::edit &&
+                           ((bestEditScore >= -4.8 && preBeamTop >= 3.0) || (bestEditScore >= -5.65 && preBeamTop >= 4.5)));
     if (!paths.empty() && !skipBeam && !cancelled()) {
         std::unique_ptr<SearchState> transient;
         auto &state = cache ? *cache : transient;
         if (!state) state = std::make_unique<SearchState>();
         const double beamBase = hasStrongEditKind ? 0.65 : 0.85;
-        const size_t purePathsCap = hasStrongEditKind ? 1 : paths.size();
+        const size_t maxBeamPaths = (n >= 24) ? 1 : ((n >= 18) ? 2 : paths.size());
+        const size_t purePathsCap = hasStrongEditKind ? 1 : std::min(paths.size(), maxBeamPaths);
         std::vector<Path> purePaths(paths.begin(), paths.begin() + purePathsCap);
         struct BeamCand { NSString *word; float avg; double cost; float sylRat; };
         std::vector<BeamCand> beamCands;
@@ -704,11 +769,12 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         std::vector<float> pathRatios(purePaths.size(), 0.0f);
         for (size_t pi = 0; pi < purePaths.size(); ++pi)
             pathRatios[pi] = pathFullSylRatio(purePaths[pi].second);
+        const size_t longBeamWidth = (n >= 24) ? 6 : ((n >= 18) ? 8 : 0);
         state->runIndexed(purePaths, index, net, context ?: @"", [&](NSString *s, double score, double cost, size_t pi) {
             const float fsc = float(score);
             if (fsc > bestBeamAvg) bestBeamAvg = fsc;
             beamCands.push_back({s, fsc, cost, pathRatios[pi]});
-        });
+        }, longBeamWidth);
         if (cancelled()) return base;
         if (v1UseEos && !beamCands.empty()) {
             NSMutableOrderedSet<NSString *> *novelBeam = [NSMutableOrderedSet orderedSetWithCapacity:18];

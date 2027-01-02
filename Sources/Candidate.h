@@ -5,6 +5,8 @@ enum { MaxInput = 63, PageSize = 8, GridSize = 3*PageSize };
 
 @interface Candidate : NSObject
 @property(nonatomic, copy) NSString *text;
+// Optional UI-only pronunciation hint (e.g. "模mú板" when typed as "moban"); never committed or learned.
+@property(nonatomic, copy) NSString *annotatedText;
 @property(nonatomic) NSUInteger consumed;
 #if TARGET_OS_IOS || defined(QP_ENABLE_T9)
 @property(nonatomic, copy) NSString *pinyin;

@@ -241,8 +241,37 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
     const int origCost = parseable ? [literal fullPathCost:key.c_str() length:int(n)] : INT_MAX;
     if (outOrigCost) *outOrigCost = origCost;
     if (parseable && origCost < 680 && !(allowRepeatBypass && hasRepeat) && !(hasContext && origChars == 2)) return {};
-    if (parseable && !(allowRepeatBypass && hasRepeat) && origChars > 10 &&
-        origCost <= int(origChars) * (hasLongCorrected ? 265 : 285)) return {};
+
+    // On 11..16-char parseable sentences, 10+ clean compound chars dilute a single broken syllable's cost below 285/char.
+    // Probe whether Viterbi fell back to an unusual non-grammatical single-character fragment; if none, exit immediately.
+    uint64_t longBrokenLetterMask = 0;
+    if (parseable && !(allowRepeatBypass && hasRepeat) && origChars > 10 && origChars <= 16 && n <= 48 &&
+        origCost <= int(origChars) * (hasLongCorrected ? 265 : 285)) {
+        if (origCost <= int(origChars) * 235) return {};
+        uint64_t compMask = 0;
+        NSArray<NSString *> *syls = [literal syllables:@(key.c_str()) compoundWords:&compMask];
+        NSString *exactSent = (syls.count == origChars && compMask != ((1ULL << origChars) - 1ULL))
+                                  ? [literal exactChinese:@(key.c_str())]
+                                  : nil;
+        if (exactSent.length == origChars) {
+            static NSString *const kCommonFuncChars =
+                @"的了在是把给和比就都也还又去来要能会说看想让被从到对跟向往着过吗呢吧啊嘛我你他她它这那有没不很更最再先才只真好大小多少上下里外前后个位次点些";
+            std::array<size_t, 17> sylOff{};
+            for (NSUInteger si = 0; si < origChars; ++si) sylOff[si + 1] = sylOff[si] + syls[si].length;
+            for (NSUInteger si = 0; si < origChars; ++si) {
+                if ((compMask >> si) & 1ULL) continue;
+                NSString *chStr = [exactSent substringWithRange:NSMakeRange(si, 1)];
+                if ([kCommonFuncChars containsString:chStr]) continue;
+                const size_t mLo = sylOff[si > 0 ? (si - 1) : 0];
+                const size_t mHi = std::min<size_t>(63, sylOff[std::min<NSUInteger>(origChars, si + 2)]);
+                for (size_t k = mLo; k < mHi; ++k) longBrokenLetterMask |= (1ULL << k);
+            }
+        }
+        if (!longBrokenLetterMask) return {};
+    } else if (parseable && !(allowRepeatBypass && hasRepeat) && origChars > 10 &&
+               origCost <= int(origChars) * (hasLongCorrected ? 265 : 285)) {
+        return {};
+    }
     // On clean multi-word parseable sentences with strong per-char lexical support (<= 296/char),
     // skip the 700-neighbor keyboard scan and only check phonetic confusables!
     bool hasOrphanVowel = (n >= 4 && (key[0] == 'a' || key[0] == 'e' || key[0] == 'o'));
@@ -258,8 +287,8 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
                                (origChars >= 6 && origCost <= int(origChars) * 280) ||
                                (origChars > 10 && origCost <= int(origChars) * 296));
 
-    uint64_t unprotLetterMask = 0;
-    if (phoneticOnly && !attestedTwoWhole && origChars >= 3 && origChars <= 10 && n <= 26) {
+    uint64_t unprotLetterMask = longBrokenLetterMask;
+    if (!unprotLetterMask && phoneticOnly && !attestedTwoWhole && origChars >= 3 && origChars <= 10 && n <= 26) {
         uint64_t compMask = 0;
         NSArray<NSString *> *syls = [literal syllables:@(key.c_str()) compoundWords:&compMask];
         if (syls.count == origChars && compMask != ((1ULL << origChars) - 1ULL)) {

@@ -1,4 +1,5 @@
 #import "Panel.h"
+#import "QPCharUtils.h"
 
 // The accent is local to the strip, independent of the macOS accent color.
 static NSColor *inkColor(unsigned rgb) {
@@ -44,6 +45,9 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     BOOL _predicting;
     NSInteger _columns;
     NSDictionary *_wordStyle;
+    NSFont *_noteFont;
+    NSDictionary *_noteMeasureStyle;
+    NSMutableDictionary<NSString *, NSNumber *> *_widthCache;
     NSRect _lastVisible;
     NSRect _lastCaret;
     NSInteger _lastTotal;
@@ -96,7 +100,16 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     _vertical = vertical;
 
     _columns = columns;
-    if (font.pointSize != size) _wordStyle = @{NSFontAttributeName:[NSFont systemFontOfSize:size]};
+    if (font.pointSize != size) {
+        _wordStyle = @{NSFontAttributeName:[NSFont systemFontOfSize:size]};
+        _noteFont = [NSFont systemFontOfSize:MAX(11.0, round(size * 0.78)) weight:NSFontWeightRegular];
+        _noteMeasureStyle = @{NSFontAttributeName: _noteFont, NSBaselineOffsetAttributeName: @(0.5)};
+        _widthCache = [NSMutableDictionary dictionaryWithCapacity:128];
+    } else if (!_widthCache) {
+        _widthCache = [NSMutableDictionary dictionaryWithCapacity:128];
+    } else if (_widthCache.count > 256) {
+        [_widthCache removeAllObjects];
+    }
     static NSDictionary *sylMeasureStyle;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -105,7 +118,16 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
 
     CGFloat widths[GridSize] = {0};
     for (NSInteger i = 0; i < count; ++i) {
-        widths[i] = [labels[(NSUInteger)i] sizeWithAttributes:_wordStyle].width;
+        NSString *lbl = labels[(NSUInteger)i];
+        NSNumber *cachedW = _widthCache[lbl];
+        if (cachedW) {
+            widths[i] = cachedW.doubleValue;
+        } else {
+            NSAttributedString *styled = QPStyledCandidateLabel(lbl, _wordStyle, _noteMeasureStyle);
+            CGFloat w = styled ? (ceil(styled.size.width) + 2.0) : [lbl sizeWithAttributes:_wordStyle].width;
+            _widthCache[lbl] = @(w);
+            widths[i] = w;
+        }
     }
     self.syllableLabel = syl;
     CGFloat leading = 0;
@@ -193,6 +215,11 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
     NSDictionary *idleDigitAttrs = @{NSFontAttributeName: dFont, NSForegroundColorAttributeName: secondary};
     NSDictionary *activeWordAttrs = @{NSFontAttributeName: wFont, NSForegroundColorAttributeName: accent, NSParagraphStyleAttributeName: style};
     NSDictionary *idleWordAttrs = @{NSFontAttributeName: wFont, NSForegroundColorAttributeName: text, NSParagraphStyleAttributeName: style};
+    NSFont *nFont = _noteFont ?: [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+    NSDictionary *activeNoteAttrs = @{NSFontAttributeName: nFont, NSForegroundColorAttributeName: [accent colorWithAlphaComponent:0.82],
+                                      NSBaselineOffsetAttributeName: @(0.5), NSParagraphStyleAttributeName: style};
+    NSDictionary *idleNoteAttrs = @{NSFontAttributeName: nFont, NSForegroundColorAttributeName: secondary,
+                                    NSBaselineOffsetAttributeName: @(0.5), NSParagraphStyleAttributeName: style};
     for (NSInteger i = 0; i < _geometry.count; ++i) {
         BOOL active = i == _selected;
         NSRect box = _geometry.choices[i];
@@ -208,7 +235,10 @@ static NSParagraphStyle *truncatingParagraphStyle(void) {
                  withAttributes:(active ? activeDigitAttrs : idleDigitAttrs)];
         }
         NSRect line = NSMakeRect(NSMinX(box)+20, NSMidY(box)-ceil(wFont.pointSize/2)-3, MAX(0,NSWidth(box)-28), wFont.pointSize+7);
-        [_labels[i] drawInRect:line withAttributes:(active ? activeWordAttrs : idleWordAttrs)];
+        NSAttributedString *styled = QPStyledCandidateLabel(_labels[i], active ? activeWordAttrs : idleWordAttrs,
+                                                            active ? activeNoteAttrs : idleNoteAttrs);
+        if (styled) [styled drawInRect:line];
+        else [_labels[i] drawInRect:line withAttributes:(active ? activeWordAttrs : idleWordAttrs)];
     }
 }
 @end

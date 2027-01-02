@@ -126,6 +126,8 @@ enum { NilFocusDisplacedCap = 8 };
     BOOL _handlingEvent;
     BOOL _hasIMKServer;
     BOOL _tracksServerClient;
+    BOOL _panelRefreshScheduled;
+    void (^_pendingPanelClick)(NSInteger index);
 #ifdef QINGPIN_TESTING
     InputModes *_testModes;
     __weak id<IMKTextInput> _testClient;
@@ -323,7 +325,14 @@ enum { NilFocusDisplacedCap = 8 };
         Session *s = controller->_session;
         if (!s.clientActive || !s.raw.length) return;
         id<IMKTextInput> current = [controller effectiveBoundClient];
-        if (!current || ![s isBoundToClient:current]) {
+        // Under real XPC IMKServer (`_hasIMKServer`), the per-event proxy interposer passed to `handleEvent:client:`
+        // can drain from its XPC autoreleasepool upon return, zeroing `__weak _activeServerClient` even while the
+        // bound inline session remains active and focused. `lateRanking` issues zero host IPC (`queryCaret:NO`),
+        // so permit in-memory candidate refresh when `_hasIMKServer` still owns confirmed focus & cached caret.
+        BOOL liveIMKBound = controller->_hasIMKServer && !current &&
+                            controller->_boundClientHadFocus && !controller->_deferredUnderNilFocus &&
+                            controller->_hasCachedCaret && [s isBoundToClientPtr:controller->_boundClientPtr];
+        if (!liveIMKBound && (!current || ![s isBoundToClient:current])) {
             if ([controller currentClient]) [controller hidePalettes];
             return;
         }
@@ -335,7 +344,7 @@ enum { NilFocusDisplacedCap = 8 };
             QPIsSecureInputActive() || (!controller.isHeadlessTest && NSEvent.pressedMouseButtons)) return;
         // Never issue out-of-band host IPC in lateRanking when focus has never been confirmed:
         // drop the late reorder while keeping the user's current preedit and candidates editable.
-        if (![controller currentClient]) return;
+        if (!liveIMKBound && ![controller currentClient]) return;
         apply();
         // Reuse the cached inline caret so lateRanking never queries IMKTextInput out-of-band.
         [controller showCandidates:current queryCaret:NO];
@@ -801,6 +810,8 @@ enum { NilFocusDisplacedCap = 8 };
     [_session cancelRanking];
     [_session dismissPrediction];
     _hasCachedCaret = NO;
+    _panelRefreshScheduled = NO;
+    _pendingPanelClick = nil;
 #ifdef QINGPIN_TESTING
     _candidatesVisible = NO;
     _candidateClickHandler = nil;
@@ -1110,7 +1121,9 @@ enum { NilFocusDisplacedCap = 8 };
         [self purgeForSecureInput:client];
         return;
     }
-    if (!_session.clientActive || ![_session matchesBoundClient:client] ||
+    BOOL validBound = client ? [_session matchesBoundClient:client]
+                             : (_hasCachedCaret && [_session isBoundToClientPtr:_boundClientPtr]);
+    if (!_session.clientActive || !validBound ||
         !_session.items.count || (!client && !_hasCachedCaret)) {
         [self hidePalettes];
         return;
@@ -1199,6 +1212,37 @@ enum { NilFocusDisplacedCap = 8 };
 #endif
     {
         if (!gPanel) gPanel = [Panel new];
+        if (gPanel.isVisible && !_session.predicting && _handlingEvent) {
+            _pendingPanelClick = [onClick copy];
+            if (!_panelRefreshScheduled) {
+                _panelRefreshScheduled = YES;
+                CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+                    QingInputController *controller = weakSelf;
+                    if (!controller || !controller->_panelRefreshScheduled) return;
+                    controller->_panelRefreshScheduled = NO;
+                    void (^clickBlock)(NSInteger) = controller->_pendingPanelClick;
+                    controller->_pendingPanelClick = nil;
+                    if (gOwner != controller || !controller->_session.clientActive ||
+                        !controller->_session.items.count || QPIsSecureInputActive()) {
+                        return;
+                    }
+                    NSRect deferredCaret = controller->_hasCachedCaret ? controller->_caret : NSZeroRect;
+                    [gPanel show:controller->_session near:deferredCaret onClick:clickBlock];
+                    QP_COUNT(panel);
+                    if (!controller->_session.predicting) {
+                        CandidateStrip *strip = (CandidateStrip *)gPanel.contentView;
+                        strip.candidateMenu = ^NSMenu *(NSInteger index) {
+                            QingInputController *c = weakSelf;
+                            return c ? [c wordMenu:c->_session.pageStart + index] : nil;
+                        };
+                    }
+                });
+                CFRunLoopWakeUp(CFRunLoopGetMain());
+            }
+            return;
+        }
+        _panelRefreshScheduled = NO;
+        _pendingPanelClick = nil;
         [gPanel show:_session near:caret onClick:onClick];
         QP_COUNT(panel);
     }

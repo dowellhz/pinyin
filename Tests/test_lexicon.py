@@ -3,7 +3,7 @@ import struct
 import tempfile
 import unittest
 
-from Tools.lexicon import aliases, apple_words, continuations, read_scel, read_tsv, spellings
+from Tools.lexicon import aliases, apple_words, continuations, read_misreadings_tsv, read_scel, read_tsv, spellings
 
 
 def field(data):
@@ -78,6 +78,14 @@ class LexiconTests(unittest.TestCase):
                 self.assertLessEqual(sum(map(len, parts)), 63)
                 if stem == "spoken":
                     self.assertTrue(0 < weight <= 10000 and len(word) <= 4)
+        mis_rows = list(read_misreadings_tsv(data / "misreadings.tsv"))
+        self.assertEqual(len(mis_rows), len({(word, parts) for word, parts, _, _ in mis_rows}))
+        self.assertIn(("模板", ("mo", "ban"), "模mú板"), {(w, p, n) for w, p, _, n in mis_rows})
+        for word, parts, weight, note in mis_rows:
+            self.assertFalse(set(parts) - syllables, word)
+            self.assertGreater(weight, 0)
+            self.assertLessEqual(sum(map(len, parts)), 63)
+            self.assertNotEqual(note, word)
 
     def test_bad_scel(self):
         for data in [b'bad', tiny_scel()[:-1]]:

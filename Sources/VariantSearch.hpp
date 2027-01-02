@@ -271,11 +271,12 @@ struct SearchState {
         }
     }
     template<class OfferIdx>
-    void runIndexed(const std::vector<Path> &paths, const Readings &index, Model &net, NSString *ctx, OfferIdx offer) {
+    void runIndexed(const std::vector<Path> &paths, const Readings &index, Model &net, NSString *ctx, OfferIdx offer,
+                    size_t customBeam = 0) {
         if (paths.empty()) return;
         for (size_t i = 0; i < paths.size(); i++) {
             auto &search = pickSlot(paths[i].second, ctx, i);
-            if (!search.run(paths[i].second, index, net, ctx)) return;
+            if (!search.run(paths[i].second, index, net, ctx, customBeam)) return;
             search.emit(paths[i], index, [&](NSString *w, double avg, double cost) {
                 offer(w, avg, cost, i);
             });

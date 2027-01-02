@@ -1,4 +1,5 @@
 #import "QPExpandedCandidatesView.h"
+#import "QPCharUtils.h"
 
 @interface QPSidebarCapButton : UIButton
 @property(nonatomic, strong, nullable) UIImage *capImage;
@@ -404,14 +405,22 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
         }
         UIFont *font = [_theme fontOfSize:17.5 weight:UIFontWeightRegular];
         UIFont *primaryFont = [_theme fontOfSize:17.5 weight:UIFontWeightMedium];
+        UIFont *noteFont = [_theme fontOfSize:13.5 weight:UIFontWeightRegular];
         CGFloat rowH = 43.0;
         NSUInteger pane = 0; // 0 = single/left pane, 1 = right pane when splitFold
         NSUInteger curCols = 0;
         CGFloat y = 0.0;
 
         for (NSUInteger i = 0; i < _candidates.count; ++i) {
-            NSString *text = _candidates[i].text ?: @"";
-            CGFloat textW = ceil([text sizeWithAttributes:@{NSFontAttributeName: font}].width) + 20.0;
+            NSString *text = _candidates[i].annotatedText.length ? _candidates[i].annotatedText : (_candidates[i].text ?: @"");
+            UIFont *itemFont = (i == 0) ? primaryFont : font;
+            NSAttributedString *styledNormal = QPStyledCandidateLabel(
+                text,
+                @{NSFontAttributeName: itemFont, NSForegroundColorAttributeName: _theme.candidatePrimaryTextColor},
+                @{NSFontAttributeName: noteFont, NSForegroundColorAttributeName: _theme.candidateSecondaryTextColor,
+                  NSBaselineOffsetAttributeName: @(0.5)});
+            CGFloat rawW = styledNormal ? styledNormal.size.width : [text sizeWithAttributes:@{NSFontAttributeName: itemFont}].width;
+            CGFloat textW = ceil(rawW) + 20.0;
 
             NSUInteger paneMaxCols = splitFold ? (pane == 0 ? leftCols : rightCols) : maxCols;
             CGFloat paneW = splitFold ? (pane == 0 ? leftPaneW : rightPaneW) : W;
@@ -457,10 +466,20 @@ static void QPConfigurePlainExpandedScrollView(UIScrollView *sv) {
 
             UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
             btn.frame = CGRectMake(x, y, cellW, rowH);
-            [btn setTitle:text forState:UIControlStateNormal];
-            [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateNormal];
-            [btn setTitleColor:_theme.candidateSecondaryTextColor forState:UIControlStateHighlighted];
-            btn.titleLabel.font = (i == 0) ? primaryFont : font;
+            if (styledNormal) {
+                NSAttributedString *styledHi = QPStyledCandidateLabel(
+                    text,
+                    @{NSFontAttributeName: itemFont, NSForegroundColorAttributeName: _theme.candidateSecondaryTextColor},
+                    @{NSFontAttributeName: noteFont, NSForegroundColorAttributeName: _theme.candidateSecondaryTextColor,
+                      NSBaselineOffsetAttributeName: @(0.5)});
+                [btn setAttributedTitle:styledNormal forState:UIControlStateNormal];
+                [btn setAttributedTitle:styledHi forState:UIControlStateHighlighted];
+            } else {
+                [btn setTitle:text forState:UIControlStateNormal];
+                [btn setTitleColor:_theme.candidatePrimaryTextColor forState:UIControlStateNormal];
+                [btn setTitleColor:_theme.candidateSecondaryTextColor forState:UIControlStateHighlighted];
+            }
+            btn.titleLabel.font = itemFont;
             btn.tag = (NSInteger)i;
             btn.accessibilityIdentifier = [NSString stringWithFormat:@"exp_cand_%lu", (unsigned long)i];
             [btn addTarget:self action:@selector(onTouchDown:) forControlEvents:UIControlEventTouchDown];

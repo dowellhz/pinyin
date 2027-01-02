@@ -182,6 +182,7 @@ static inline QPTargetBinding qpEmptyTargetBinding(void) {
 @interface QPInlineHistory : NSObject
 @property(nonatomic, readonly) NSUInteger previousLength;
 @property(nonatomic, readonly) BOOL lagging;
+@property(nonatomic, readonly) BOOL everLagged;
 @property(nonatomic) NSRange restartRange;
 @property(nonatomic) NSUInteger restartGeneration;
 - (void)advanceFrom:(NSString *)previous;
@@ -193,6 +194,7 @@ static inline QPTargetBinding qpEmptyTargetBinding(void) {
 @implementation QPInlineHistory {
     uint8_t _key[32];
     NSData *_stale, *_previous, *_previousStale;
+    BOOL _everLagged;
 }
 - (instancetype)init {
     if ((self = [super init])) arc4random_buf(_key, sizeof(_key));
@@ -216,9 +218,11 @@ static inline QPTargetBinding qpEmptyTargetBinding(void) {
     if (echo.length <= expected.length && ![echo isEqualToString:expected]) {
         // An absent echo predicts lag, but never matches a nonempty mark.
         _stale = echo.length ? [self tag:echo] : [NSData data];
+        _everLagged = YES;
     }
 }
 - (BOOL)lagging { return _stale != nil; }
+- (BOOL)everLagged { return _everLagged; }
 - (BOOL)matchesPreviousWrite:(NSString *)echo {
     // A stale substring observed in the host is not proof of what we wrote.
     return echo.length == _previousLength && [_previous isEqual:[self tag:echo]];
@@ -1006,7 +1010,7 @@ static BOOL resolveMarkedLocationIfNeeded(QPRPCGuard *g, NSUInteger fullMarkedLe
     QPMacTargetTracker *tracker = qpTargetTracker(session, NO);
     QPInlineHistory *history = tracker ? tracker->_history : nil;
     BOOL located = session.markedClientLocation != NSNotFound && session.markedClientRangeSupported;
-    if (located && !history) return YES;
+    if (located && (!history || (!history.everLagged && history.previousLength >= 2))) return YES;
     NSRange mr = kEmptyRange;
     BOOL threw = NO;
     if (!qpRPCReadMarkedRange(g, &mr, &threw) ||

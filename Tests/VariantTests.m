@@ -210,6 +210,18 @@ int main(int argc,char **argv) {
             Check(rankedPartial.firstObject.consumed == lKey.length);
         }
 
+        // 30+ letter single-typo unparseable long sentences finish synchronously within the 6 ms budget.
+        NSArray<NSArray<NSString *> *> *longBlindTypos = @[
+            @[@"zhelipaiudiderenbizuotianshaoduole", @"这里排队的人比昨天少多了"],
+            @[@"nabianddtianqigenzhelichabiedama", @"那边的天气跟这里差别大吗"],
+        ];
+        for (NSArray<NSString *> *pair in longBlindTypos) {
+            NSArray<Candidate *> *base = [engine lookup:pair[0]];
+            NSArray<Candidate *> *fixed = [smart rank:base input:pair[0] context:@""];
+            Check([fixed.firstObject.text isEqualToString:pair[1]]);
+            Check(fixed.firstObject.consumed == pair[0].length);
+        }
+
         [smart shutdown];
         Check(!smart.ready && !smart.supportsVariants);
         puts("Spelling, English, corrections switch, pins, late delivery and invalidation OK");
