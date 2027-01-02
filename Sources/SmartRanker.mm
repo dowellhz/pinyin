@@ -318,8 +318,8 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
 #ifdef QP_NATIVE_ONLY
     BOOL novelHasLearned = NO;
     NSMutableArray<NSString *> *latticeAlts = nil;
-    const double latticeFloor = (length >= 8) ? (context.length ? -3.90 : -3.66)
-                                              : (context.length ? -4.60 : -4.09);
+    const double latticeFloor = (length >= 8) ? (context.length ? -3.68 : -3.42)
+                                              : (context.length ? -4.38 : -3.86);
     if (length >= 6 && length <= 16 && channel && model.network && !model.network->joint &&
         scores[best].doubleValue < latticeFloor &&
         (!model.network->prefix || !model.network->prefix->abandoned.load(std::memory_order_relaxed))) {
@@ -789,14 +789,15 @@ static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *
         kept.swap(pruned);
     }
 
-    NSMutableArray<NSString *> *novels = [NSMutableArray arrayWithCapacity:4];
+    const NSUInteger novelCap = (length >= 10) ? 3 : 4;
+    NSMutableArray<NSString *> *novels = [NSMutableArray arrayWithCapacity:novelCap];
     for (const auto &h : kept) {
         if (h.remWord != 0) continue;
-        if (double(h.score) / double(length) < -6.8) break;
+        if (double(h.score) / double(length) < -6.6) break;
         NSString *w = [NSString stringWithCharacters:h.chars length:length];
         if (w.length == length && han(w) && ![existingPool containsObject:w] && ![novels containsObject:w]) {
             [novels addObject:w];
-            if (novels.count >= 4) break;
+            if (novels.count >= novelCap) break;
         }
     }
     return novels;
@@ -1076,13 +1077,13 @@ static inline bool t9PatMatchesChar(char pat, char letter) {
 
 static void t9TopSyllableChains(NSString *key, NSMutableArray<NSString *> *outChains, int maxChains) {
     if (!key.length || maxChains <= 0) return;
-    char seq[32];
+    char seq[48];
     int n = 0;
     uint64_t breaks = 0;
     for (NSUInteger i = 0; i < key.length; ++i) {
         unichar ch = [key characterAtIndex:i];
         if ((ch >= '2' && ch <= '9') || (ch >= 'a' && ch <= 'z')) {
-            if (n >= 28) return;
+            if (n >= 42) return;
             seq[n++] = (char)ch;
         } else if (ch == '\'' && n > 0) {
             breaks |= (1ULL << n);
@@ -1090,7 +1091,7 @@ static void t9TopSyllableChains(NSString *key, NSMutableArray<NSString *> *outCh
             return;
         }
     }
-    if (n < 4 || n > 28) return;
+    if (n < 4 || n > 42) return;
     if (n < 64) breaks &= ~(1ULL << n);
 
     static uint8_t sSylLen[T9PriorSyllCount];
@@ -1099,14 +1100,14 @@ static void t9TopSyllableChains(NSString *key, NSMutableArray<NSString *> *outCh
         for (int s = 0; s < T9PriorSyllCount; ++s) sSylLen[s] = (uint8_t)strlen(kT9PriorSylls[s]);
     });
 
-    constexpr int kBeam = 6, kMaxSyl = 10;
+    constexpr int kBeam = 6, kMaxSyl = 14;
     struct Node {
         int cost;
         uint8_t count;
         int16_t sids[kMaxSyl];
     };
-    Node dp[29][kBeam];
-    int dpCnt[29] = {0};
+    Node dp[43][kBeam];
+    int dpCnt[43] = {0};
     dp[0][0] = {0, 0, {}};
     dpCnt[0] = 1;
 
@@ -1267,8 +1268,8 @@ static NSArray<Candidate *> *rerankT9(Engine *engine, LocalRank *model, NSString
             if (pooled.count >= kPoolCap) break;
             NSArray<NSString *> *syls = [pyChain componentsSeparatedByString:@" "];
             const int m = (int)syls.count;
-            if (m < (context.length > 0 ? 2 : 3) || m > 10) continue;
-            qp_readings::Letters parts[10];
+            if (m < (context.length > 0 ? 2 : 3) || m > 12) continue;
+            qp_readings::Letters parts[12];
             bool ok = true;
             for (int si = 0; si < m; ++si) {
                 if (syls[(NSUInteger)si].length < 1 || !qp_readings::letters(engine, model, syls[(NSUInteger)si], parts[si])) {
@@ -2083,7 +2084,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         BOOL interiorShortAscii = NO;
 #ifdef QP_NATIVE_ONLY
         interiorShortAscii = items.firstObject.consumed==key.length && !items.firstObject.rawLetters &&
-                             qp_variant::hasAccidentalInteriorAscii(items.firstObject.text);
+                             qp_variant::hasAccidentalInteriorAscii(items.firstObject.text, key);
 #endif
         variants=self.supportsVariants && key.length>=3 && key.length<=54u &&
             !items.firstObject.personalName && (items.firstObject.consumed!=key.length ||

@@ -159,6 +159,7 @@ static BOOL technicalSpan(NSString *token, NSString *preferred, NSString *left, 
         NSUInteger longest = 0;
         NSString *mixed = nil;
         BOOL confident = NO;
+        BOOL properCaseSpan = NO;
         for (NSUInteger i=0; i+2<=key.length; ++i) {
             NSString *head = [key substringWithRange:NSMakeRange(i,2)];
             for (NSString *token in _buckets[head]) {
@@ -179,13 +180,16 @@ static BOOL technicalSpan(NSString *token, NSString *preferred, NSString *left, 
                 mixed = [NSString stringWithFormat:@"%@%@%@",a,_preferred[token],b];
                 longest = token.length;
                 confident = technical;
+                properCaseSpan = ![token isEqual:_preferred[token]];
             }
         }
         if (mixed) {
             // A repeated key can look like a short acronym inside pinyin.
-            // Keep an explicit or technical English span in first place.
+            // Keep an explicit or technical English span in first place; an
+            // all-lowercase ordinary dictionary word (e.g. "lunch" inside
+            // "bian+lun+chang") must not displace a complete Chinese sentence.
             BOOL ambiguous = !full && !capitalized && !confident && longest<=3 && items.firstObject.corrected;
-            NSUInteger slot = (!full || capitalized || confident || longest>=5) ? 0 : 2;
+            NSUInteger slot = (!full || capitalized || confident || (longest>=5 && properCaseSpan)) ? 0 : 2;
             insert(items,mixed,input.length,ambiguous ? 1 : slot);
         }
     }
