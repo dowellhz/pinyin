@@ -837,6 +837,7 @@ def export_qpcaus10(
         raise AssertionError(f"Unexpected QPCAUS10 size: {actual_bytes} vs {expected_bytes}")
 
     meta = {
+        "model": "Zizai-1",
         "format": "qingpin-native-v1",
         "arch": "qpcaus10-int8-v2-vres-hgate-swiglu",
         "size": "8m",

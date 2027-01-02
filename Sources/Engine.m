@@ -1025,8 +1025,11 @@ static void offerMixNode(MixNode dp[][kMixBeam], int *dpCnt, int endPos, const M
 
     uint32_t initCodes[16] = {0};
     uint32_t fullSlots[16] = {0};
+    uint8_t digraphReq[16] = {0};
     uint16_t singleChars[16][8];
     int singleCounts[16] = {0};
+    uint64_t retroSlots[3] = {0};
+    BOOL needRetroMask = NO;
 
     for (int i = 0; i < m; ++i) {
         const char *s = parts[(NSUInteger)i].UTF8String;
@@ -1037,6 +1040,10 @@ static void offerMixNode(MixNode dp[][kMixBeam], int *dpCnt, int endPos, const M
             initCodes[i] = (uint32_t)(c0 - 'a' + 1);
             fullSlots[i] = 0;
             BOOL isDigraph = (s[2] == 'h' && !s[3] && (c0 == 'z' || c0 == 'c' || c0 == 's'));
+            if (isDigraph) {
+                digraphReq[i] = (uint8_t)(c0 == 'z' ? 1 : (c0 == 'c' ? 2 : 3));
+                needRetroMask = YES;
+            }
             uint32_t lo = isDigraph ? _digraphBounds[c0 - 'a']['h' - 'a'] : _alphaBounds[c0 - 'a'];
             uint32_t hi = isDigraph ? _digraphBounds[c0 - 'a']['h' - 'a' + 1] : _alphaBounds[c0 - 'a' + 1];
             // Collect top frequent 1-char entries matching initial / digraph
@@ -1075,6 +1082,26 @@ static void offerMixNode(MixNode dp[][kMixBeam], int *dpCnt, int endPos, const M
         }
     }
 
+    if (needRetroMask) {
+        for (uint32_t si = 0; si < _short.soundCount; ++si) {
+            uint32_t code = _short.sounds[si].key;
+            uint32_t slot = _short.sounds[si].value;
+            if (!code || !slot || slot > 63) continue;
+            uint32_t letters[8];
+            int slen = 0;
+            while (code && slen < 7) {
+                letters[slen++] = code & 31u;
+                code >>= 5;
+            }
+            if (slen >= 2 && letters[slen - 2] == (uint32_t)('h' - 'a' + 1)) {
+                uint32_t c0 = letters[slen - 1];
+                if (c0 == (uint32_t)('z' - 'a' + 1)) retroSlots[0] |= (1ULL << slot);
+                else if (c0 == (uint32_t)('c' - 'a' + 1)) retroSlots[1] |= (1ULL << slot);
+                else if (c0 == (uint32_t)('s' - 'a' + 1)) retroSlots[2] |= (1ULL << slot);
+            }
+        }
+    }
+
     MixNode dp[17][kMixBeam];
     int dpCnt[17] = {0};
     memset(&dp[0][0], 0, sizeof(MixNode));
@@ -1082,7 +1109,7 @@ static void offerMixNode(MixNode dp[][kMixBeam], int *dpCnt, int endPos, const M
 
     for (int start = 0; start < m; ++start) {
         if (!dpCnt[start]) continue;
-        const int pLim = MIN(6, dpCnt[start]);
+        const int pLim = MIN(8, dpCnt[start]);
         // 1. Multi-character (2..4) short.qps phrase transitions
         for (int len = 2; len <= 4 && start + len <= m; ++len) {
             uint32_t inits = 0, mask = 0, slots = 0;
@@ -1095,9 +1122,21 @@ static void offerMixNode(MixNode dp[][kMixBeam], int *dpCnt, int endPos, const M
             }
             ShortList slist = {0};
             shortMatches(&_short, &slist, inits, len, mask, slots);
-            int slim = MIN(4, slist.count);
-            for (int wi = 0; wi < slim; ++wi) {
+            int addedPhr = 0;
+            for (int wi = 0; wi < slist.count && addedPhr < 8; ++wi) {
                 if (slist.scores[wi] < PairFloor) break;
+                if (needRetroMask) {
+                    BOOL retroOk = YES;
+                    uint32_t rdg = slist.items[wi]->reading;
+                    for (int k = 0; k < len; ++k) {
+                        uint8_t rq = digraphReq[start + k];
+                        if (rq) {
+                            uint32_t sl = (rdg >> (k * 6)) & 63u;
+                            if (!(retroSlots[rq - 1] & (1ULL << sl))) { retroOk = NO; break; }
+                        }
+                    }
+                    if (!retroOk) continue;
+                }
                 unichar wbuf[4];
                 BOOL ok = YES;
                 for (int k = 0; k < len; ++k) {
@@ -1111,11 +1150,12 @@ static void offerMixNode(MixNode dp[][kMixBeam], int *dpCnt, int endPos, const M
                     offerMixNode(dp, dpCnt, start + len, &dp[start][j], wbuf, len, pCost, 1,
                                  ctxLast, pairsBytes, pairsLen);
                 }
+                ++addedPhr;
             }
         }
         // 2. Single-character bridge transitions (up to 6 top chars)
         int cLim = MIN(6, singleCounts[start]);
-        int bLim = MIN(4, dpCnt[start]);
+        int bLim = MIN(5, dpCnt[start]);
         for (int ci = 0; ci < cLim; ++ci) {
             unichar ch = singleChars[start][ci];
             int cCost = 430 + ci * 22;
@@ -1126,8 +1166,8 @@ static void offerMixNode(MixNode dp[][kMixBeam], int *dpCnt, int endPos, const M
         }
     }
 
-    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:4];
-    for (int i = 0; i < dpCnt[m] && out.count < 4; ++i) {
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:6];
+    for (int i = 0; i < dpCnt[m] && out.count < 6; ++i) {
         if (!dp[m][i].hasPhrase) continue;
         NSString *s = [NSString stringWithCharacters:dp[m][i].text length:(NSUInteger)m];
         if (s.length == (NSUInteger)m && ![out containsObject:s]) [out addObject:s];

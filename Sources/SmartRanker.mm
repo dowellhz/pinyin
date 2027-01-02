@@ -288,8 +288,8 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
 #ifdef QP_NATIVE_ONLY
     extra.allowPersonalOverride = !learnedMatches.empty();
     auto learnedPerCharBonus = [](int lcost) -> double {
-        if (lcost <= 160) return 3.60;
-        return 2.60 + 0.003 * double(std::clamp(400 - lcost, 0, 200));
+        if (lcost <= 160) return 4.10;
+        return 3.25 + 0.0035 * double(std::clamp(400 - lcost, 0, 200));
     };
     auto matchLearnedBonus = [&](NSString *cand) -> double {
         if (cand.length != length || learnedMatches.empty()) return 0.0;
@@ -318,8 +318,8 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
 #ifdef QP_NATIVE_ONLY
     BOOL novelHasLearned = NO;
     NSMutableArray<NSString *> *latticeAlts = nil;
-    const double latticeFloor = (length >= 8) ? (context.length ? -4.05 : -3.82)
-                                              : (context.length ? -4.75 : -4.25);
+    const double latticeFloor = (length >= 8) ? (context.length ? -3.90 : -3.66)
+                                              : (context.length ? -4.60 : -4.09);
     if (length >= 6 && length <= 16 && channel && model.network && !model.network->joint &&
         scores[best].doubleValue < latticeFloor &&
         (!model.network->prefix || !model.network->prefix->abandoned.load(std::memory_order_relaxed))) {
@@ -370,7 +370,7 @@ static NSArray<Candidate *> *rankSentences(Engine *engine, LocalRank *model, NSS
             }
         }
     } else if (length == 5 && channel && model.network && !model.network->joint &&
-               scores[best].doubleValue < (context.length ? -5.35 : -4.80) &&
+               scores[best].doubleValue < (context.length ? -5.20 : -4.64) &&
                (!model.network->prefix || !model.network->prefix->abandoned.load(std::memory_order_relaxed))) {
         uint64_t longMask = 0, compMask = 0;
         NSArray<NSString *> *sounds = [engine syllables:key longWords:&longMask compoundWords:&compMask];
@@ -604,7 +604,7 @@ static NSArray<NSString *> *runNeuralWordLatticeBeam(Engine *engine, LocalRank *
         if (!validTokens) continue;
         spansAt[sp.startSyl].push_back(si);
         if (si >= baseSpanCount) {
-            spanCharBonus[si] = (sp.cost <= 160) ? 2.60f : 1.95f;
+            spanCharBonus[si] = (sp.cost <= 160) ? 3.10f : 2.35f;
         } else {
             float strength = std::clamp((960.0f - float(sp.cost)) / 660.0f, 0.08f, 0.96f);
             float totBonus = strength * (0.40f + 0.16f * float(sp.sylLen - 1));
@@ -826,6 +826,7 @@ static int phoneticTwoCharEditCount(const qp_variant::Channel *channel, NSString
         else if (raw[i] == 'f') alt = 'h';
         else if (raw[i] == 'h') alt = 'f';
         else if (raw[i] == 'r') alt = 'l';
+        else if (raw[i] == 'u' && i > 0 && (raw[i - 1] == 'l' || raw[i - 1] == 'n')) alt = 'v';
         if (alt) {
             std::string s = raw;
             s[i] = alt;
@@ -1590,6 +1591,53 @@ static void expandInitialPairs(Engine *engine, NSData *pairs, NSString *key,
 }
 #endif
 
+#ifdef QP_NATIVE_ONLY
+static NSArray<Candidate *> *offerTwoCharUmlautAlternative(Engine *engine, NSString *key, NSArray<Candidate *> *list) {
+    Candidate *first = list.firstObject;
+    if (!engine || !first || key.length < 3 || key.length > 8 || first.consumed != key.length ||
+        first.text.length != 2 || first.personalName || first.composedInitials ||
+        first.customWord || first.modelName || !han(first.text))
+        return list;
+    NSArray<NSString *> *parts = [engine syllables:key];
+    if (parts.count != 2 || ![[parts componentsJoinedByString:@""] isEqualToString:key]) return list;
+    BOOL c0 = ([parts[0] isEqualToString:@"lu"] || [parts[0] isEqualToString:@"nu"]);
+    BOOL c1 = ([parts[1] isEqualToString:@"lu"] || [parts[1] isEqualToString:@"nu"]);
+    if (!c0 && !c1) return list;
+    NSString *s0 = c0 ? [[parts[0] substringToIndex:1] stringByAppendingString:@"v"] : parts[0];
+    NSString *s1 = c1 ? [[parts[1] substringToIndex:1] stringByAppendingString:@"v"] : parts[1];
+    NSString *vKey = [s0 stringByAppendingString:s1];
+    NSMutableDictionary<NSString *, NSNumber *> *vScores = [NSMutableDictionary dictionaryWithCapacity:4];
+    [engine twoCharShortExactScores:vKey into:vScores];
+    if (!vScores.count) return list;
+    NSString *bestWord = nil;
+    int bestSc = 123;
+    for (NSString *w in vScores) {
+        int sc = vScores[w].intValue;
+        if (w.length == 2 && han(w) && (sc > bestSc || (sc == bestSc && bestWord && [w compare:bestWord] == NSOrderedAscending))) {
+            bestSc = sc;
+            bestWord = w;
+        }
+    }
+    if (!bestWord) return list;
+    for (NSUInteger i = 0; i < MIN(list.count, (NSUInteger)4); ++i) {
+        if ([list[i].text isEqualToString:bestWord]) return list;
+    }
+    NSMutableArray<Candidate *> *out = [list mutableCopy];
+    for (NSUInteger i = 4; i < out.count; ++i) {
+        if ([out[i].text isEqualToString:bestWord]) {
+            [out removeObjectAtIndex:i];
+            break;
+        }
+    }
+    Candidate *alt = [Candidate new];
+    alt.text = bestWord;
+    alt.consumed = key.length;
+    alt.corrected = YES;
+    [out insertObject:alt atIndex:MIN((NSUInteger)1, out.count)];
+    return out;
+}
+#endif
+
 // Limit contextual decisions to the tied highest-weight group. Never extend
 // the pool, or mix dictionary words and user entries in the same competition.
 static NSArray<Candidate *> *rankCustomTie(LocalRank *model, NSString *context, NSString *key,
@@ -1726,7 +1774,9 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
             if (pool.count < 24) [pool addObject:pw];
         }
     }
-    if (![pool.firstObject isEqual:first] || (pool.count<2 && (!context.length || first.length!=2))) return list;
+    const BOOL canExpandFourInitials = !context.length && pureNoVowel && key.length == 4 && first.length == 4 &&
+                                       list.firstObject.consumed == 4 && !list.firstObject.corrected && model.pairs != nil;
+    if (![pool.firstObject isEqual:first] || (pool.count<2 && !canExpandFourInitials && (!context.length || first.length!=2))) return list;
     // Existing segmentation only offers alternatives at the last segment.
     // On short initials also try different words for the earlier segment.
     BOOL sameHead = pool.count>=2 && first.length==key.length && key.length>=4 && key.length<=8;
@@ -1758,13 +1808,13 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         }
     }
     const BOOL pureInitContest = pureNoVowel && first.length == key.length && key.length >= 3 && key.length <= 8 &&
-                                 list.firstObject.composedInitials && pool.count >= 2;
+                                 list.firstObject.composedInitials && (pool.count >= 2 || canExpandFourInitials);
 #if TARGET_OS_OSX
     // Dictionary hits can also have competing readings for the same initials.
     // Score these short lists without changing the dictionary winner.
     const BOOL dictionaryInitials = !context.length && pureNoVowel && first.length == key.length &&
         key.length >= 3 && key.length <= 4 && !list.firstObject.composedInitials &&
-        !list.firstObject.corrected && pool.count >= 2;
+        !list.firstObject.corrected && (pool.count >= 2 || canExpandFourInitials);
     if (!context.length && !sameHead && !pureInitContest && !dictionaryInitials) return list;
 #else
     if (!context.length && !sameHead && !pureInitContest) return list;
@@ -2117,7 +2167,8 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         }
         // Contextual promotions and the spelling switch retain priority.
         if (net && variants && self->_channel && !localStrong &&
-            (!context.length || localResult.firstObject==items.firstObject)) {
+            (!context.length || localResult.firstObject==items.firstObject ||
+             (allowEdits && localResult.firstObject.text.length == 2))) {
             try {
                 localResult=qp_variant::rank(*self->_channel,*net,self->_model,self->_fragments,context,key,items,localResult,
                                              allowEdits,state ? &state->search : nullptr);
@@ -2127,6 +2178,8 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         if (net && net->modern && !context.length && !t9 && !custom)
             localResult = completeTwoSyllables(self->_fragments, self->_model, key, localResult);
 #endif
+        if (net && net->modern && !context.length && !t9 && !custom && allowEdits)
+            localResult = offerTwoCharUmlautAlternative(self->_fragments, key, localResult);
         if (net) net->prefix=nullptr;
         if (late && state && publish && localResult!=items && ticket==state->request.load()) {
             dispatch_async(dispatch_get_main_queue(),^{

@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="560" viewBox="0 0 1080 560" role="img">
+<title>Zizai-1 完整系统 vs 1.0.7 线上基线：40,715 题双盲测八大类首选率对比</title>
+<rect x="0.0" y="0.0" width="1080.0" height="560.0" rx="0" fill="#ffffff" />
+<text x="36.0" y="42.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="23" font-weight="700" fill="#0f172a" text-anchor="start" >Zizai-1 最终端到端盲测表现：40,715 题八大类首选命中率对比</text>
+<text x="36.0" y="68.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="13.6" font-weight="400" fill="#475569" text-anchor="start" >对比 Mac 1.0.7 线上基线与 1.1.0 完整系统（Zizai-1 + VariantMLP 重训 + 解码召回升级）· 双集累计净增 +487 题，16 子项零退步</text>
+<rect x="726.0" y="84.0" width="14.0" height="14.0" rx="3" fill="#cbd5e1" />
+<text x="746.0" y="96.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="600" fill="#475569" text-anchor="start" >1.0.7 线上基线</text>
+<rect x="862.0" y="84.0" width="14.0" height="14.0" rx="3" fill="#0d9488" />
+<text x="882.0" y="96.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#0f766e" text-anchor="start" >Zizai-1 完整系统</text>
+<rect x="32.0" y="108.0" width="496.0" height="408.0" rx="12" fill="#f8fafc" stroke="#dbe3ec" stroke-width="1.2" />
+<text x="52.0" y="136.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="15.5" font-weight="700" fill="#0f172a" text-anchor="start" >(a) confirm 诊断集（20,352 题 · 首选 11,014 → 11,260）</text>
+<rect x="42.0" y="147.0" width="476.0" height="33.0" rx="6" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1" />
+<text x="166.0" y="168.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="700" fill="#0f172a" text-anchor="end" >全集总计 (20,352)</text>
+<rect x="176.0" y="154.0" width="105.8" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="176.0" y="164.0" width="108.2" height="9.5" rx="2.5" fill="#059669" />
+<text x="292.2" y="168.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="650" fill="#1e293b" text-anchor="start" >54.12% → 55.33%</text>
+<rect x="456.0" y="153.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="484.0" y="167.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+246 题</text>
+<text x="166.0" y="206.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >短词 (2,000)</text>
+<rect x="176.0" y="192.0" width="153.6" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="176.0" y="202.0" width="154.7" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="338.7" y="206.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >78.55% → 79.10%</text>
+<rect x="456.0" y="191.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="484.0" y="205.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+11 题</text>
+<text x="166.0" y="244.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >长句 (3,000)</text>
+<rect x="176.0" y="230.0" width="133.6" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="176.0" y="240.0" width="138.6" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="322.6" y="244.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >68.30% → 70.87%</text>
+<rect x="456.0" y="229.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="484.0" y="243.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+77 题</text>
+<text x="166.0" y="282.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >后半句单打 (3,000)</text>
+<rect x="176.0" y="268.0" width="120.3" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="176.0" y="278.0" width="125.7" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="309.7" y="282.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >61.53% → 64.30%</text>
+<rect x="456.0" y="267.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="484.0" y="281.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+83 题</text>
+<text x="166.0" y="320.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >键盘错拼 (2,995)</text>
+<rect x="176.0" y="306.0" width="115.8" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="176.0" y="316.0" width="117.1" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="301.1" y="320.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >59.20% → 59.87%</text>
+<rect x="456.0" y="305.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="484.0" y="319.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+20 题</text>
+<text x="166.0" y="358.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >易混音 (2,473)</text>
+<rect x="176.0" y="344.0" width="114.1" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="176.0" y="354.0" width="115.4" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="299.4" y="358.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >58.35% → 59.00%</text>
+<rect x="456.0" y="343.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="484.0" y="357.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+16 题</text>
+<text x="166.0" y="396.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >单字 (1,000)</text>
+<rect x="176.0" y="382.0" width="105.6" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="176.0" y="392.0" width="105.6" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="289.6" y="396.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >54.00% → 54.00%</text>
+<rect x="456.0" y="381.0" width="56.0" height="21.0" rx="5" fill="#f1f5f9" />
+<text x="484.0" y="395.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#64748b" text-anchor="middle" >+0 题</text>
+<text x="166.0" y="434.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >混拼 (2,942)</text>
+<rect x="176.0" y="420.0" width="82.5" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="176.0" y="430.0" width="84.8" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="268.8" y="434.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >42.18% → 43.34%</text>
+<rect x="456.0" y="419.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="484.0" y="433.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+34 题</text>
+<text x="166.0" y="472.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >简拼 (2,942)</text>
+<rect x="176.0" y="458.0" width="36.6" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="176.0" y="468.0" width="37.0" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="221.0" y="472.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >18.73% → 18.90%</text>
+<rect x="456.0" y="457.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="484.0" y="471.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+5 题</text>
+<rect x="552.0" y="108.0" width="496.0" height="408.0" rx="12" fill="#f8fafc" stroke="#dbe3ec" stroke-width="1.2" />
+<text x="572.0" y="136.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="15.5" font-weight="700" fill="#0f172a" text-anchor="start" >(b) fresh 独立盲测集（20,363 题 · 首选 10,838 → 11,079）</text>
+<rect x="562.0" y="147.0" width="476.0" height="33.0" rx="6" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1" />
+<text x="686.0" y="168.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="700" fill="#0f172a" text-anchor="end" >全集总计 (20,363)</text>
+<rect x="696.0" y="154.0" width="104.1" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="696.0" y="164.0" width="106.4" height="9.5" rx="2.5" fill="#059669" />
+<text x="810.4" y="168.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="650" fill="#1e293b" text-anchor="start" >53.22% → 54.41%</text>
+<rect x="976.0" y="153.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="1004.0" y="167.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+241 题</text>
+<text x="686.0" y="206.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >短词 (2,000)</text>
+<rect x="696.0" y="192.0" width="152.1" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="696.0" y="202.0" width="152.4" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="856.4" y="206.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >77.80% → 77.95%</text>
+<rect x="976.0" y="191.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="1004.0" y="205.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+3 题</text>
+<text x="686.0" y="244.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >长句 (3,000)</text>
+<rect x="696.0" y="230.0" width="134.1" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="696.0" y="240.0" width="137.3" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="841.3" y="244.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >68.57% → 70.23%</text>
+<rect x="976.0" y="229.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="1004.0" y="243.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+50 题</text>
+<text x="686.0" y="282.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >后半句单打 (3,000)</text>
+<rect x="696.0" y="268.0" width="120.7" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="696.0" y="278.0" width="124.5" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="828.5" y="282.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >61.70% → 63.67%</text>
+<rect x="976.0" y="267.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="1004.0" y="281.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+59 题</text>
+<text x="686.0" y="320.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >键盘错拼 (2,997)</text>
+<rect x="696.0" y="306.0" width="108.5" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="696.0" y="316.0" width="111.9" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="815.9" y="320.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >55.46% → 57.22%</text>
+<rect x="976.0" y="305.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="1004.0" y="319.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+53 题</text>
+<text x="686.0" y="358.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >易混音 (2,484)</text>
+<rect x="696.0" y="344.0" width="110.1" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="696.0" y="354.0" width="112.7" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="816.7" y="358.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >56.28% → 57.61%</text>
+<rect x="976.0" y="343.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="1004.0" y="357.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+33 题</text>
+<text x="686.0" y="396.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >单字 (1,000)</text>
+<rect x="696.0" y="382.0" width="102.1" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="696.0" y="392.0" width="102.1" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="806.1" y="396.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >52.20% → 52.20%</text>
+<rect x="976.0" y="381.0" width="56.0" height="21.0" rx="5" fill="#f1f5f9" />
+<text x="1004.0" y="395.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#64748b" text-anchor="middle" >+0 题</text>
+<text x="686.0" y="434.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >混拼 (2,941)</text>
+<rect x="696.0" y="420.0" width="81.3" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="696.0" y="430.0" width="83.6" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="787.6" y="434.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >41.55% → 42.77%</text>
+<rect x="976.0" y="419.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="1004.0" y="433.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+36 题</text>
+<text x="686.0" y="472.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.3" font-weight="500" fill="#334155" text-anchor="end" >简拼 (2,941)</text>
+<rect x="696.0" y="458.0" width="37.9" height="8.0" rx="2.5" fill="#cbd5e1" />
+<rect x="696.0" y="468.0" width="38.4" height="9.5" rx="2.5" fill="#0d9488" />
+<text x="742.4" y="472.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.2" font-weight="500" fill="#1e293b" text-anchor="start" >19.38% → 19.62%</text>
+<rect x="976.0" y="457.0" width="56.0" height="21.0" rx="5" fill="#dcfce7" />
+<text x="1004.0" y="471.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.3" font-weight="700" fill="#15803d" text-anchor="middle" >+7 题</text>
+<text x="36.0" y="540.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="400" fill="#475569" text-anchor="start" >补充核验：公开留出集 holdout 200 题首选 175 → 178（87.50% → 89.00%）；3,444 键 ABBA 实测全链路中位延迟 2.774 ms → 2.672 ms（零延迟退化）。</text>
+</svg>

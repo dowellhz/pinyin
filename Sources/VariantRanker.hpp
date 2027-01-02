@@ -237,7 +237,8 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
                                                   int *outOrigCost = nullptr,
                                                   bool attestedTwoWhole = false,
                                                   bool hasLongCorrected = false,
-                                                  bool firstCorrected = false) {
+                                                  bool firstCorrected = false,
+                                                  bool hasContext = false) {
     const size_t n = key.size();
     size_t lo = 0, hi = n;
     size_t unparseMaxL = 0, unparseMinR = n;
@@ -260,7 +261,7 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
     for (size_t i = 1; i < n; ++i) if (key[i] == key[i - 1]) { hasRepeat = true; break; }
     const int origCost = parseable ? [literal fullPathCost:key.c_str() length:int(n)] : INT_MAX;
     if (outOrigCost) *outOrigCost = origCost;
-    if (parseable && origCost < 680 && !(allowRepeatBypass && hasRepeat)) return {};
+    if (parseable && origCost < 680 && !(allowRepeatBypass && hasRepeat) && !(hasContext && origChars == 2)) return {};
     if (parseable && !(allowRepeatBypass && hasRepeat) && origChars > 10 &&
         origCost <= int(origChars) * (hasLongCorrected ? 265 : 285)) return {};
     // On clean multi-word parseable sentences with strong per-char lexical support (<= 296/char),
@@ -278,6 +279,23 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
                                (origChars >= 6 && origCost <= int(origChars) * 280) ||
                                (origChars > 10 && origCost <= int(origChars) * 296));
 
+    uint64_t unprotLetterMask = 0;
+    if (phoneticOnly && !attestedTwoWhole && origChars >= 3 && origChars <= 10 && n <= 26) {
+        uint64_t compMask = 0;
+        NSArray<NSString *> *syls = [literal syllables:@(key.c_str()) compoundWords:&compMask];
+        if (syls.count == origChars && compMask != ((1ULL << origChars) - 1ULL)) {
+            size_t pos = 0;
+            for (NSUInteger si = 0; si < origChars; ++si) {
+                const size_t slen = syls[si].length;
+                if (!((compMask >> si) & 1ULL)) {
+                    for (size_t k = 0; k < slen && pos + k < 63; ++k)
+                        unprotLetterMask |= (1ULL << (pos + k));
+                }
+                pos += slen;
+            }
+        }
+    }
+
     struct RawRepair {
         Key spelling;
         EditKind kind;
@@ -294,6 +312,58 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
 
     char buf[MaxInput + 2];
     const char *raw = key.c_str();
+
+    // Labial + ong phonetic spelling (bong/pong/mong/fong/wong -> beng/peng/meng/feng/weng;
+    // PINYIN_DICT maps fong/pong/bong to archaic single chars 唪/喸/埲, so check even when parseable).
+    if (n >= 4 && n <= MaxInput) {
+        bool hadLabialOng = false;
+        std::memcpy(buf, raw, n);
+        for (size_t i = 0; i + 3 < n; ++i) {
+            if (parseable && !((leftMask >> i) & 1)) continue;
+            const char c0 = buf[i];
+            if ((c0 == 'b' || c0 == 'p' || c0 == 'm' || c0 == 'f' || c0 == 'w') &&
+                buf[i + 1] == 'o' && buf[i + 2] == 'n' && buf[i + 3] == 'g') {
+                buf[i + 1] = 'e';
+                hadLabialOng = true;
+            }
+        }
+        if (hadLabialOng) record(buf, n, EditKind::phonetic, 0.20f);
+    }
+
+    if ((!parseable || firstCorrected || (!attestedTwoWhole && origChars >= 3 && origCost >= int(origChars) * 295)) &&
+        n >= 2 && n <= MaxInput) {
+        // 1. Palatal ü typed as 'v' after j/q/x/y (e.g. jvede -> juede, xveyvan -> xueyuan, qvanbu -> quanbu).
+        if (!parseable) {
+            bool hadPalatalV = false;
+            std::memcpy(buf, raw, n);
+            for (size_t i = 1; i < n; ++i) {
+                if (buf[i] == 'v' && (buf[i - 1] == 'j' || buf[i - 1] == 'q' || buf[i - 1] == 'x' || buf[i - 1] == 'y')) {
+                    buf[i] = 'u';
+                    hadPalatalV = true;
+                }
+            }
+            if (hadPalatalV) record(buf, n, EditKind::phonetic, 0.22f);
+        }
+
+        // 2. Uncontracted Hanyu Pinyin rimes after consonant initials (iou -> iu, uei -> ui, uen -> un).
+        size_t m = 0;
+        bool hadUncontracted = false;
+        for (size_t i = 0; i < n; ) {
+            const bool afterCons = (i > 0 && raw[i - 1] != 'a' && raw[i - 1] != 'e' && raw[i - 1] != 'i' &&
+                                    raw[i - 1] != 'o' && raw[i - 1] != 'u' && raw[i - 1] != 'v');
+            if (afterCons && i + 2 < n && raw[i] == 'i' && raw[i + 1] == 'o' && raw[i + 2] == 'u') {
+                buf[m++] = 'i'; buf[m++] = 'u'; i += 3; hadUncontracted = true;
+            } else if (afterCons && i + 2 < n && raw[i] == 'u' && raw[i + 1] == 'e' && raw[i + 2] == 'i') {
+                buf[m++] = 'u'; buf[m++] = 'i'; i += 3; hadUncontracted = true;
+            } else if (afterCons && i + 2 < n && raw[i] == 'u' && raw[i + 1] == 'e' && raw[i + 2] == 'n' &&
+                       !(i + 3 < n && raw[i + 3] == 'g')) {
+                buf[m++] = 'u'; buf[m++] = 'n'; i += 3; hadUncontracted = true;
+            } else {
+                buf[m++] = raw[i++];
+            }
+        }
+        if (hadUncontracted) record(buf, m, EditKind::phonetic, 0.18f);
+    }
 
     for (size_t i = lo; i < hi; i++) {
         const bool phon = isPhoneticInsertOrDelete(raw, n, i, raw[i], false);
@@ -323,8 +393,9 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
         record(buf, n - 1, kind, qb);
     }
 
-    if (!phoneticOnly) {
+    if (!phoneticOnly || unprotLetterMask) {
         for (size_t i = lo; i + 1 < hi && i + 1 < n; i++) {
+            if (phoneticOnly && !(((unprotLetterMask >> i) & 3ULL))) continue;
             if (raw[i] == raw[i + 1]) continue;
             std::memcpy(buf, raw, n);
             std::swap(buf[i], buf[i + 1]);
@@ -332,6 +403,7 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
         }
 
         for (size_t i = lo; i < hi; i++) {
+            if (phoneticOnly && !((unprotLetterMask >> i) & 1ULL)) continue;
             std::memcpy(buf, raw, n);
             for (const char *p = adjacentKeys(raw[i]); *p; ++p) {
                 buf[i] = *p;
@@ -349,6 +421,16 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
                 if (isPhoneticInsertOrDelete(raw, n, i, c, true)) {
                     buf[i] = c;
                     record(buf, n + 1, EditKind::phonetic, 0.0f);
+                }
+            }
+            const bool nearUnprot = (i < 63 && ((unprotLetterMask >> i) & 1ULL)) ||
+                                    (i > 0 && i - 1 < 63 && ((unprotLetterMask >> (i - 1)) & 1ULL));
+            if (nearUnprot) {
+                for (char c : {'n', 'g', 'i', 'u', 'a', 'e', 'o', 'h'}) {
+                    if (!isPhoneticInsertOrDelete(raw, n, i, c, true)) {
+                        buf[i] = c;
+                        record(buf, n + 1, EditKind::omit, qwertyOmitBonus(c));
+                    }
                 }
             }
             continue;
@@ -378,16 +460,18 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
         if (cost == INT_MAX) continue;
         if (kind == EditKind::phonetic) {
             twoStepPhonSeeds.push_back({cand, kind, cost, 0.0f});
-            const int maxPhonDelta = allowRepeatBypass ? 80 : ((origChars > 10 && !hasLongCorrected) ? -45 : 40);
+            const int maxPhonDelta = allowRepeatBypass ? 95
+                                   : ((origChars > 10 && !hasLongCorrected) ? -45
+                                                                            : ((!attestedTwoWhole && origChars >= 3) ? 85 : 40));
             if (parseable && origCost != INT_MAX && cost > origCost + maxPhonDelta) {
                 if (!attestedTwoWhole && origChars >= 3 && (origChars <= 10 || hasLongCorrected) &&
-                    origCost >= int(origChars) * (origChars >= 5 ? 312 : 290) &&
-                    cost <= origCost + (allowRepeatBypass ? 115 : 85)) {
+                    origCost >= int(origChars) * (origChars >= 5 ? 295 : 280) &&
+                    cost <= origCost + (allowRepeatBypass ? 135 : 125)) {
                     fallbackPhonetics.push_back({cand, kind, cost, -0.25f});
                 }
                 continue;
             }
-            phonetics.push_back({cand, kind, cost, 0.0f});
+            phonetics.push_back({cand, kind, cost, qBonus});
         } else {
             if (parseable && origCost != INT_MAX) {
                 const int maxCost = (kind == EditKind::repeat) ? origCost + (allowRepeatBypass ? 500 : 350) :
@@ -516,6 +600,30 @@ inline std::vector<RepairProposal> proposeRepairs(const Key &key, const Readings
             }
         }
         if (bestInit.lexCost != INT_MAX) phonetics.push_back(bestInit);
+    }
+    // Keyboard umlaut omission: bare syllable `lu -> lv` or `nu -> nv` (e.g. falu -> 法律, gailu -> 概率, xiaolu -> 效率).
+    if (phonetics.size() < 3 &&
+        (!parseable || hasContext || (!attestedTwoWhole && origChars >= 2 && origCost >= int(origChars) * 285))) {
+        RepairProposal bestUmlaut{{}, EditKind::phonetic, INT_MAX, -0.10f};
+        for (size_t i = 0; i + 1 < n; ++i) {
+            if ((raw[i] != 'l' && raw[i] != 'n') || raw[i + 1] != 'u') continue;
+            if (i + 2 < n && (raw[i + 2] == 'a' || raw[i + 2] == 'o' || raw[i + 2] == 'e')) continue;
+            if (parseable && (!((leftMask >> i) & 1) || !((rightMask >> (i + 2)) & 1))) continue;
+            std::memcpy(buf, raw, n);
+            buf[i + 1] = 'v';
+            if (!index.canParse(buf, n)) continue;
+            const int c = [literal fullPathCost:buf length:int(n)];
+            if (c == INT_MAX) continue;
+            if (parseable && origCost != INT_MAX) {
+                const int maxAllowed = hasContext ? (origCost + (origChars <= 2 ? 140 : -110))
+                                                  : (origCost - (origChars <= 2 ? 260 : 185));
+                if (c > maxAllowed) continue;
+            } else if (!parseable && c > int(n) * 150) {
+                continue;
+            }
+            if (c < bestUmlaut.lexCost) bestUmlaut = {Key(buf, n), EditKind::phonetic, c, -0.10f};
+        }
+        if (bestUmlaut.lexCost != INT_MAX) phonetics.push_back(std::move(bestUmlaut));
     }
 
     // 1-Keyboard + 1-Phonetic dual slip chaining (e.g. zudao -> zidao -> zhidao, womrnchifang -> womenchifan):
@@ -1393,12 +1501,13 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     const auto &index = channel.index;
     uint64_t leftMask = 0, rightMask = 0;
     index.reachMasks(key.c_str(), n, leftMask, rightMask);
-    const bool parseable = ((leftMask >> n) & 1) != 0;
+    const int literalFullCost = (((leftMask >> n) & 1) != 0) ? [literal fullPathCost:key.c_str() length:int(n)] : INT_MAX;
+    const bool parseable = literalFullCost != INT_MAX;
 
     if (parseable && full && !first.rawLetters && !interiorShortAscii) {
         if (first.text.length <= 1) return base;
         if (first.text.length == 2 && !first.sentencePrefixLength && !context.length &&
-            [literal fullPathCost:key.c_str() length:int(n)] < 720)
+            literalFullCost < 720)
             return base;
     }
 
@@ -1548,7 +1657,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                                       !first.sentencePrefixLength;
         auto proposals = proposeRepairs(key, index, literal, parseable, leftMask, rightMask,
                                         repeatBypass, original ? original.length : 0, &parseOrigCost,
-                                        attestedTwoWhole, hasLongCorrected, first.corrected);
+                                        attestedTwoWhole, hasLongCorrected, first.corrected, context.length > 0);
         hasAnyEditProposal = !proposals.empty();
         for (const auto &pr : proposals) {
             if (!pr.twoEdit) { hasAny1EditProposal = true; break; }
@@ -1585,10 +1694,11 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
             for (NSString *s in propWords) {
                 if (s.length < 2 || s.length > maxCandLen || !index.matches(s, prop.spelling, false)) continue;
                 const bool allowParseableTwo = parseable && s.length == 2 && j == 0 &&
-                                               first.sentencePrefixLength > 0 &&
-                                               prop.lexCost < (isPhon ? 600 : 480) &&
-                                               parseOrigCost >= (isPhon ? 960 : 900) &&
-                                               prop.lexCost + 320 < parseOrigCost;
+                                               (((first.sentencePrefixLength > 0 || first.corrected) &&
+                                                 prop.lexCost < (isPhon ? 780 : 480) &&
+                                                 parseOrigCost >= (isPhon ? 940 : 900) &&
+                                                 prop.lexCost + 300 < parseOrigCost) ||
+                                                (context.length > 0 && isPhon && prop.lexCost < 780));
                 if (s.length >= 3 || (!parseable && s.length == 2) || allowParseableTwo)
                     pushOpt(s, Source::edit, ev - .65 * std::log1p(double(j)), isPhon, 2, eBit, prop.lexCost, 1.0f, prop.qwertyBonus);
                 ++j;
@@ -1807,8 +1917,8 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     const float origTwoC2GivenC1 = (original && original.length == 2) ? (2.0f * origSp.cAvg - origC1Sc) : -12.0f;
     const ScoreParts rawSp = (rawOrig && hasScore(rawOrig)) ? getScore(rawOrig) : origSp;
     const double prior = double(origSp.comb);
-    const double phonPrior = (original && prior < -5.35 && !strongCleanLex && rawOrig && hasScore(rawOrig) &&
-                              double(rawSp.comb) < -6.05)
+    const double phonPrior = (original && prior < -5.20 && !strongCleanLex && rawOrig && hasScore(rawOrig) &&
+                              double(rawSp.comb) < -5.90)
                                  ? std::min(prior, 0.65 * prior + 0.35 * double(rawSp.comb))
                                  : prior;
 
@@ -1850,7 +1960,8 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     auto recordCand = [&](NSString *s, ScoreParts sp, double evidence, Source kind, bool isPhon,
                           uint8_t subBit, uint8_t eBit, int lCost, float sylRat, float qBonus = 0.0f) {
         if (!s || (original && [s isEqual:original])) return;
-        if (wholeShortMixed && original && !hasRepeat && !(hasVowel && hasDigraph && s.length < original.length)) {
+        if (wholeShortMixed && original && !hasRepeat && !(kind == Source::edit && isPhon) &&
+            !(hasVowel && hasDigraph && s.length < original.length)) {
             if (s.length != original.length) return;
             if (kind == Source::beam) evidence -= 1.35;
         }
@@ -1866,6 +1977,9 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         if (!parseable && hasVowel && (kind == Source::direct || kind == Source::beam) && index.matches(s, key, true)) {
             compDelta = index.mixedCompressionBonus(s, key) - origMixedComp;
             evidence += 0.50 * double(compDelta);
+            if (!context.length && s.length == 2) {
+                evidence += 1.05 * std::clamp(double(sp.eSc) + 2.65, -1.0, 0.8);
+            }
             if (first.corrected && original && s.length == original.length + 1 && kind == Source::beam) {
                 evidence += 1.25;
             }
@@ -1873,7 +1987,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
         const bool brokeCompound = parseable && !hasRepeat && breaksProtectedCompound(s);
         const bool fluentTwoClean = parseable && !isPhon && !hasRepeat && !context.length && original &&
                                     original.length == 2 &&
-                                    (double(origSp.comb) >= -5.30 || double(origTwoC2GivenC1) >= -7.85);
+                                    (double(origSp.comb) >= -5.15 || double(origTwoC2GivenC1) >= -7.70);
         const double basePrior = (parseable && isPhon && !brokeCompound) ? phonPrior : prior;
         const double guard = (brokeCompound ? (isPhon ? 0.40 : 0.85) : 0.0) + (strongCleanLex && isPhon ? 0.18 : 0.0) +
                              (fluentTwoClean ? 1.35 : 0.0);
@@ -2044,7 +2158,7 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
                                           mc.editMask != 0 && hasPairs && origBiWorst >= -7.55f &&
                                           (mcBiWorst[i] - origBiWorst) < 1.65f;
         float residual = qp_variant_mlp::evalResidual(feat);
-        if (first.corrected && !exactMixed) {
+        if (first.corrected && !(exactMixed && original && mc.text.length > original.length)) {
             residual = 0.0f;
         } else if (parseable && !hasRepeat && residual > 0.0f &&
                    (mc.bestQwertyBonus < -0.20f ||
@@ -2070,6 +2184,10 @@ inline NSArray<Candidate *> *rank(const Channel &channel, Model &net, LocalRank 
     }
 
     // Keep the challenger selectable even when it cannot displace the repair.
-    return topNetMargin >= 0.0 ? promote(base, input.length, winner, winnerSource, keepRepair ? 1 : 0) : base;
+    if (topNetMargin >= 0.0)
+        return promote(base, input.length, winner, winnerSource, keepRepair ? 1 : 0);
+    if (first.corrected && winner && topNetMargin >= -0.75)
+        return promote(base, input.length, winner, winnerSource, 1);
+    return base;
 }
 } // namespace qp_variant

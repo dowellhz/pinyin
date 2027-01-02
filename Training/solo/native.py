@@ -234,6 +234,8 @@ def export(ckpt,out,root=ROOT,bits=8):
     meta=dict(format="qingpin-native-v1",size=lm.size,parameters=sum(p.numel() for p in lm.parameters()),
               context_chars=ctx_chars,vocabulary=digest(root/"vocab.json"),graph=digest(graph),
               graph_bytes=graph.stat().st_size,quantization=q_tag,source=digest(ckpt),version=1)
+    if arch_name == "qpcaus10":
+        meta["model"] = "Zizai-1"
     (out/"model.json").write_text(json.dumps(meta,indent=2)+"\n")
     print(out,meta["graph_bytes"],meta["graph"])
 

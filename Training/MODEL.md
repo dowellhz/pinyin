@@ -16,7 +16,7 @@
 | 如何判断有没有进步 | [公开题库实测](#公开题库实测) → [八类诊断与误差分析](#八类诊断与误差分析) | 复跑 1,000 道公开题，逐题统计收益与退步 |
 | 如何检查发布文件 | [手动量化与构建](#手动量化与构建) → [文件校验](#文件校验) | 从 FP32 重新生成相同的 INT8 模型文件 |
 
-[通俗演进全记录](MODEL_HISTORY.md) · [训练与协同教训](TRAINING_LESSONS.md) · [新一代 8M 架构与缩放律](MODERN_8M.md) · [同规模横向评测](solo/COMPARISON_8M.md) · [模型定义](solo/modern_model.py) · [历史训练命令](solo/recipe8.py) · [训练数据署名](../Resources/Smart/NOTICE)
+[Zizai-1 训练全记录](ZIZAI_1_TRAINING.md) · [通俗演进全记录](MODEL_HISTORY.md) · [训练与协同教训](TRAINING_LESSONS.md) · [新一代 8M 架构与缩放律](MODERN_8M.md) · [同规模横向评测](solo/COMPARISON_8M.md) · [模型定义](solo/modern_model.py) · [历史训练命令](solo/recipe8.py) · [训练数据署名](../Resources/Smart/NOTICE)
 
 ## 从已有模型开始
 
@@ -27,9 +27,9 @@
 | [qingpin-8m.safetensors](weights/qingpin-8m.safetensors) | 31,665,848 | 83 个 FP32 参数张量（`7,914,574` 参数）及词表摘要，可继续训练 |
 | [lm.qpc](../Resources/Smart/lm.qpc) | 8,080,736 | 应用内的 `QPCAUS10` Full-INT8 量化权重（macOS 与 iOS 共享） |
 | [vocab.json](../Resources/Smart/vocab.json) | 135,197 | 12,288 个字符与整数 ID 的固定映射 |
-| [model.json](../Resources/Smart/model.json) | 544 | 格式、规格、上下文窗口（32 字）和对应的 SHA-256 摘要 |
+| [model.json](../Resources/Smart/model.json) | 566 | 模型代号（`Zizai-1`）、格式、规格、上下文窗口（32 字）和对应的 SHA-256 摘要 |
 | [variants.qpv](../Resources/Smart/variants.qpv) | 120,657 | `QPRDG001` 零参数合法音节与汉字读音索引（绑定当前模型与词表摘要） |
-| [name-scores.json](../Resources/name-scores.json) | 1,185 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
+| [name-scores.json](../Resources/name-scores.json) | 1,182 | 同一份 INT8 模型计算的无上文姓名分数，供冷启动时使用 |
 | [pairs.qpl](../Resources/pairs.qpl) | 992,940 | 288,992 对常见相邻汉字的量化代价，供全拼组词使用 |
 | [short.qps](../Resources/short.qps) | 2,184,652 | 独立生成的 157,425 条二至四字词读音，包含全拼和混拼排序数据 |
 
@@ -720,12 +720,12 @@ python -m solo.recipe8 --execute /path/to/prepared-data --start base --end edge8
 ### 文件校验
 
 ```text
-474f81c18147f0cb5dcbfdb6a33dad176f8b6792ffef08ffcefb581a6b47300a  Training/weights/qingpin-8m.safetensors
-dedab22c6469ad631819a8143fd6a2f3c20f7b78d0b61cf43af135b2e595b83d  Resources/Smart/lm.qpc
+e4170dbf036511c91e70f3b0f4840e82f43d02b7a11ea3402c299b2056a11c9b  Training/weights/qingpin-8m.safetensors
+74e2b56712383f8c7b961220f19a823e93b115ef26149ada6abd0b8387669f2b  Resources/Smart/lm.qpc
 88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289  Resources/Smart/vocab.json
-2fd040c01e35301a9f6bdefe716a7a2fe23697bc35d0d985aab0a1f21d1001fe  Resources/Smart/variants.qpv
-c39bc35c2c17a274d1a1374201a2cc56d3d302032fcb1012c06ebe9748e2f365  Resources/Smart/model.json
-7580321296601c5ac11eefa63fafef1d4b52a6aa08165f2a23ac25b1dba5f5b6  Resources/name-scores.json
+7309de2a3679c1b912aa9f44ec56817dfb7aecb166133ecd14c52bfce7c5f4f9  Resources/Smart/variants.qpv
+0b5ab80afa071004d25b73f014a83c5254880f0b1dfd5b1f0ee2c56280859f3f  Resources/Smart/model.json
+fa218c205243efc322fcd04a521bf70a5163985ff8ce20e155319ebf6dc9d01d  Resources/name-scores.json
 51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d  Resources/pairs.qpl
 796f797bb09e0853712727ad0d4946c9ebd11b5cd97a895ada761c57f7ff0c2f  Resources/short.qps
 ```

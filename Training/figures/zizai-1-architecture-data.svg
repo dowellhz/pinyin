@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="560" viewBox="0 0 1080 560" role="img">
+<title>Zizai-1 (QPCAUS10) 模型结构与 104.6 亿训练数据体系</title>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#475569"/>
+</marker>
+<marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0f766e"/>
+</marker>
+</defs>
+<rect x="0.0" y="0.0" width="1080.0" height="560.0" rx="0" fill="#ffffff" />
+<text x="36.0" y="42.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="24" font-weight="700" fill="#0f172a" text-anchor="start" >Zizai-1 (QPCAUS10) 架构原理与 104.6 亿数据体系</text>
+<text x="36.0" y="68.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="14" font-weight="400" fill="#475569" text-anchor="start" >左：8.08 MB Full-INT8 离线语言模型与稀疏候选树打分路径  ·  右：零重复预训练语料配比与后训练样本体系</text>
+<rect x="32.0" y="88.0" width="504.0" height="444.0" rx="12" fill="#f8fafc" stroke="#dbe3ec" stroke-width="1.2" />
+<text x="52.0" y="118.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="16" font-weight="700" fill="#0f172a" text-anchor="start" >(a) Zizai-1 网络结构（7,914,574 参数 · 8,080,736 B）</text>
+<rect x="56.0" y="136.0" width="328.0" height="56.0" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.3" />
+<text x="220.0" y="159.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="13.5" font-weight="650" fill="#0c4a6e" text-anchor="middle" >输入/输出绑定字表 Embedding (12,288 × 256)</text>
+<text x="220.0" y="179.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12" font-weight="400" fill="#0369a1" text-anchor="middle" >4 控制符 + 12,284 汉字 · INT8 占 3.20 MB (39.9%)</text>
+<path d="M220 192 L220 212" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="56.0" y="216.0" width="328.0" height="154.0" rx="10" fill="#ffffff" stroke="#334155" stroke-width="1.5" />
+<text x="220.0" y="240.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle" >8 层 ModernLMv2 主干 (4.76M 非词表参数)</text>
+<rect x="72.0" y="252.0" width="296.0" height="48.0" rx="6" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1" />
+<text x="220.0" y="272.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="600" fill="#1e293b" text-anchor="middle" >GQA 8/2 注意力 (hd=32) + QK-RMSNorm + RoPE</text>
+<text x="220.0" y="290.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="400" fill="#475569" text-anchor="middle" >KV 缓存仅 2,048 B/字 · head_gate (64) 逐头动态门控</text>
+<rect x="72.0" y="308.0" width="296.0" height="48.0" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1" />
+<text x="220.0" y="328.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="600" fill="#78350f" text-anchor="middle" >加宽 SwiGLU 前馈层 (d=256 → ff=560 → 256)</text>
+<text x="220.0" y="346.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="400" fill="#92400e" text-anchor="middle" >GQA 省下的 KV 参数回填 FFN (+30% 搭配记忆容量)</text>
+<rect x="398.0" y="216.0" width="114.0" height="72.0" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.2" />
+<text x="455.0" y="239.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="650" fill="#065f46" text-anchor="middle" >首层 V 残差</text>
+<text x="455.0" y="257.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="600" fill="#047857" text-anchor="middle" >v0_logit (14)</text>
+<text x="455.0" y="274.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11" font-weight="400" fill="#065f46" text-anchor="middle" >保住精确字形</text>
+<path d="M384 252 L398 252" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="3 2"/>
+<rect x="398.0" y="298.0" width="114.0" height="72.0" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.2" />
+<text x="455.0" y="321.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="650" fill="#065f46" text-anchor="middle" >正字法跳连</text>
+<text x="455.0" y="339.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="600" fill="#047857" text-anchor="middle" >emb_skip (256)</text>
+<text x="455.0" y="356.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11" font-weight="400" fill="#065f46" text-anchor="middle" >直连输出残差</text>
+<path d="M384 164 L524 164 L524 334 L514 334" fill="none" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow-teal)"/>
+<path d="M455 370 L455 383 L170 383 L170 394" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="4 3"/>
+<path d="M168 370 L168 394" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M332 370 L332 394" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<rect x="56.0" y="396.0" width="226.0" height="76.0" rx="8" fill="#dcfce7" stroke="#16a34a" stroke-width="1.4" />
+<text x="169.0" y="418.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#14532d" text-anchor="middle" >运行时：自归一化稀疏候选树打分</text>
+<text x="169.0" y="437.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="400" fill="#166534" text-anchor="middle" >log Z ≈ 12.0 免算全词表 Softmax</text>
+<text x="169.0" y="455.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="400" fill="#166534" text-anchor="middle" >字分 + 0.30·&lt;eos&gt; 完整度 · P95 0.03ms</text>
+<rect x="294.0" y="396.0" width="218.0" height="76.0" rx="8" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5 3"/>
+<text x="403.0" y="418.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="650" fill="#334155" text-anchor="middle" >仅训练期：t+2 多词元瞻前头</text>
+<text x="403.0" y="437.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11" font-weight="400" fill="#475569" text-anchor="middle" >0.15 辅助权重迫使隐状态提前规划词尾</text>
+<text x="403.0" y="455.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#64748b" text-anchor="middle" >导出 lm.qpc 时彻底剥离 (零推理开销)</text>
+<text x="52.0" y="506.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12" font-weight="400" fill="#475569" text-anchor="start" >注：QPCAUS10 较前代仅新增 +334 个门控/跳连参数，Locked-INT8 校准后导出零精度漂移。</text>
+<rect x="552.0" y="88.0" width="496.0" height="444.0" rx="12" fill="#f8fafc" stroke="#dbe3ec" stroke-width="1.2" />
+<text x="572.0" y="118.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="16" font-weight="700" fill="#0f172a" text-anchor="start" >(b) 104.6 亿零重复预训练语料与多阶段数据配比</text>
+<text x="572.0" y="148.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.8" font-weight="650" fill="#1e293b" text-anchor="start" >1. 预训练语料领域配比（469 分片 · 64-bit 全局去重 · 评测集严格零交集）</text>
+<rect x="572.0" y="160.0" width="203.7" height="34.0" rx="4" fill="#1d4ed8" />
+<text x="673.9" y="181.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="650" fill="#ffffff" text-anchor="middle" >45% 书面与百科</text>
+<rect x="777.2" y="160.0" width="158.1" height="34.0" rx="4" fill="#0d9488" />
+<text x="856.2" y="181.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="650" fill="#ffffff" text-anchor="middle" >35% 高质网页</text>
+<rect x="936.8" y="160.0" width="66.9" height="34.0" rx="4" fill="#d97706" />
+<text x="970.3" y="181.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="650" fill="#ffffff" text-anchor="middle" >15% 对话</text>
+<rect x="1005.2" y="160.0" width="21.3" height="34.0" rx="4" fill="#64748b" />
+<text x="1015.9" y="181.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="650" fill="#ffffff" text-anchor="middle" >5%</text>
+<text x="572.0" y="214.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.8" font-weight="400" fill="#334155" text-anchor="start" >• 45% FinePDFs-Edu + 中文维基：锚定「的/地/得、在/再、权利/权力」规范正字法</text>
+<text x="572.0" y="234.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.8" font-weight="400" fill="#334155" text-anchor="start" >• 35% FineWeb2-HQ：现代实体与长句 · 15% LCCC：自然口语 · 5% 词典完整词条</text>
+<text x="572.0" y="268.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.8" font-weight="650" fill="#1e293b" text-anchor="start" >2. 预训练序列形态配比（根治随机硬拼导致的 &lt;eos&gt; 句末分失真）</text>
+<rect x="572.0" y="280.0" width="372.4" height="34.0" rx="4" fill="#0284c7" />
+<text x="758.2" y="301.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="650" fill="#ffffff" text-anchor="middle" >82% 独立完整分句 [BOS, 分句, EOS]</text>
+<rect x="945.9" y="280.0" width="57.8" height="34.0" rx="4" fill="#7c3aed" />
+<text x="974.8" y="301.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="650" fill="#ffffff" text-anchor="middle" >13% 跨标点</text>
+<rect x="1005.2" y="280.0" width="21.3" height="34.0" rx="4" fill="#475569" />
+<text x="1015.8" y="301.5" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="650" fill="#ffffff" text-anchor="middle" >5%</text>
+<text x="572.0" y="333.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.8" font-weight="400" fill="#334155" text-anchor="start" >• 13% 同文档相邻分句 [BOS, 前句, &lt;sep=1&gt;, 后句, EOS]：屏蔽 &lt;sep&gt; 损失，保留跨逗号语义</text>
+<text x="572.0" y="353.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.8" font-weight="400" fill="#334155" text-anchor="start" >• 5% 独立词典词条 [BOS, 词条, EOS]：从第 1 步锚定双字/多字成词边界概率</text>
+<text x="572.0" y="386.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.8" font-weight="650" fill="#1e293b" text-anchor="start" >3. 跨尺度蒸馏、量化校准与解码器协同重训数据池</text>
+<rect x="572.0" y="398.0" width="146.0" height="86.0" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.1" />
+<text x="645.0" y="421.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.2" font-weight="700" fill="#1e3a8a" text-anchor="middle" >1,500 万组候选树</text>
+<text x="645.0" y="443.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="10.8" font-weight="400" fill="#334155" text-anchor="middle" >p01..p19 真实同音竞争项</text>
+<text x="645.0" y="463.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="10.8" font-weight="600" fill="#1e3a8a" text-anchor="middle" >35M+48M 双教师软分布蒸馏</text>
+<rect x="726.0" y="398.0" width="146.0" height="86.0" rx="8" fill="#fef2f2" stroke="#ef4444" stroke-width="1.1" />
+<text x="799.0" y="421.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.2" font-weight="700" fill="#7f1d1d" text-anchor="middle" >无上文后半句对</text>
+<text x="799.0" y="443.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="10.8" font-weight="400" fill="#334155" text-anchor="middle" >教师看全句 / 学生看 &lt;bos&gt;</text>
+<text x="799.0" y="463.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="10.8" font-weight="600" fill="#7f1d1d" text-anchor="middle" >后半句单打盲测 +83 / +59 题</text>
+<rect x="880.0" y="398.0" width="146.0" height="86.0" rx="8" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.1" />
+<text x="953.0" y="421.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="12.2" font-weight="700" fill="#14532d" text-anchor="middle" >65,457 变体特征组</text>
+<text x="953.0" y="443.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="10.8" font-weight="400" fill="#334155" text-anchor="middle" >38 维零泄漏错拼/简混拼</text>
+<text x="953.0" y="463.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="10.8" font-weight="600" fill="#14532d" text-anchor="middle" >联动重训 VariantMLP 权重</text>
+<text x="572.0" y="506.0" font-family="Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="11.8" font-weight="400" fill="#475569" text-anchor="start" >合规边界：全部上游语料遵循 MIT / ODC-By 1.0 / CC BY-SA 4.0 许可，开发与盲测集 100% 物理隔离。</text>
+</svg>

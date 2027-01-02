@@ -25,13 +25,13 @@ DEFAULT = Path(__file__).resolve().parents[1] / "Resources/Smart"
 INT8 = "int8-weights-fp16-matmul"
 INT8_V2 = "int8-v2-weights-fp16-matmul"
 MIX4 = "int8-emb-int4-block64-fp16-matmul"
-GRAPH_8M = "dedab22c6469ad631819a8143fd6a2f3c20f7b78d0b61cf43af135b2e595b83d"
-NAMES_8M = "7580321296601c5ac11eefa63fafef1d4b52a6aa08165f2a23ac25b1dba5f5b6"
+GRAPH_8M = "74e2b56712383f8c7b961220f19a823e93b115ef26149ada6abd0b8387669f2b"
+NAMES_8M = "fa218c205243efc322fcd04a521bf70a5163985ff8ce20e155319ebf6dc9d01d"
 VOCAB_8M = "88af375c73616693524e5c7144dda493c1aff157c1e1feeef5ccc49830085289"
 PAIRS_8M = "51319f77bd3dba6455c4972f62bb66bb904aec23a37e0dff45ed2fd4c5d4ee5d"
 STROKES = "5566aec52777f75a269f97d6a4b050a9c0055f1cd6eec6d587d75381894463d3"
 SHORT_WORDS = "796f797bb09e0853712727ad0d4946c9ebd11b5cd97a895ada761c57f7ff0c2f"
-VARIANTS = "2fd040c01e35301a9f6bdefe716a7a2fe23697bc35d0d985aab0a1f21d1001fe"
+VARIANTS = "7309de2a3679c1b912aa9f44ec56817dfb7aecb166133ecd14c52bfce7c5f4f9"
 
 
 def fetch(relative, url, digest, offline=False):

@@ -1,6 +1,6 @@
-字在 8M 中文候选排序模型
+字在 8M 中文候选排序模型（Zizai-1）
 
-字在输入法从随机权重训练字级因果模型。公开的 FP32 参数与 macOS INT8 推理模型来自同一训练结果。
+字在输入法从随机权重训练字级因果模型（Zizai-1）。公开的 FP32 参数与 macOS / iOS INT8 推理模型来自同一训练结果。
 词表由字在公开词库和训练文本中的单字生成。模型的训练方法和评测范围见 Training/MODEL.md。
 https://github.com/dowellhz/pinyin
 
@@ -9,10 +9,16 @@ https://github.com/dowellhz/pinyin
 https://github.com/thu-coai/CDial-GPT
 https://huggingface.co/datasets/silver/lccc
 
-网页语料使用 Hugging Face FineWeb-2 的 cmn_Hani 训练切片。
+网页与文档语料使用 Hugging Face FineWeb-2（cmn_Hani）、EPFL-dlab FineWeb2-HQ（cmn_Hani）与 Hugging Face FinePDFs-Edu（cmn_Hani）的清洗去重切片。
 https://huggingface.co/datasets/HuggingFaceFW/fineweb-2
-Contains information from FineWeb-2, which is made available under the ODC Attribution License 1.0.
+https://huggingface.co/datasets/epfml/FineWeb2-HQ
+https://huggingface.co/datasets/HuggingFaceFW/finepdfs-edu
+Contains information from FineWeb-2, FineWeb2-HQ, and FinePDFs-Edu, which are made available under the ODC Attribution License 1.0.
 https://opendatacommons.org/licenses/by/1-0/
+
+百科语料使用 Wikimedia 中文维基百科（zhwiki）的清洗去重切片，遵循 CC BY-SA 4.0 许可。
+https://huggingface.co/datasets/wikimedia/wikipedia
+https://creativecommons.org/licenses/by-sa/4.0/
 
 候选由字在公开词库生成。词库来源、修改说明和许可见 Data/NOTICE.md、Data/THUOCL-LICENSE、Data/jieba-LICENSE、Data/pypinyin-LICENSE 和 Data/phrase-pinyin-data-LICENSE。
 上游数据各自适用的许可见以上链接。仓库不分发原始语料、个人输入记录或第三方模型权重。
