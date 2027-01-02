@@ -5,9 +5,11 @@
 
 @implementation LearnedWords {
     sqlite3 *_db;
-    sqlite3_stmt *_read, *_write, *_associate, *_predict, *_frequent, *_prefStmts[4];
+    sqlite3_stmt *_read, *_write, *_associate, *_predict, *_frequent, *_phrasesTop, *_phraseOne, *_prefStmts[5];
     NSMutableSet<NSString *> *_knownCodes;
     NSMutableSet<NSString *> *_batchCodes;
+    NSMutableSet<NSString *> *_batchPhraseCodes;
+    NSMutableDictionary<NSString *, NSArray *> *_phraseMap;
     NSDictionary<NSString *, NSArray *> *_cachedPhrases;
     BOOL _phrasesCacheValid;
     NSUInteger _transactions;
@@ -73,17 +75,54 @@
         "SELECT word FROM words WHERE length(word)>1 GROUP BY word "
         "HAVING SUM(uses)>1 ORDER BY SUM(uses) DESC, MAX(rowid) DESC LIMIT 24",
         -1, &_frequent, NULL) != SQLITE_OK) return nil;
-    const char *prefSQL[4] = {
+    if (sqlite3_prepare_v2(_db,
+        "WITH cands AS ("
+        " SELECT w.code AS code, w.word AS word, w.uses AS uses, COALESCE(p.state, 0) AS pref, w.rowid AS stamp"
+        " FROM words w LEFT JOIN preferences p ON w.code = p.code AND w.word = p.word"
+        " WHERE length(w.code) BETWEEN 2 AND 63 AND w.code NOT GLOB '*[^a-z]*'"
+        "   AND length(w.word) BETWEEN 2 AND 6"
+        "   AND ((w.uses >= 2 AND COALESCE(p.state, 0) >= 0) OR COALESCE(p.state, 0) = 1)"
+        " UNION ALL"
+        " SELECT p.code AS code, p.word AS word, 4 AS uses, p.state AS pref, p.rowid AS stamp"
+        " FROM preferences p"
+        " WHERE length(p.code) BETWEEN 2 AND 63 AND p.code NOT GLOB '*[^a-z]*'"
+        "   AND length(p.word) BETWEEN 2 AND 6 AND p.state = 1"
+        "   AND NOT EXISTS (SELECT 1 FROM words w WHERE w.code = p.code AND w.word = p.word)"
+        "), best AS ("
+        " SELECT code, word, uses, pref, stamp,"
+        "        ROW_NUMBER() OVER (PARTITION BY code ORDER BY pref DESC, uses DESC, stamp DESC) AS rn"
+        " FROM cands"
+        ") SELECT code, word, uses, pref FROM best"
+        " WHERE rn = 1 ORDER BY pref DESC, uses DESC, stamp DESC LIMIT 256",
+        -1, &_phrasesTop, NULL) != SQLITE_OK) return nil;
+    if (sqlite3_prepare_v2(_db,
+        "WITH cands AS ("
+        " SELECT w.word AS word, w.uses AS uses, COALESCE(p.state, 0) AS pref, w.rowid AS stamp"
+        " FROM words w LEFT JOIN preferences p ON w.code = p.code AND w.word = p.word"
+        " WHERE w.code = ?1 AND length(w.word) BETWEEN 2 AND 6"
+        "   AND ((w.uses >= 2 AND COALESCE(p.state, 0) >= 0) OR COALESCE(p.state, 0) = 1)"
+        " UNION ALL"
+        " SELECT p.word AS word, 4 AS uses, p.state AS pref, p.rowid AS stamp"
+        " FROM preferences p"
+        " WHERE p.code = ?1 AND length(p.word) BETWEEN 2 AND 6 AND p.state = 1"
+        "   AND NOT EXISTS (SELECT 1 FROM words w WHERE w.code = p.code AND w.word = p.word)"
+        ") SELECT word, uses, pref FROM cands"
+        " ORDER BY pref DESC, uses DESC, stamp DESC LIMIT 1",
+        -1, &_phraseOne, NULL) != SQLITE_OK) return nil;
+    const char *prefSQL[5] = {
         "DELETE FROM preferences WHERE code=?1 AND (word=?2 OR (?3=1 AND state=1))",
         "INSERT INTO preferences SELECT ?1,?2,?3 WHERE ?3 IN (-1,1)",
         "DELETE FROM words WHERE ?3=2 AND code=?1 AND word=?2",
-        "DELETE FROM links WHERE ?3=2 AND code=?1 AND word=?2"
+        "DELETE FROM links WHERE ?3=2 AND code=?1 AND word=?2",
+        "DELETE FROM links WHERE ?3=2 AND prev=?2"
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         if (sqlite3_prepare_v2(_db, prefSQL[i], -1, &_prefStmts[i], NULL) != SQLITE_OK) return nil;
     }
     _knownCodes = [NSMutableSet set];
     _batchCodes = [NSMutableSet set];
+    _batchPhraseCodes = [NSMutableSet set];
+    _phraseMap = [NSMutableDictionary dictionary];
     [self reloadKnownCodes];
     return self;
 }
@@ -106,7 +145,9 @@
     sqlite3_finalize(_associate);
     sqlite3_finalize(_predict);
     sqlite3_finalize(_frequent);
-    for (int i = 0; i < 4; ++i) sqlite3_finalize(_prefStmts[i]);
+    sqlite3_finalize(_phrasesTop);
+    sqlite3_finalize(_phraseOne);
+    for (int i = 0; i < 5; ++i) sqlite3_finalize(_prefStmts[i]);
     if (_db) sqlite3_close(_db);
 }
 
@@ -114,6 +155,7 @@
     if (_paused != value) {
         ++_generation;
         ++_epoch;
+        [_phraseMap removeAllObjects];
         _cachedPhrases = nil;
         _phrasesCacheValid = NO;
     }
@@ -145,6 +187,58 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
     sqlite3_bind_text(stmt,index,text.UTF8String ?: "",-1,SQLITE_TRANSIENT);
 }
 
+static BOOL pureLowercasePinyinCode(NSString *code) {
+    if (code.length < 2 || code.length > MaxInput) return NO;
+    for (NSUInteger i = 0; i < code.length; ++i) {
+        unichar c = [code characterAtIndex:i];
+        if (c < 'a' || c > 'z') return NO;
+    }
+    return YES;
+}
+
+static inline int phraseEntryCost(int uses, int pref) {
+    return (pref == WordPin) ? 140 : MAX(200, 440 - MIN(uses, 10) * 24);
+}
+
+- (void)applyIncrementalPhraseUpdates:(NSSet<NSString *> *)codes {
+    if (!_phrasesCacheValid) return;
+    if (!codes.count) return;
+    BOOL mutated = NO;
+    for (NSString *code in codes) {
+        bindText(_phraseOne, 1, code);
+        NSArray *updated = nil;
+        if (sqlite3_step(_phraseOne) == SQLITE_ROW) {
+            const unsigned char *wRaw = sqlite3_column_text(_phraseOne, 0);
+            if (wRaw) {
+                NSString *word = [NSString stringWithUTF8String:(const char *)wRaw];
+                if (shortWord(word) && word.length >= 2) {
+                    int uses = sqlite3_column_int(_phraseOne, 1);
+                    int pref = sqlite3_column_int(_phraseOne, 2);
+                    updated = @[word, @(phraseEntryCost(uses, pref))];
+                }
+            }
+        }
+        sqlite3_reset(_phraseOne);
+        if (updated) {
+            if (!_phraseMap[code] && _phraseMap.count >= 256) {
+                // Evicting the 256th entry requires a full priority order check.
+                _phrasesCacheValid = NO;
+                return;
+            }
+            if (![_phraseMap[code] isEqualToArray:updated]) {
+                _phraseMap[code] = updated;
+                mutated = YES;
+            }
+        } else if (_phraseMap[code]) {
+            [_phraseMap removeObjectForKey:code];
+            mutated = YES;
+        }
+    }
+    if (mutated) {
+        _cachedPhrases = _phraseMap.count ? [_phraseMap copy] : nil;
+    }
+}
+
 - (BOOL)performBatch:(void (^)(void))block {
     if (!block || _paused) return NO;
     if (_batchDepth > 0) {
@@ -158,17 +252,24 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
     _batchFailed = NO;
     _batchPruned = NO;
     [_batchCodes removeAllObjects];
+    [_batchPhraseCodes removeAllObjects];
     block();
     _batchDepth = 0;
     if (_batchFailed || sqlite3_exec(_db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
         sqlite3_exec(_db, "ROLLBACK", NULL, NULL, NULL);
         [_batchCodes removeAllObjects];
+        [_batchPhraseCodes removeAllObjects];
         return NO;
     }
-    if (_batchPruned) [self reloadKnownCodes];
-    else [_knownCodes unionSet:_batchCodes];
+    if (_batchPruned) {
+        [self reloadKnownCodes];
+        _phrasesCacheValid = NO;
+    } else {
+        [_knownCodes unionSet:_batchCodes];
+        [self applyIncrementalPhraseUpdates:_batchPhraseCodes];
+    }
     [_batchCodes removeAllObjects];
-    _phrasesCacheValid = NO;
+    [_batchPhraseCodes removeAllObjects];
     return YES;
 }
 
@@ -216,7 +317,11 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
         if (!ok) { _batchFailed = YES; return; }
         if (prunedWords) _batchPruned = YES;
         for (NSString *code in entries) {
-            if (valid(code, entries[code])) [_batchCodes addObject:code];
+            NSString *word = entries[code];
+            if (valid(code, word)) {
+                [_batchCodes addObject:code];
+                if (word.length >= 2 && pureLowercasePinyinCode(code)) [_batchPhraseCodes addObject:code];
+            }
         }
         return;
     }
@@ -226,12 +331,21 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
     }
     if (prunedWords) {
         [self reloadKnownCodes];
+        _phrasesCacheValid = NO;
     } else {
+        NSMutableSet<NSString *> *touchedPhrases = nil;
         for (NSString *code in entries) {
-            if (valid(code, entries[code])) [_knownCodes addObject:code];
+            NSString *word = entries[code];
+            if (valid(code, word)) {
+                [_knownCodes addObject:code];
+                if (_phrasesCacheValid && word.length >= 2 && pureLowercasePinyinCode(code)) {
+                    if (!touchedPhrases) touchedPhrases = [NSMutableSet setWithCapacity:entries.count];
+                    [touchedPhrases addObject:code];
+                }
+            }
         }
+        if (touchedPhrases) [self applyIncrementalPhraseUpdates:touchedPhrases];
     }
-    _phrasesCacheValid = NO;
 }
 
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items input:(NSString *)input {
@@ -325,48 +439,24 @@ static void bindText(sqlite3_stmt *stmt,int index,NSString *text) {
     return list;
 }
 
-static BOOL pureLowercasePinyinCode(NSString *code) {
-    if (code.length < 2 || code.length > MaxInput) return NO;
-    for (NSUInteger i = 0; i < code.length; ++i) {
-        unichar c = [code characterAtIndex:i];
-        if (c < 'a' || c > 'z') return NO;
-    }
-    return YES;
-}
-
 - (NSDictionary<NSString *, NSArray *> *)activePhraseEntries {
-    if (_paused || !_db || !_knownCodes.count) return nil;
+    if (_paused || !_db || !_knownCodes.count || !_phrasesTop) return nil;
     if (_phrasesCacheValid) return _cachedPhrases;
-    sqlite3_stmt *q = NULL;
-    const char *sql =
-        "WITH cands AS ("
-        " SELECT w.code AS code, w.word AS word, w.uses AS uses, COALESCE(p.state, 0) AS pref, w.rowid AS stamp"
-        " FROM words w LEFT JOIN preferences p ON w.code = p.code AND w.word = p.word"
-        " WHERE (w.uses >= 2 AND COALESCE(p.state, 0) >= 0) OR COALESCE(p.state, 0) = 1"
-        " UNION ALL"
-        " SELECT p.code AS code, p.word AS word, 4 AS uses, p.state AS pref, p.rowid AS stamp"
-        " FROM preferences p WHERE p.state = 1 AND NOT EXISTS ("
-        "   SELECT 1 FROM words w WHERE w.code = p.code AND w.word = p.word)"
-        ") SELECT code, word, uses, pref FROM cands"
-        " WHERE length(word) BETWEEN 2 AND 6"
-        " ORDER BY pref DESC, uses DESC, stamp DESC LIMIT 256";
-    if (sqlite3_prepare_v2(_db, sql, -1, &q, NULL) != SQLITE_OK) return nil;
-    NSMutableDictionary<NSString *, NSArray *> *map = [NSMutableDictionary dictionary];
-    while (sqlite3_step(q) == SQLITE_ROW) {
-        const unsigned char *cRaw = sqlite3_column_text(q, 0);
-        const unsigned char *wRaw = sqlite3_column_text(q, 1);
+    [_phraseMap removeAllObjects];
+    while (sqlite3_step(_phrasesTop) == SQLITE_ROW) {
+        const unsigned char *cRaw = sqlite3_column_text(_phrasesTop, 0);
+        const unsigned char *wRaw = sqlite3_column_text(_phrasesTop, 1);
         if (!cRaw || !wRaw) continue;
         NSString *code = [NSString stringWithUTF8String:(const char *)cRaw];
         NSString *word = [NSString stringWithUTF8String:(const char *)wRaw];
         if (!pureLowercasePinyinCode(code) || !shortWord(word) || word.length < 2) continue;
-        if (map[code]) continue; // Keep highest-priority word for each code
-        int uses = sqlite3_column_int(q, 2);
-        int pref = sqlite3_column_int(q, 3);
-        int cost = (pref == WordPin) ? 140 : MAX(200, 440 - MIN(uses, 10) * 24);
-        map[code] = @[word, @(cost)];
+        if (_phraseMap[code]) continue;
+        int uses = sqlite3_column_int(_phrasesTop, 2);
+        int pref = sqlite3_column_int(_phrasesTop, 3);
+        _phraseMap[code] = @[word, @(phraseEntryCost(uses, pref))];
     }
-    sqlite3_finalize(q);
-    _cachedPhrases = map.count ? [map copy] : nil;
+    sqlite3_reset(_phrasesTop);
+    _cachedPhrases = _phraseMap.count ? [_phraseMap copy] : nil;
     _phrasesCacheValid = YES;
     return _cachedPhrases;
 }
@@ -388,7 +478,7 @@ static BOOL pureLowercasePinyinCode(NSString *code) {
     if (_paused || !valid(code,word) || action<WordLower || action>WordForget) return NO;
     if (sqlite3_exec(_db,"BEGIN IMMEDIATE",NULL,NULL,NULL)!=SQLITE_OK) return NO;
     BOOL ok=YES;
-    for (int i=0; i<4 && ok; ++i) {
+    for (int i=0; i<5 && ok; ++i) {
         sqlite3_stmt *q=_prefStmts[i];
         bindText(q,1,code);
         bindText(q,2,word);
@@ -399,7 +489,11 @@ static BOOL pureLowercasePinyinCode(NSString *code) {
     if (ok && sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK) {
         if (action == WordPin || action == WordLower) [_knownCodes addObject:code];
         else [self reloadKnownCodes];
-        _phrasesCacheValid = NO;
+        if (_phrasesCacheValid && pureLowercasePinyinCode(code) && _phraseMap.count < 256) {
+            [self applyIncrementalPhraseUpdates:[NSSet setWithObject:code]];
+        } else {
+            _phrasesCacheValid = NO;
+        }
         ++_generation;
         return YES;
     }
@@ -436,6 +530,7 @@ static BOOL pureLowercasePinyinCode(NSString *code) {
         return NO;
     }
     [_knownCodes removeAllObjects];
+    [_phraseMap removeAllObjects];
     _cachedPhrases = nil;
     _phrasesCacheValid = YES;
     sqlite3_wal_checkpoint_v2(_db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);

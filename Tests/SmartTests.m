@@ -667,6 +667,83 @@ int main(int argc, char **argv) {
         type(s,doc,@"wojiaolinshan");
         assert(![s.items.firstObject.text isEqual:@"我叫琳珊"]);
         [s clear];
+
+        // 1.1.0 Code Review P1 regression: first-keystroke latency after learning writes at 0 / 500 / 3,900 entries
+        // must stay well under the 2.0 ms budget while newly learned phrases remain immediately active in sentence ranking.
+        {
+            static NSString *const kSylPool[20] = {
+                @"ba", @"bo", @"da", @"de", @"fa", @"fu", @"ga", @"ge", @"ha", @"he",
+                @"ji", @"ju", @"ka", @"ke", @"la", @"le", @"ma", @"mi", @"na", @"ni"
+            };
+            int counts[3] = {0, 500, 3900};
+            for (int ci = 0; ci < 3; ++ci) {
+                const int targetN = counts[ci];
+                LearnedWords *benchStore = [[LearnedWords alloc] initWithPath:@":memory:"];
+                [benchStore performBatch:^{
+                    for (int idx = 0; idx < targetN; ++idx) {
+                        NSString *s0 = kSylPool[idx % 20];
+                        NSString *s1 = kSylPool[(idx / 20) % 20];
+                        NSString *s2 = kSylPool[(idx / 400) % 20];
+                        NSString *code = [NSString stringWithFormat:@"%@%@%@", s0, s1, s2];
+                        unichar wch[2] = {(unichar)(0x4e10 + (idx % 1800)), (unichar)(0x5600 + ((idx / 7) % 1800))};
+                        NSString *w = [NSString stringWithCharacters:wch length:2];
+                        [benchStore record:@{code: w}];
+                        [benchStore record:@{code: w}];
+                    }
+                }];
+                (void)[benchStore activePhraseEntries]; // Pre-warm snapshot as in review benchmark
+                s.learning = benchStore;
+                double samples[101];
+                for (int trial = 0; trial < 101; ++trial) {
+                    NSString *mutCode = [NSString stringWithFormat:@"ceshi%c%c", 'a' + (trial / 26), 'a' + (trial % 26)];
+                    [benchStore record:@{mutCode: @"测试"}];
+                    double t0 = NSProcessInfo.processInfo.systemUptime;
+                    assert([s key:0 characters:@"a" flags:0]);
+                    samples[trial] = (NSProcessInfo.processInfo.systemUptime - t0) * 1000.0;
+                    [s clear];
+                }
+                for (int a = 0; a < 101; ++a) {
+                    for (int b = a + 1; b < 101; ++b) {
+                        if (samples[b] < samples[a]) { double tmp = samples[a]; samples[a] = samples[b]; samples[b] = tmp; }
+                    }
+                }
+                double medMs = samples[50], p95Ms = samples[95];
+                assert(medMs < 2.0);
+                printf("First-key after record (%4d entries): median %.3f ms, p95 %.3f ms\n", targetN, medMs, p95Ms);
+                if (targetN == 3900) {
+                    for (int r = 0; r < 2; ++r) [benchStore record:@{@"linshan": @"琳珊"}];
+                    doc.cursor = 0;
+                    type(s, doc, @"wojiaolinshan");
+                    assert([s.items.firstObject.text isEqual:@"我叫琳珊"]);
+                    [s clear];
+                }
+            }
+            s.learning = [[LearnedWords alloc] initWithPath:@":memory:"];
+        }
+
+        // Shared SmartRanker memory-warning cooldown across enable/warmUp cycles:
+        {
+            [smart enterMemoryCooldown:15.0];
+            assert(smart.inMemoryCooldown && !smart.ready);
+            [smart warmUp];
+            smart.enabled = NO;
+            smart.enabled = YES;
+            [smart warmUp];
+            assert(smart.inMemoryCooldown && !smart.ready);
+            NSArray *coolSent = [e lookup:@"bingdufashenglebianyi"];
+            assert([smart rank:coolSent input:@"bingdufashenglebianyi" context:@""] == coolSent);
+            [smart enterMemoryCooldown:0];
+            [smart enterMemoryCooldown:0.03];
+            assert(smart.inMemoryCooldown);
+            [NSThread sleepForTimeInterval:0.05];
+            assert(!smart.inMemoryCooldown);
+            smart.enabled = NO;
+            assert([smart rank:coolSent input:@"bingdufashenglebianyi" context:@""] == coolSent);
+            assert(!smart.ready);
+            load(smart);
+            assert(smart.ready);
+        }
+
         assert(!s.context.length);
         [s recordCommit:@"中文" at:NSNotFound];
         assert(!s.context.length);

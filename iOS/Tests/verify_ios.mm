@@ -4015,6 +4015,90 @@ static int runVerifyIOSMain(int argc, char *argv[]) {
             printf("21. Foldable phone folded cover (466x678), unfolded split-crease 26-key (951x669) & one-hand docked T9 verified OK\n");
         }
 
+        // TEST 22: 1.1.0 Code Review regressions:
+        // (a) 260 T9 learned entries must never crowd out 26-key full-pinyin phrases in activePhraseEntries;
+        // (b) Rebuilding KeyboardViewController in the same process within 15s of didReceiveMemoryWarning
+        //     must NOT bypass the shared SmartRanker cooldown, while base lexicon input keeps working.
+        {
+            LearnedWords *sharedLearn = [QPSharedConfig openLearnedStore];
+            assert([sharedLearn erase]);
+            for (int i = 0; i < 2; ++i) [sharedLearn record:@{@"xinghai": @"星海"}];
+            for (int i = 0; i < 260; ++i) {
+                NSString *t9Code = [NSString stringWithFormat:@"9464%d%d%d", 2 + (i / 64) % 8, 2 + (i / 8) % 8, 2 + (i % 8)];
+                for (int u = 0; u < 3; ++u) [sharedLearn record:@{t9Code: @"星河"}];
+            }
+            sharedLearn.paused = YES;
+            sharedLearn.paused = NO;
+            NSDictionary<NSString *, NSArray *> *activeMap = [sharedLearn activePhraseEntries];
+            assert([activeMap[@"xinghai"][0] isEqual:@"星海"]);
+            assert([[sharedLearn rank:@[] input:@"9464222"].firstObject.text isEqual:@"星河"]);
+            assert([sharedLearn erase]);
+
+            SmartRanker *sharedRanker = warmSession.ranker;
+            assert(sharedRanker != nil);
+            QPSharedConfig.smartRankingEnabled = YES;
+            QPSharedConfig.keyboardLayoutMode = QPKeyboardLayout26Key;
+            [sharedRanker enterMemoryCooldown:0];
+            sharedRanker.enabled = YES;
+            [sharedRanker warmUp];
+            for (int i = 0; i < 60 && !sharedRanker.ready; ++i) pumpRunLoop(0.05);
+            assert(sharedRanker.ready && !sharedRanker.inMemoryCooldown);
+
+            // Trigger memory warning on first controller, then tear down and create a second controller in-process.
+            [vc didReceiveMemoryWarning];
+            pumpRunLoop(0.05);
+            assert(!sharedRanker.ready && sharedRanker.inMemoryCooldown);
+            [vc viewWillDisappear:NO];
+            [vc.view removeFromSuperview];
+
+            TestableKeyboardVC *vc2 = [TestableKeyboardVC new];
+            MockDocumentProxy *proxy2 = [MockDocumentProxy new];
+            vc2.mockProxy = proxy2;
+            vc2.mockNeedsGlobe = NO;
+            vc2.view.frame = hostWindow.bounds;
+            if (vc2.inputView) vc2.inputView.frame = hostWindow.bounds;
+            [hostWindow addSubview:vc2.view];
+            [vc2 viewWillAppear:NO];
+            [vc2.view setNeedsLayout];
+            [vc2.view layoutIfNeeded];
+            [vc2 viewDidLayoutSubviews];
+            Session *vc2Session = [vc2 valueForKey:@"_session"];
+            assert(vc2Session.ranker == sharedRanker);
+            // Wait > 0.9s (past the 0.867s premature reload point reported in CODE_REVIEW_1_1_0.md).
+            pumpRunLoop(0.95);
+            assert(!sharedRanker.ready && sharedRanker.inMemoryCooldown);
+
+            UIView *c2 = vc2.inputView ?: vc2.view;
+            QPKeyGridView *grid2 = (QPKeyGridView *)findByClass(c2, QPKeyGridView.class);
+            assert(grid2 && !grid2.englishMode);
+            for (NSString *ch in @[@"n", @"i", @"h", @"a", @"o"]) {
+                tapGridKey(grid2, [NSString stringWithFormat:@"key_%@", ch]);
+            }
+            pumpRunLoop(0.04);
+            tapGridKey(grid2, @"key_space");
+            pumpRunLoop(0.04);
+            assert([proxy2.storage isEqualToString:@"你好"]);
+            assert(!sharedRanker.ready && sharedRanker.inMemoryCooldown);
+
+            // Verify user disabling smartRankingEnabled is respected after cooldown expires, then on-demand recovery works.
+            [sharedRanker enterMemoryCooldown:0];
+            [sharedRanker enterMemoryCooldown:0.05];
+            QPSharedConfig.smartRankingEnabled = NO;
+            [vc2 viewWillAppear:NO];
+            pumpRunLoop(0.08);
+            assert(!sharedRanker.inMemoryCooldown && !sharedRanker.enabled && !sharedRanker.ready);
+            QPSharedConfig.smartRankingEnabled = YES;
+            [vc2 viewWillAppear:NO];
+            tapGridKey(grid2, @"key_n");
+            tapGridKey(grid2, @"key_i");
+            for (int i = 0; i < 60 && !sharedRanker.ready; ++i) pumpRunLoop(0.05);
+            assert(sharedRanker.ready);
+            [vc2 viewWillDisappear:NO];
+            [vc2.view removeFromSuperview];
+            [sharedRanker shutdown];
+            printf("22. Process-wide 15s memory cooldown across controller rebuilds & T9/26-key phrase isolation verified OK\n");
+        }
+
         [vc didReceiveMemoryWarning];
         [ranker shutdown];
 #ifdef QINGPIN_TESTING

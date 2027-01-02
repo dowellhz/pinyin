@@ -78,7 +78,6 @@ typedef NS_ENUM(NSUInteger, QPProxyContinuityState) {
     BOOL _hardwareShiftTapArmed;
     BOOL _inHardwareKeyDispatch;
     BOOL _isDisappearing;
-    NSTimeInterval _memoryWarningCooldownUntil;
     UIView *_actionToast;
     UIControl *_candidateMenuOverlay;
     NSUInteger _managedCandidateIndex;
@@ -417,12 +416,9 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)didReceiveMemoryWarning {
     [super didReceiveMemoryWarning];
-    // Respect iOS Keyboard Extension memory ceiling: unload neural buffers and hold lexicon fallback for 15s
-    // so heavy host web pages under memory pressure do not thrash-reload the 8M model on every keystroke.
-    _memoryWarningCooldownUntil = NSProcessInfo.processInfo.systemUptime + 15.0;
-    if (gSharedRanker.enabled) {
-        gSharedRanker.enabled = NO;
-    }
+    // Respect iOS Keyboard Extension memory ceiling: unload neural buffers on the shared ranker
+    // and enforce a process-wide 15s cooldown across controller teardown/recreation cycles.
+    [gSharedRanker enterMemoryCooldown:15.0];
     [self collapseThemePicker];
     if (!_session.raw.length) {
         [self purgeTransientPrivacyState:YES];
@@ -468,9 +464,7 @@ static void onDarwinThemeNotification(CFNotificationCenterRef center,
 
 - (void)syncPreferences {
     gSharedEngine.disableCorrections = !QPSharedConfig.correctionsEnabled;
-    BOOL allowSmart = QPSharedConfig.smartRankingEnabled &&
-                      (NSProcessInfo.processInfo.systemUptime >= _memoryWarningCooldownUntil);
-    gSharedRanker.enabled = allowSmart;
+    gSharedRanker.enabled = QPSharedConfig.smartRankingEnabled;
     _session.predictionsEnabled = QPSharedConfig.predictionsEnabled;
     [self applyLayoutModePreference];
 }

@@ -16,10 +16,13 @@
 @interface SmartRanker : NSObject
 - (instancetype)initWithContents:(NSString *)contents;
 @property(nonatomic) BOOL enabled;
+@property(nonatomic, readonly) BOOL inMemoryCooldown;
 @property(nonatomic, readonly) NSUInteger generation;
 @property(atomic, readonly) BOOL ready;
 @property(atomic, readonly) BOOL supportsVariants;
 - (void)warmUp;
+// Unload neural weights immediately and suppress reloading until `seconds` elapse.
+- (void)enterMemoryCooldown:(NSTimeInterval)seconds;
 // Only at process exit. Wait for outstanding work and model destruction.
 - (void)shutdown;
 - (NSArray<Candidate *> *)rank:(NSArray<Candidate *> *)items

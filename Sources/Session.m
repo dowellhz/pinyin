@@ -973,7 +973,8 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
 #if TARGET_OS_OSX
     if (_doubleParts) learningKey = lookupKey;
 #endif
-    if (raw.length && _ranker.enabled) {
+    BOOL rankerInCooldown = [_ranker respondsToSelector:@selector(inMemoryCooldown)] && _ranker.inMemoryCooldown;
+    if (raw.length && _ranker.enabled && !rankerInCooldown) {
         NSString *context=self.context; // Only committed pure-Chinese history; expires on idle.
         // Uncommitted partial-pick prefixes participate in ranking the remainder of this
         // composition, without mutating committed session context before final insertText:.
@@ -995,9 +996,9 @@ static NSArray<Candidate *> *reconcileT9LearnedCandidates(Engine *engine,
         _rankState.disableCorrections=_engine.disableCorrections;
         if ([_rankState respondsToSelector:@selector(setLearnedPhrases:)]) {
 #if TARGET_OS_IOS
-            BOOL passLearned = (_learning && !_learning.paused && !_t9Mode);
+            BOOL passLearned = (_learning && !_learning.paused && !_t9Mode && raw.length >= 3);
 #else
-            BOOL passLearned = (_learning && !_learning.paused);
+            BOOL passLearned = (_learning && !_learning.paused && raw.length >= 3);
 #endif
             _rankState.learnedPhrases = passLearned ? [_learning activePhraseEntries] : nil;
         }

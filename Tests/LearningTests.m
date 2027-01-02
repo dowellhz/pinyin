@@ -307,8 +307,53 @@ int main(int argc, char **argv) {
         [s.learning record:@{@"bad":@"hello",@"toolong":@"一二三四五六七"}];
         assert(![s.learning rank:@[] input:@"bad"].count);
         assert(![s.learning rank:@[] input:@"toolong"].count);
+
+        // 8. WordForget single-entry deletion clears outgoing next-word predictions (`prev == forgottenWord`)
+        // while preserving the target word itself and unrelated predictions pointing to it.
+        assert([s.learning erase]);
+        for (int i = 0; i < 2; ++i) {
+            [s.learning record:@{@"xinghai":@"星海"} code:@"xinghai" application:@"com.test.chat" previous:nil];
+            [s.learning record:@{@"jihua":@"计划"} code:@"jihua" application:@"com.test.chat" previous:@"星海"];
+            [s.learning record:@{@"gongzuo":@"工作"} code:@"gongzuo" application:@"com.test.chat" previous:nil];
+            [s.learning record:@{@"jihua":@"计划"} code:@"jihua" application:@"com.test.chat" previous:@"工作"];
+        }
+        assert([[s.learning predictionAfter:@"星海" application:@"com.test.chat"] isEqual:@"计划"]);
+        assert([[s.learning predictionAfter:@"工作" application:@"com.test.chat"] isEqual:@"计划"]);
+        assert([s.learning setPreference:WordForget code:@"xinghai" word:@"星海"]);
+        assert(![s.learning rank:@[] input:@"xinghai"].count);
+        assert([s.learning predictionAfter:@"星海" application:@"com.test.chat"] == nil);
+        assert([[s.learning predictionAfter:@"工作" application:@"com.test.chat"] isEqual:@"计划"]);
+        assert([[[s.learning rank:@[] input:@"jihua"] firstObject].text isEqual:@"计划"]);
+
+        // 9. High-frequency T9 digit codes, apostrophe-segmented codes, and same-code homophones
+        // must never crowd out 2..6-char full-pinyin phrases from activePhraseEntries.
+        assert([s.learning erase]);
+        for (int i = 0; i < 2; ++i) [s.learning record:@{@"xinghai":@"星海"}];
+        assert([[s.learning activePhraseEntries][@"xinghai"][0] isEqual:@"星海"]);
+        for (int i = 0; i < 260; ++i) {
+            NSString *apo = [NSString stringWithFormat:@"ni'hao%c%c", 'a' + (i / 26), 'a' + (i % 26)];
+            for (int u = 0; u < 3; ++u) [s.learning record:@{apo:@"你好"}];
+        }
+        sqlite3 *rawDB = NULL;
+        assert(sqlite3_open_v2(file.fileSystemRepresentation, &rawDB, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+        assert(sqlite3_exec(rawDB, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == SQLITE_OK);
+        for (int i = 0; i < 260; ++i) {
+            NSString *t9Code = [NSString stringWithFormat:@"9464%d%d%d", 2 + (i / 64) % 8, 2 + (i / 8) % 8, 2 + (i % 8)];
+            NSString *sql = [NSString stringWithFormat:
+                @"INSERT OR REPLACE INTO words(code,word,uses) VALUES('%@','星河',3);", t9Code];
+            assert(sqlite3_exec(rawDB, sql.UTF8String, NULL, NULL, NULL) == SQLITE_OK);
+        }
+        assert(sqlite3_exec(rawDB, "COMMIT;", NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(rawDB);
+        // Force full SQLite _phrasesTop rebuild via pause toggle and verify full-pinyin phrase survives 520 non-full entries.
+        s.learning.paused = YES;
+        s.learning.paused = NO;
+        NSDictionary<NSString *, NSArray *> *phrases = [s.learning activePhraseEntries];
+        assert([phrases[@"xinghai"][0] isEqual:@"星海"]);
+        assert(phrases.count == 1);
+
         s.learning = nil;
         assert([NSFileManager.defaultManager removeItemAtPath:file error:nil]);
-        puts("Frequency, phrase joins, persistence, pause, erase and cursor boundaries OK");
+        puts("Frequency, phrase joins, forget-links, T9 isolation, pause, erase and cursor boundaries OK");
     }
 }

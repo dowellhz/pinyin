@@ -1426,6 +1426,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
     dispatch_queue_t _queue;
     dispatch_semaphore_t _gate;
     BOOL _started;
+    NSTimeInterval _cooldownUntil;
     dispatch_source_t _idle;
     // Worker queue only, including teardown.
     LocalRank *_model;
@@ -1451,6 +1452,19 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
         return self;
     }
     return nil;
+}
+- (BOOL)inMemoryCooldown {
+    return _cooldownUntil > 0 && NSProcessInfo.processInfo.systemUptime < _cooldownUntil;
+}
+- (void)enterMemoryCooldown:(NSTimeInterval)seconds {
+    if (seconds <= 0) {
+        _cooldownUntil = 0;
+        return;
+    }
+    NSTimeInterval until = NSProcessInfo.processInfo.systemUptime + seconds;
+    if (until > _cooldownUntil) _cooldownUntil = until;
+    _generation++;
+    [self unload];
 }
 - (void)setEnabled:(BOOL)enabled {
     if (_enabled==enabled) return;
@@ -1486,7 +1500,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                               DISPATCH_TIME_FOREVER,NSEC_PER_SEC);
 }
 - (void)warmUp {
-    if (!_enabled || _started) return;
+    if (!_enabled || _started || self.inMemoryCooldown) return;
     _started=YES;
     _idle=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
     __weak SmartRanker *weakSelf=self;
@@ -1526,7 +1540,7 @@ static NSArray<Candidate *> *rerank(Engine *engine, LocalRank *model, NSString *
                        context:(NSString *)context state:(QPRankState *)state {
     [state cancelPending];
     state.strongContext=NO;
-    if (!_enabled || !key.length || items.firstObject.modelName) return items;
+    if (!_enabled || self.inMemoryCooldown || !key.length || items.firstObject.modelName) return items;
     const BOOL custom=items.firstObject.customWord;
     if (custom && (!context.length || items.firstObject.customTieCount<2)) return items;
     if (_started) [self resetIdleTimer];

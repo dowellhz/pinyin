@@ -16,7 +16,8 @@
 
 1. 从[源码构建](../README.md#本地构建与测试)，在修改前阅读[工程规范](../AGENTS.md)与[工程索引](ARCHITECTURE_MAP.md)。
 2. 从[拼音转汉字结构图](../README.md#拼音怎样变成汉字)跟踪[一次选词的代码路径](ARCHITECTURE_MAP.md#一次选词经过哪些步骤)。深入阅读[查词与候选重排](DESIGN.md)、[网页输入测试](INPUT_RECOVERY.md)或 [iOS 工程](../iOS/README.md#构建与真机安装)。
-3. 合入前检查[发布清单](RELEASE_MERGE_CHECKLIST.md)和[词库来源](../Data/NOTICE.md)。[1.0.8 工程复核](ARCHITECTURE_AND_STANDARDS_REVIEW.md)记录已验证和仍需实机验证的范围。
+3. 合入前检查[发布清单](RELEASE_MERGE_CHECKLIST.md)和[词库来源](../Data/NOTICE.md)。
+4. [1.1.0 发布后代码审查](CODE_REVIEW_1_1_0.md)记录首键延迟、个人学习、iOS 内存保护与候选质量实测。历史记录见 [1.0.8 工程复核](ARCHITECTURE_AND_STANDARDS_REVIEW.md)。
 
 ## 怎样读评测数字
 
