@@ -37,7 +37,7 @@
 
 固定总体积约 `8 MB` 时，模型该做「宽而浅」还是「窄而深」？我们在 [MODERN_8M.md](MODERN_8M.md) 中对 12 组 `(d, H, H_kv, L)` 配置在 7 个数据量节点（共 84 个检查点）上拟合了字级经验缩放律：
 
-$$\text{val\_ce}(N_{\text{non\_emb}}, T) \approx 2.4018 + 26.5522\,N_{\text{non\_emb}}^{-0.28} + 18.4382\,T^{-0.14} \quad (R^2 = 0.9778)$$
+$$\mathrm{val\text{-}ce}(N_{\mathrm{non\text{-}emb}}, T) \approx 2.4018 + 26.5522\,N_{\mathrm{non\text{-}emb}}^{-0.28} + 18.4382\,T^{-0.14} \quad (R^2 = 0.9778)$$
 
 实验揭示了 8M 量级清晰的 **U 型纵横比最优点**：
 
@@ -72,7 +72,7 @@ $$\text{val\_ce}(N_{\text{non\_emb}}, T) \approx 2.4018 + 26.5522\,N_{\text{non\
 | 层数与维度 | `L = 8`，`d_model = 256`，`ff_dim = 560`（`gate_up: 256→1120`，`down: 560→256`） |
 | 注意力几何 | GQA `n_heads = 8`、`n_kv_heads = 2`、`head_dim = 32`（`qkv: 256→384`，`proj: 256→256`） |
 | 参数分解 | 总计 **`7,914,574`** = 词表与偏置 `3,158,016` + 8 层主干 `4,756,224` + 残差门控 `334` |
-| 序列化体积 | FP32 `31,665,848 B`（83 张量） · Full-INT8 `lm.qpc` **`8,080,736 B`（`8.08 MB`）** |
+| 序列化体积 | FP32 `31,665,840 B`（83 张量） · Full-INT8 `lm.qpc` **`8,080,736 B`（`8.08 MB`）** |
 
 ### 1.5 自归一化打分（`log Z ≈ 12.0`）与 `<eos>` 双轨成词完整度原理
 
@@ -81,12 +81,16 @@ $$\text{val\_ce}(N_{\text{non\_emb}}, T) \approx 2.4018 + 26.5522\,N_{\text{non\
 1. **自归一化损失（免除运行时 12,288 维 Softmax）**
    标准语言模型要比较不同汉字的条件概率 $\log P(c \mid h) = z_c(h) - \log \sum_{v=1}^{12288} e^{z_v(h)}$，每走一步都必须算出全部 12,288 个字的 Logit 才能求分母 $Z(h)$。在一棵拥有 40 个节点的拼音候选树上，全词表投影会产生上亿次乘加运算。
    `Zizai-1` 在训练损失中加入自归一化正则项：
-   $$\mathcal{L}_{\text{pretrain}} = \mathcal{L}_{\text{CE}}(z_t, y_t) + 0.04 \cdot \big(\operatorname{logsumexp}(z_t) - 12.0\big)^2$$
+
+   $$\mathcal{L}_{\mathrm{pretrain}} = \mathcal{L}_{\mathrm{CE}}(z_t, y_t) + 0.04 \cdot \big(\operatorname{logsumexp}(z_t) - 12.0\big)^2$$
+
    该项将任意上下文隐状态 $h_t$ 的对数配分函数 $\log Z(h_t)$ 牢牢锚定在常数 `12.0` 附近。于是运行时（`CandidateTree.hpp`）**完全不需要计算全词表矩阵乘法**：若当前音节只有 15 个候选汉字，引擎只抽取这 15 个字在 `emb.weight` 中的行向量与 $h_t$ 做稀疏点积，$z_c(h_t) - 12.0$ 即直接等于校准后的对数概率，计算量缩小近 **800 倍**。
 2. **`<eos>` 双轨完整度打分（防止半截前缀压倒完整词）**
    如果只按每个字的平均对数概率 $\frac{1}{L}\sum_{t=1}^L \log P(c_t \mid c_{<t})$ 排序，未说完的高频粘着前缀（例如输入混拼 `shru` 时的副词前缀「深入…」）往往单字分极高，容易压过真正能独立收尾的完整词（「输入」「收入」）。
    因此，模型在每个完整句子和独立词条末尾显式训练结束符 `<eos>`（ID `3`），运行时对长度为 $L$ 的候选串计算带结束符的双轨均分（默认 $\beta = 0.30$）：
-   $$S_{\text{dual}}(c_{1..L} \mid \text{ctx}) = \frac{\sum_{t=1}^{L} s(c_t \mid \text{ctx}, c_{<t}) + 0.30 \cdot s(\langle\text{eos}\rangle \mid \text{ctx}, c_{1..L})}{L + 0.30}$$
+
+   $$S_{\mathrm{dual}}(c_{1..L} \mid \mathrm{ctx}) = \frac{\sum_{t=1}^{L} s(c_t \mid \mathrm{ctx}, c_{<t}) + 0.30 \cdot s(\langle\mathrm{eos}\rangle \mid \mathrm{ctx}, c_{1..L})}{L + 0.30}$$
+
    语义完整的词语或整句在 `<eos>` 上获得高分，悬空未完的残片在 `<eos>` 上被显著扣分，从机制上解决了「高频半截词霸占首选」的顽疾。
 
 ---
